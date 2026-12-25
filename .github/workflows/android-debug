@@ -1,0 +1,67 @@
+# Homefolio — manual-only Android CI (standard template, same as Dayarc).
+#
+# Runs ONLY when triggered by hand (Actions tab -> Android CI -> Run
+# workflow). No push/PR/tag triggers, by design: builds are on-demand.
+#
+# Toolchain, all pinned explicitly (no action defaults):
+#   JDK 17 (Temurin), Android SDK 35 + build-tools 35.0.0,
+#   Gradle 8.14.3 via setup-gradle (wrapper jar not committed yet;
+#   once gradlew + gradle-wrapper.jar are committed, switch to ./gradlew).
+# Fonts are not committed; fetch-fonts.sh downloads the OFL fonts.
+#
+# Note: this file must be added to GitHub by the developer; the automation
+# that prepared it cannot push workflow files.
+
+name: Android CI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Unit tests, lint, debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK 35
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 platform-tools"
+
+      - name: Set up Gradle 8.14.3
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Fetch fonts
+        run: ./fetch-fonts.sh
+
+      - name: Run unit tests
+        run: gradle :core:model:test :core:ledger:test :core:tax:test :core:ingest:test :core:feeds:test :core:privacy:test :app:testDebugUnitTest --stacktrace
+
+      - name: Run lint
+        run: gradle :app:lintDebug --stacktrace
+
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: homefolio-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
