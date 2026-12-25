@@ -46,8 +46,7 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
-      - name: Fetch fonts
-        run: ./fetch-fonts.sh
+      
 
       - name: Run unit tests
         run: gradle :core:model:test :core:ledger:test :core:tax:test :core:ingest:test :core:feeds:test :core:privacy:test :app:testDebugUnitTest --stacktrace
