@@ -1,0 +1,6 @@
+date,type,symbol,isin,name,quantity,price,amount,charges,currency,folio,account,external_id,settlement_date,notes,pan
+2024-04-01,purchase,,INF000A00001,"Synthetic Fund, Growth Option",50.000,100.00,"5,000.00",,INR,12345678,,EXT-10,,quoted comma name,ABCDE1234F
+2024-04-02,purchase,,INF000A00001,"Synthetic Fund, Growth Option",-50.000,100.00,"-5,000.00",,INR,12345678,,EXT-11,,negative reversal,ABCDE1234F
+2024-04-03,Purchase Reversal,,INF000A00001,Synthetic Fund,10.000,100.00,"1,000.00",,INR,12345678,,EXT-12,,wording reversal positive,FGHIJ5678K
+2024-04-04,reversal,,INF000A00001,Synthetic Fund,-10.000,100.00,"-1,000.00",,INR,12345678,,EXT-13,,bare reversal,ABCDE1234F
+2024-04-05,buy,RELIANCE,INE002A01018,Reliance Industries,100,"1,234.56","1,23,456.00",,INR,,123456789012,EXT-14,,indian grouping,ABCDE1234F

@@ -1,0 +1,322 @@
+package com.homefolio.app.data.persistence
+
+import androidx.room.withTransaction
+import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.app.data.repository.PortfolioDataSource
+import com.homefolio.database.HomefolioDatabase
+import com.homefolio.database.PriceEntity
+import com.homefolio.database.toDomain
+import com.homefolio.database.toEntity
+import com.homefolio.database.upsert
+import com.homefolio.ledger.AppendResult
+import com.homefolio.ledger.PriceQuote
+import com.homefolio.model.Account
+import com.homefolio.model.Instrument
+import com.homefolio.model.LedgerEvent
+import com.homefolio.model.Person
+import com.homefolio.privacy.DataCategory
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * Room/SQLCipher-backed [PortfolioDataSource]: the persistence swap behind
+ * the existing repository seam. UI/repositories see the same PortfolioData
+ * flow as the in-memory source; Room is the source of truth, so state
+ * survives process death and restart with no re-seeding.
+ *
+ * Append honours ledger dedup at the database level: inserts use IGNORE
+ * on id / (dedup_key, occurrence_index), and ignored rows are reported as
+ * [AppendResult.Duplicate] with the existing event id — mirroring
+ * core:ledger AppendOnlyLedger semantics.
+ */
+class RoomPortfolioDataSource(
+    private val db: HomefolioDatabase,
+    isSample: Flow<Boolean>,
+    scope: CoroutineScope,
+) : PortfolioDataSource {
+
+    private val _current = MutableStateFlow<PortfolioData?>(null)
+
+    /** Latest observed data (empty until the first Room emission). */
+    val current: PortfolioData get() = _current.value ?: PortfolioData()
+    val currentFlow: StateFlow<PortfolioData?> = _current.asStateFlow()
+
+    /** Suspend until Room has emitted at least once (first-run guards). */
+    suspend fun awaitLoaded(): PortfolioData =
+        _current.filterNotNull().first()
+
+    private val observed: Flow<PortfolioData> = combine(
+        combine(
+            db.personDao().observeActive(),
+            db.accountDao().observeActive(),
+            db.instrumentDao().observeAll(),
+            db.ledgerEventDao().observeAll(),
+            db.priceDao().observeAll(),
+        ) { people, accounts, instruments, events, prices ->
+            listOf(people, accounts, instruments, events, prices)
+        },
+        isSample,
+    ) { parts, sample ->
+        @Suppress("UNCHECKED_CAST")
+        val people = parts[0] as List<com.homefolio.database.PersonEntity>
+        @Suppress("UNCHECKED_CAST")
+        val accounts = parts[1] as List<com.homefolio.database.AccountEntity>
+        @Suppress("UNCHECKED_CAST")
+        val instruments = parts[2] as List<com.homefolio.database.InstrumentEntity>
+        @Suppress("UNCHECKED_CAST")
+        val events = parts[3] as List<com.homefolio.database.LedgerEventEntity>
+        @Suppress("UNCHECKED_CAST")
+        val prices = parts[4] as List<PriceEntity>
+        PortfolioData(
+            people = people.map { it.toDomain() },
+            accounts = accounts.map { it.toDomain() },
+            instruments = instruments.map { it.toDomain() },
+            events = events.map { it.toDomain() },
+            prices = latestQuotes(prices),
+            isSample = sample,
+        )
+    }.distinctUntilChanged()
+
+    init {
+        scope.launch { observed.collect { _current.value = it } }
+    }
+
+    override fun observe(): Flow<PortfolioData> = observed
+
+    override suspend fun appendEvents(events: List<LedgerEvent>): List<AppendResult> {
+        if (events.isEmpty()) return emptyList()
+        return db.withTransaction {
+            val rowIds = db.ledgerEventDao().insertAll(events.map { it.toEntity() })
+            val results = events.zip(rowIds).map { (event, rowId) ->
+                if (rowId != -1L) {
+                    AppendResult.Appended(event)
+                } else {
+                    val existing = event.meta.dedupKey?.let { key ->
+                        db.ledgerEventDao().findByDedupIdentity(key, event.meta.occurrenceIndex)
+                    } ?: db.ledgerEventDao().getById(event.id)
+                    AppendResult.Duplicate(
+                        existingEventId = existing?.id ?: event.id,
+                        dedupIdentity = event.meta.dedupKey,
+                    )
+                }
+            }
+            if (results.any { it is AppendResult.Appended }) {
+                db.settingsDao().incrementLedgerVersion(Instant.now())
+            }
+            results
+        }
+    }
+
+    override suspend fun ensureReferenceData(
+        people: List<Person>,
+        accounts: List<Account>,
+        instruments: List<Instrument>,
+    ) {
+        val now = Instant.now()
+        db.withTransaction {
+            if (people.isNotEmpty()) {
+                db.personDao().insertAllIgnore(people.map { it.toEntity(now, now) })
+            }
+            if (accounts.isNotEmpty()) {
+                db.accountDao().insertAllIgnore(accounts.map { it.toEntity(now, now) })
+            }
+            if (instruments.isNotEmpty()) {
+                db.instrumentDao().insertAllIgnore(instruments.map { it.toEntity(now, now) })
+            }
+        }
+    }
+
+
+    /** Insert or update a person (manual entry / settings). Masked PAN only. */
+    suspend fun upsertPerson(person: Person) {
+        val now = Instant.now()
+        db.withTransaction {
+            val existing = db.personDao().getById(person.id)
+            if (existing == null) {
+                db.personDao().insert(person.toEntity(now, now))
+            } else {
+                db.personDao().update(
+                    person.toEntity(existing.createdAt, now)
+                        .copy(archivedAt = existing.archivedAt),
+                )
+            }
+        }
+    }
+
+    /** Insert or update an account. Masked identifier only. */
+    suspend fun upsertAccount(account: Account) {
+        val now = Instant.now()
+        db.withTransaction {
+            val existing = db.accountDao().getById(account.id)
+            if (existing == null) {
+                db.accountDao().insert(account.toEntity(now, now))
+            } else {
+                db.accountDao().update(
+                    account.toEntity(existing.createdAt, now)
+                        .copy(archivedAt = existing.archivedAt),
+                )
+            }
+        }
+    }
+
+    /** Soft-archive a person (history untouched; caller checks safety). */
+    suspend fun archivePerson(id: UUID) {
+        db.personDao().archive(id, Instant.now())
+    }
+
+    /** Soft-archive an account (history untouched; caller checks safety). */
+    suspend fun archiveAccount(id: UUID) {
+        db.accountDao().archive(id, Instant.now())
+    }
+
+    /**
+     * Store a user-entered price/balance observation (manual balances,
+     * SGB price per gram). Source LOCAL, so feed refresh can supersede it
+     * with a newer as-of; it never regresses a newer feed price because
+     * latest-quote selection is by as-of date.
+     */
+    suspend fun upsertManualPrice(
+        instrumentId: UUID,
+        pricePerUnit: java.math.BigDecimal,
+        asOf: java.time.LocalDate,
+    ) {
+        db.priceDao().upsert(
+            PriceEntity(
+                instrumentId = instrumentId,
+                source = PRICE_SOURCE_LOCAL,
+                asOf = asOf,
+                price = pricePerUnit,
+                fetchedAt = Instant.now(),
+                feedInstrumentKey = instrumentId.toString(),
+            ),
+        )
+    }
+
+    /**
+     * Sample load / manual start / delete-all: one transaction, FK-safe
+     * wipe order, then insert. Prices are stored as observations; a
+     * previous-day price becomes an as-of-minus-one-day row so day change
+     * survives restart exactly.
+     */
+    override suspend fun replaceAll(data: PortfolioData) {
+        val now = Instant.now()
+        db.withTransaction {
+            wipePortfolioTables()
+            if (data.people.isNotEmpty()) {
+                db.personDao().insertAllIgnore(data.people.map { it.toEntity(now, now) })
+            }
+            if (data.accounts.isNotEmpty()) {
+                db.accountDao().insertAllIgnore(data.accounts.map { it.toEntity(now, now) })
+            }
+            if (data.instruments.isNotEmpty()) {
+                db.instrumentDao().insertAllIgnore(data.instruments.map { it.toEntity(now, now) })
+            }
+            if (data.events.isNotEmpty()) {
+                db.ledgerEventDao().insertAll(data.events.map { it.toEntity() })
+            }
+            val instrumentsById = data.instruments.associateBy { it.id }
+            data.prices.values.forEach { quote ->
+                val instrument = instrumentsById[quote.instrumentId]
+                val feedKey = instrument?.schemeCode ?: instrument?.symbol
+                    ?: quote.instrumentId.toString()
+                val asOf = quote.asOfDate ?: return@forEach
+                db.priceDao().upsert(
+                    PriceEntity(
+                        instrumentId = quote.instrumentId,
+                        source = PRICE_SOURCE_LOCAL,
+                        asOf = asOf,
+                        price = quote.pricePerUnit,
+                        fetchedAt = now,
+                        feedInstrumentKey = feedKey,
+                    ),
+                )
+                quote.previousPricePerUnit?.let { previous ->
+                    db.priceDao().upsert(
+                        PriceEntity(
+                            instrumentId = quote.instrumentId,
+                            source = PRICE_SOURCE_LOCAL,
+                            asOf = asOf.minusDays(1),
+                            price = previous,
+                            fetchedAt = now,
+                            feedInstrumentKey = feedKey,
+                        ),
+                    )
+                }
+            }
+            db.settingsDao().incrementLedgerVersion(now)
+        }
+    }
+
+    /** Delete-data plan categories, FK-safe order, one transaction. */
+    suspend fun wipe(categories: Set<DataCategory>) {
+        db.withTransaction {
+            if (DataCategory.HOLDINGS_AND_TRANSACTIONS in categories ||
+                DataCategory.IDENTITY in categories
+            ) {
+                wipePortfolioTables()
+            } else if (DataCategory.PRICE_CACHE in categories) {
+                db.priceDao().wipeAllPrices()
+            }
+            if (DataCategory.REQUEST_LOG in categories ||
+                DataCategory.HOLDINGS_AND_TRANSACTIONS in categories ||
+                DataCategory.IDENTITY in categories
+            ) {
+                db.requestLogDao().wipeAllRequestLog()
+            }
+            if (DataCategory.CONSENT_AND_SETTINGS in categories) {
+                db.settingsDao().wipeAllFeedToggles()
+                val existing = db.settingsDao().get()
+                val now = Instant.now()
+                db.settingsDao().wipeSettings()
+                db.settingsDao().insertIfAbsent(
+                    com.homefolio.database.SettingsEntity(
+                        createdAt = existing?.createdAt ?: now,
+                        updatedAt = now,
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun wipePortfolioTables() {
+        db.importDao().wipeAllImportItems()
+        db.ledgerEventDao().wipeAllEvents()
+        db.importDao().wipeAllImports()
+        db.priceDao().wipeAllPrices()
+        db.accountDao().wipeAllAccounts()
+        db.instrumentDao().wipeAllInstruments()
+        db.personDao().wipeAllPeople()
+    }
+
+    /** Latest observation per instrument, with the prior observation as previous. */
+    private fun latestQuotes(prices: List<PriceEntity>): Map<UUID, PriceQuote> =
+        prices.groupBy { it.instrumentId }.mapValues { (instrumentId, rows) ->
+            val sorted = rows.sortedWith(
+                compareBy({ it.asOf }, { it.fetchedAt }),
+            )
+            val latest = sorted.last()
+            val previous = sorted.dropLast(1)
+                .lastOrNull { it.asOf.isBefore(latest.asOf) }
+            PriceQuote(
+                instrumentId = instrumentId,
+                pricePerUnit = latest.price,
+                previousPricePerUnit = previous?.price,
+                asOfDate = latest.asOf,
+            )
+        }
+
+    companion object {
+        /** Prices seeded locally (sample/manual) before any feed fetch. */
+        const val PRICE_SOURCE_LOCAL = "LOCAL"
+    }
+}

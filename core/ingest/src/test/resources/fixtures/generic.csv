@@ -1,0 +1,3 @@
+date,type,symbol,isin,name,quantity,price,amount,charges,currency,folio,account,external_id,settlement_date,notes,pan
+2024-04-01,buy,RELIANCE,INE002A01018,Reliance Industries,10,2500.50,25005.00,20.00,INR,,123456789012,EXT-1,2024-04-03,first buy,ABCDE1234F
+2024-04-05,purchase,,INF000A00001,Synthetic Flexi Cap Fund,50.000,100.00,5000.00,,INR,12345678,,EXT-2,,sip,ABCDE1234F

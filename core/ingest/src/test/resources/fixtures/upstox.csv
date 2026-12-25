@@ -1,0 +1,3 @@
+Symbol,Scrip Name,ISIN,Trade Date,Trade Type,Quantity,Price,Trade ID,Order ID,Exchange,Segment,Status
+RELIANCE,Reliance Industries,INE002A01018,01-Apr-2024,Buy,10,2500.50,UT1001,UO9001,NSE,EQ,Executed
+HDFCBANK,HDFC Bank,INE040A01034,04-Apr-2024,Buy,15,1600.00,UT1002,UO9002,NSE,EQ,Executed

@@ -1,0 +1,3 @@
+TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,Rmks,Rsvd1,Rsvd2,Rsvd3,Rsvd4
+2026-12-24,2026-12-24,CM,NSE,EQ,1234,INE002A01018,RELIANCE,EQ,,,,,Reliance Industries,2900.00,2950.50,2880.00,2940.25,2941.00,2895.00,,,0,0,1234567,3620000000.00,45678,F1,1,,,,,
+2026-12-24,2026-12-24,CM,NSE,EQ,5678,INE467B01029,TCS,BE,,,,,Tata Consultancy Services,4100.00,4150.00,4080.00,4140.00,4140.00,4090.00,,,0,0,654321,2700000000.00,23456,F1,1,,,,,

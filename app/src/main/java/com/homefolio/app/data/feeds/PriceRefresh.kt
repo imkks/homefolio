@@ -1,0 +1,365 @@
+package com.homefolio.app.data.feeds
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.homefolio.database.DatabaseFactory
+import com.homefolio.database.HomefolioDatabase
+import com.homefolio.database.PriceEntity
+import com.homefolio.database.RequestLogEntity
+import com.homefolio.database.upsert
+import com.homefolio.feeds.ConsentState
+import com.homefolio.feeds.FeedConsent
+import com.homefolio.feeds.FeedGateway
+import com.homefolio.feeds.FeedHttpException
+import com.homefolio.feeds.FeedSource
+import com.homefolio.feeds.FetchResponse
+import com.homefolio.feeds.Fetcher
+import com.homefolio.feeds.RateLimitPolicy
+import com.homefolio.feeds.RequestLog
+import com.homefolio.feeds.RequestLogEntry
+import com.homefolio.feeds.SentIdentifier
+import com.homefolio.model.AssetClass
+import com.homefolio.model.Instrument
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/** Outcome of one refresh pass. Old prices are always kept on failure. */
+data class PriceRefreshResult(
+    val updatedInstruments: Int = 0,
+    val sourcesSucceeded: List<FeedSource> = emptyList(),
+    val sourcesFailed: List<FeedSource> = emptyList(),
+    val blockedNoConsent: Boolean = false,
+    val message: String,
+)
+
+/** HTTPS transport for core:feeds. No identifiers beyond the URL the gateway built. */
+class HttpFetcher : Fetcher {
+    override fun fetch(url: String): FetchResponse {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 60_000
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "Homefolio/0.1 (offline-first portfolio ledger)")
+            connection.setRequestProperty("Accept", "*/*")
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.use { it.readBytes() } ?: ByteArray(0)
+            return FetchResponse(
+                httpStatus = status,
+                body = body,
+                retryAfterSeconds = connection.getHeaderField("Retry-After")?.toLongOrNull(),
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+}
+
+/**
+ * Price refresh orchestration. Bulk files first (AMFI NAVAll, NSE
+ * bhavcopy — nothing user-derived sent). Per-scheme mfapi lookups run
+ * only for instruments still unpriced AND only when that source is
+ * explicitly enabled in consent toggles. Every attempt, including
+ * consent-blocked ones, is handed to [recordLog] for the persisted
+ * "what left this phone" log. Failures never delete existing prices.
+ */
+class PriceRefresher(
+    private val fetcher: Fetcher,
+    private val writePrices: suspend (List<PriceEntity>) -> Unit,
+    private val recordLog: suspend (RequestLogEntry) -> Unit,
+    private val clock: () -> Instant = Instant::now,
+    private val todayIst: () -> LocalDate = { LocalDate.now(IST) },
+) {
+    suspend fun refresh(instruments: List<Instrument>, consent: FeedConsent): PriceRefreshResult =
+        withContext(Dispatchers.IO) {
+            val log = RequestLog()
+            val gateway = FeedGateway(
+                fetcher = fetcher,
+                consent = { consent },
+                log = log,
+                rateLimit = RateLimitPolicy(minIntervalPerSource = Duration.ZERO),
+                clock = clock,
+            )
+            val fetchedAt = clock()
+            val prices = mutableListOf<PriceEntity>()
+            val succeeded = mutableListOf<FeedSource>()
+            val failed = mutableListOf<FeedSource>()
+            var blockedNoConsent = false
+
+            val funds = instruments.filter { it.assetClass == AssetClass.MUTUAL_FUND }
+            val equities = instruments.filter {
+                it.assetClass == AssetClass.EQUITY || it.assetClass == AssetClass.SGB
+            }
+
+            // --- Bulk: AMFI NAVAll -------------------------------------
+            if (funds.isNotEmpty()) {
+                if (!consent.canFetch(FeedSource.AMFI_NAV)) {
+                    blockedNoConsent = consent.state != ConsentState.GRANTED
+                    // Record the blocked attempt in the log via gateway gate.
+                    runCatching { gateway.latestNavs() }
+                } else {
+                    try {
+                        val navs = gateway.latestNavs().items
+                        val byCode = navs.associateBy { it.schemeCode }
+                        val byIsin = HashMap<String, com.homefolio.feeds.AmfiNav>()
+                        navs.forEach { nav ->
+                            nav.isinGrowthOrPayout?.let { byIsin[it] = nav }
+                            nav.isinReinvestment?.let { byIsin[it] = nav }
+                        }
+                        funds.forEach { instrument ->
+                            val nav = instrument.schemeCode?.let { byCode[it] }
+                                ?: instrument.isin?.let { byIsin[it] }
+                            if (nav != null && nav.nav.signum() > 0) {
+                                prices += PriceEntity(
+                                    instrumentId = instrument.id,
+                                    source = FeedSource.AMFI_NAV.name,
+                                    asOf = nav.date,
+                                    price = nav.nav,
+                                    fetchedAt = fetchedAt,
+                                    feedInstrumentKey = nav.schemeCode,
+                                )
+                            }
+                        }
+                        succeeded += FeedSource.AMFI_NAV
+                    } catch (e: Exception) {
+                        failed += FeedSource.AMFI_NAV
+                    }
+                }
+            }
+
+            // --- Bulk: NSE bhavcopy (walk back over holidays) ----------
+            if (equities.isNotEmpty()) {
+                if (!consent.canFetch(FeedSource.NSE_BHAVCOPY)) {
+                    blockedNoConsent = blockedNoConsent || consent.state != ConsentState.GRANTED
+                    runCatching { gateway.equityCloses(todayIst()) }
+                } else {
+                    var done = false
+                    var lastError: Exception? = null
+                    for (daysBack in 0..6) {
+                        if (done) break
+                        try {
+                            val rows = gateway.equityCloses(todayIst().minusDays(daysBack.toLong())).items
+                            // Prefer EQ series; SGBs trade in GB series.
+                            val bySymbol = rows.groupBy { it.symbol.uppercase() }
+                                .mapValues { (_, rs) ->
+                                    rs.firstOrNull { it.series.equals("EQ", true) }
+                                        ?: rs.firstOrNull { it.series.equals("GB", true) }
+                                        ?: rs.first()
+                                }
+                            val byIsin = rows.filter { it.isin != null }
+                                .associateBy { it.isin!! }
+                            equities.forEach { instrument ->
+                                val row = instrument.symbol?.uppercase()?.let { bySymbol[it] }
+                                    ?: instrument.isin?.let { byIsin[it] }
+                                if (row != null && row.close.signum() > 0) {
+                                    prices += PriceEntity(
+                                        instrumentId = instrument.id,
+                                        source = FeedSource.NSE_BHAVCOPY.name,
+                                        asOf = row.date,
+                                        price = row.close,
+                                        fetchedAt = fetchedAt,
+                                        feedInstrumentKey = row.symbol,
+                                    )
+                                }
+                            }
+                            succeeded += FeedSource.NSE_BHAVCOPY
+                            done = true
+                        } catch (e: FeedHttpException) {
+                            lastError = e
+                            if (e.httpStatus != 404) break
+                            // Holiday/weekend: previous trading day's file.
+                        } catch (e: IOException) {
+                            lastError = e
+                            break
+                        } catch (e: Exception) {
+                            lastError = e
+                            break
+                        }
+                    }
+                    if (!done) failed += FeedSource.NSE_BHAVCOPY
+                }
+            }
+
+            // --- Per-scheme mfapi: explicit opt-in only ----------------
+            val pricedIds = prices.map { it.instrumentId }.toSet()
+            val unpricedFunds = funds.filter {
+                it.id !in pricedIds && !it.schemeCode.isNullOrBlank() &&
+                    it.schemeCode!!.all { c -> c.isDigit() }
+            }
+            if (unpricedFunds.isNotEmpty() && consent.canFetch(FeedSource.MFAPI_HISTORY)) {
+                var anySuccess = false
+                unpricedFunds.take(MAX_MFAPI_LOOKUPS).forEach { instrument ->
+                    try {
+                        val history = gateway.latestNav(instrument.schemeCode!!)
+                        val latest = history.navs.maxByOrNull { it.date }
+                        if (latest != null && latest.nav.signum() > 0) {
+                            prices += PriceEntity(
+                                instrumentId = instrument.id,
+                                source = FeedSource.MFAPI_HISTORY.name,
+                                asOf = latest.date,
+                                price = latest.nav,
+                                fetchedAt = fetchedAt,
+                                feedInstrumentKey = instrument.schemeCode!!,
+                            )
+                            anySuccess = true
+                        }
+                    } catch (e: Exception) {
+                        // Per-scheme failure: keep old price, log already recorded.
+                    }
+                    delay(300) // polite spacing
+                }
+                if (anySuccess) succeeded += FeedSource.MFAPI_HISTORY
+            }
+
+            if (prices.isNotEmpty()) writePrices(prices)
+            log.all().forEach { recordLog(it) }
+
+            val updated = prices.map { it.instrumentId }.distinct().size
+            val message = when {
+                blockedNoConsent && succeeded.isEmpty() ->
+                    "Price feeds are off. Allow them in Privacy centre — bulk files send nothing about you."
+                succeeded.isNotEmpty() && failed.isEmpty() ->
+                    "Prices updated for $updated holding${if (updated == 1) "" else "s"}."
+                succeeded.isNotEmpty() ->
+                    "Some prices updated ($updated holdings). ${failed.joinToString { it.displayName }} could not be reached — older prices kept."
+                failed.isNotEmpty() ->
+                    "Could not reach price sources. Showing last known prices."
+                instruments.isEmpty() -> "No holdings to price yet."
+                else -> "No matching prices found. Showing last known prices."
+            }
+            PriceRefreshResult(
+                updatedInstruments = updated,
+                sourcesSucceeded = succeeded,
+                sourcesFailed = failed,
+                blockedNoConsent = blockedNoConsent && succeeded.isEmpty(),
+                message = message,
+            )
+        }
+
+    companion object {
+        val IST: ZoneId = ZoneId.of("Asia/Kolkata")
+        const val MAX_MFAPI_LOOKUPS = 50
+    }
+}
+
+/** Room wiring shared by manual refresh and the WorkManager worker. */
+object PriceRefreshRunner {
+    suspend fun run(db: HomefolioDatabase): PriceRefreshResult {
+        val settings = db.settingsDao().get()
+        val toggles = db.settingsDao().feedTogglesSnapshot()
+            .mapNotNull { toggle ->
+                runCatching { FeedSource.valueOf(toggle.source) }.getOrNull()
+                    ?.let { it to toggle.enabled }
+            }.toMap()
+        val consent = FeedConsent(
+            state = settings?.feedConsentState
+                ?.let { runCatching { ConsentState.valueOf(it) }.getOrNull() }
+                ?: ConsentState.NOT_ASKED,
+            decidedAt = settings?.feedConsentDecidedAt,
+            toggles = toggles,
+        )
+        val instruments = db.instrumentDao().observeAllSnapshot()
+            .map { entity ->
+                Instrument(
+                    id = entity.id,
+                    assetClass = entity.assetClass,
+                    name = entity.name,
+                    isin = entity.isin,
+                    schemeCode = entity.schemeCode,
+                    symbol = entity.symbol,
+                    currency = entity.currency,
+                )
+            }
+        val refresher = PriceRefresher(
+            fetcher = HttpFetcher(),
+            writePrices = { prices -> prices.forEach { db.priceDao().upsert(it) } },
+            recordLog = { entry ->
+                db.requestLogDao().insert(entry.toLogEntity())
+                db.requestLogDao().pruneToNewest(500)
+            },
+        )
+        return refresher.refresh(instruments, consent)
+    }
+
+    private fun RequestLogEntry.toLogEntity(): RequestLogEntity = RequestLogEntity(
+        id = UUID.randomUUID(),
+        timestamp = timestamp,
+        source = source.name,
+        purpose = purpose.name,
+        identifiersSent = identifiersSent.joinToString(",") { identifier ->
+            when (identifier) {
+                SentIdentifier.NoneBulk -> RequestLogEntity.IDENTIFIERS_NONE_BULK
+                is SentIdentifier.SchemeCode -> "SCHEME:${identifier.code}"
+                is SentIdentifier.Symbol -> "SYMBOL:${identifier.symbol}"
+            }
+        },
+        responseBytes = responseBytes,
+        outcome = outcome.name,
+        httpStatus = httpStatus,
+    )
+}
+
+/** Periodic background refresh. Consent is re-checked inside every run. */
+class PriceRefreshWorker(
+    context: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        return try {
+            val db = DatabaseFactory.create(applicationContext)
+            val result = PriceRefreshRunner.run(db)
+            if (result.sourcesFailed.isNotEmpty() && result.sourcesSucceeded.isEmpty() &&
+                !result.blockedNoConsent
+            ) {
+                Result.retry()
+            } else {
+                Result.success()
+            }
+        } catch (e: Exception) {
+            Result.retry()
+        }
+    }
+
+    companion object {
+        private const val UNIQUE_NAME = "homefolio-price-refresh"
+
+        fun schedule(context: Context) {
+            val request = PeriodicWorkRequestBuilder<PriceRefreshWorker>(12, TimeUnit.HOURS)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build(),
+                )
+                .setInitialDelay(1, TimeUnit.HOURS)
+                .build()
+            WorkManager.getInstance(context.applicationContext)
+                .enqueueUniquePeriodicWork(
+                    UNIQUE_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    request,
+                )
+        }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context.applicationContext)
+                .cancelUniqueWork(UNIQUE_NAME)
+        }
+    }
+}

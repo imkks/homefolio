@@ -1,0 +1,4 @@
+Stock Name,Symbol,ISIN,Order Type,Quantity,Price,Amount,Date,Order Id,Status,Exchange
+Reliance Industries,RELIANCE,INE002A01018,Buy,10,2500.50,25005.00,01-04-2024,GW1001,Executed,NSE
+Tata Consultancy Services,TCS,INE467B01029,Sell,5,4100.00,20500.00,02-04-2024,GW1002,Executed,NSE
+Infosys,INFY,INE009A01021,Buy,20,1500.25,30005.00,03-04-2024,GW1003,Cancelled,NSE

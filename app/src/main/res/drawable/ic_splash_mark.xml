@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Splash mark: same arch + dot geometry as the launcher foreground,
+  sized for a centred splash / window background. Keep in sync with
+  ic_launcher_foreground.xml. No wordmark: text in a vector drawable
+  would not use the app typeface and would not localise.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="144dp"
+    android:height="144dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:pathData="M35,80 L35,51 A19,19 0 0,1 73,51 L73,80"
+        android:strokeColor="#F4EFE6"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <path
+        android:pathData="M43.5,80 L43.5,54.5 A10.5,10.5 0 0,1 64.5,54.5 L64.5,80"
+        android:strokeColor="#C9A86A"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <path
+        android:pathData="M54,54.5 a3.5,3.5 0 1,0 0.001,0 Z"
+        android:fillColor="#C9A86A" />
+
+    <path
+        android:pathData="M34,80 L74,80"
+        android:strokeColor="#C9A86A"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>

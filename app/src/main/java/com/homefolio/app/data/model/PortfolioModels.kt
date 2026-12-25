@@ -1,0 +1,334 @@
+package com.homefolio.app.data.model
+
+import com.homefolio.ledger.Analytics
+import com.homefolio.ledger.HoldingsProjector
+import com.homefolio.ledger.PriceQuote
+import com.homefolio.ledger.Returns
+import com.homefolio.ledger.Xirr
+import com.homefolio.model.Account
+import com.homefolio.model.AssetClass
+import com.homefolio.model.DataQuality
+import com.homefolio.model.Instrument
+import com.homefolio.model.LedgerEvent
+import com.homefolio.model.Money
+import com.homefolio.model.PanScope
+import com.homefolio.model.Person
+import com.homefolio.model.QualityReason
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.LocalDate
+import java.util.UUID
+
+/**
+ * App-layer portfolio read models.
+ *
+ * Locked rule, inherited from every core module: unknown cost / date / price
+ * is `null`, never zero. UI renders a null money value as [UNKNOWN_DISPLAY]
+ * ("—"); it must never render it as ₹0. Headline totals below are sums over
+ * the holdings whose value is known; [PortfolioSnapshot.quality] and
+ * [PortfolioSnapshot.incompleteCount] say when something was left out, so a
+ * total is never silently presented as complete when it is not.
+ */
+const val UNKNOWN_DISPLAY: String = "—"
+
+/** "₹1,84,26,540" for a known amount, "—" for unknown. Never "₹0" for null. */
+fun BigDecimal?.displayMoneyOrUnknown(decimals: Int = 0): String =
+    this?.let { Money(it).formatIndian(decimals = decimals) } ?: UNKNOWN_DISPLAY
+
+/** Everything a repository needs to derive a snapshot. Room replaces the
+ *  in-memory source later without changing this shape. */
+data class PortfolioData(
+    val people: List<Person> = emptyList(),
+    val accounts: List<Account> = emptyList(),
+    val instruments: List<Instrument> = emptyList(),
+    val events: List<LedgerEvent> = emptyList(),
+    /** Latest usable price per instrument id (see FeedPriceCacheAdapter). */
+    val prices: Map<UUID, PriceQuote> = emptyMap(),
+    val isSample: Boolean = false,
+) {
+    val instrumentsById: Map<UUID, Instrument> get() = instruments.associateBy { it.id }
+    val accountsById: Map<UUID, Account> get() = accounts.associateBy { it.id }
+    val peopleById: Map<UUID, Person> get() = people.associateBy { it.id }
+}
+
+data class HoldingRow(
+    val instrumentId: UUID,
+    val accountId: UUID,
+    val personId: UUID?,
+    val name: String,
+    val assetClass: AssetClass,
+    val accountLabel: String?,
+    val personName: String?,
+    /** Masked folio/account display, e.g. "••••••4821". Never a raw number. */
+    val maskedIdentifier: String?,
+    val quantity: BigDecimal,
+    /** Null = cost unknown (display "—"), never 0. */
+    val avgCost: BigDecimal?,
+    /** Null = invested unknown (display "—"), never 0. */
+    val invested: BigDecimal?,
+    val currentPrice: BigDecimal?,
+    /** Null = no usable price (display "—"); excluded from net worth. */
+    val marketValue: BigDecimal?,
+    /** Null when market value or full cost basis is unknown. */
+    val gain: BigDecimal?,
+    /** Percent points (39.17 = +39.17%); null when gain/invested unknown. */
+    val gainPercent: BigDecimal?,
+    val dayChangeAmount: BigDecimal?,
+    /** Fraction (0.01 = 1%), as produced by core:ledger. */
+    val dayChangePercent: BigDecimal?,
+    val lotCount: Int,
+    val quality: DataQuality,
+) {
+    val isIncomplete: Boolean
+        get() = invested == null || marketValue == null || !quality.isComplete
+
+    /** Design label for the holdings list badge. */
+    val statusLabel: String get() = if (isIncomplete) "Incomplete" else "Complete"
+}
+
+data class AssetMixSlice(
+    val label: String,
+    val assetClasses: Set<AssetClass>,
+    val marketValue: BigDecimal,
+    /** Percent points of known net worth (58 = 58%). */
+    val sharePercent: BigDecimal,
+)
+
+data class PersonSummary(
+    val personId: UUID,
+    val displayName: String,
+    /** Masked identifier for list display, e.g. "••••••4821". */
+    val maskedIdentifier: String?,
+    /** Sum over this person's priced holdings. */
+    val netWorth: BigDecimal,
+    /** Sum over this person's known-cost holdings. */
+    val invested: BigDecimal,
+    /** Null when any priced holding of this person has unknown cost. */
+    val gain: BigDecimal?,
+    val holdingCount: Int,
+    val incompleteCount: Int,
+)
+
+data class PortfolioSnapshot(
+    val asOf: LocalDate,
+    /** Known net worth: sum of priced holdings. See [quality]/[incompleteCount]. */
+    val netWorth: BigDecimal,
+    /** Known invested: sum over known-cost holdings. */
+    val invested: BigDecimal,
+    /** Null when a priced holding has unknown cost (never understated). */
+    val gain: BigDecimal?,
+    /** Percent points; null when [gain] is null or invested is zero. */
+    val gainPercent: BigDecimal?,
+    /** Annualised fraction (0.148 = 14.8%); null when unsolvable, never 0. */
+    val xirr: Double?,
+    /** Events skipped by XIRR because amount/date was unknown. */
+    val xirrSkippedCount: Int,
+    val assetMix: List<AssetMixSlice>,
+    /** Market value descending; unpriced (incomplete) holdings last. */
+    val holdings: List<HoldingRow>,
+    val people: List<PersonSummary>,
+    val dayChangeAmount: BigDecimal?,
+    val dayChangePercent: BigDecimal?,
+    val missingPriceCount: Int,
+    val incompleteCount: Int,
+    val quality: DataQuality,
+    val isSample: Boolean,
+) {
+    /** 14.8 for an XIRR of 0.148; null when [xirr] is null. */
+    val xirrPercent: Double? get() = xirr?.times(100.0)
+}
+
+/** Display grouping for the asset-mix chart (design labels). */
+object AssetMixGroups {
+    val groups: List<Pair<String, Set<AssetClass>>> = listOf(
+        "Mutual funds" to setOf(AssetClass.MUTUAL_FUND),
+        "Stocks" to setOf(AssetClass.EQUITY),
+        "NPS" to setOf(AssetClass.NPS),
+        "Fixed & gold" to setOf(
+            AssetClass.SGB, AssetClass.FIXED_DEPOSIT, AssetClass.PPF, AssetClass.EPF,
+        ),
+        "Cash" to setOf(AssetClass.CASH),
+        "Other" to setOf(AssetClass.OTHER),
+    )
+
+    fun labelFor(assetClass: AssetClass): String =
+        groups.firstOrNull { assetClass in it.second }?.first ?: "Other"
+}
+
+/**
+ * Pure derivation: events + prices -> [PortfolioSnapshot], via core:ledger
+ * FIFO projection and valuation. No Android, no I/O; unit-testable on JVM.
+ */
+object PortfolioSnapshotBuilder {
+
+    fun build(
+        data: PortfolioData,
+        asOf: LocalDate,
+        scope: PanScope = PanScope.Family,
+    ): PortfolioSnapshot {
+        val instruments = data.instrumentsById
+        val accounts = data.accountsById
+        val people = data.peopleById
+
+        val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = scope)
+        val valuation = Analytics.valueHoldings(projection.holdings, data.prices, instruments)
+
+        val rows = valuation.valuedHoldings.map { valued ->
+            val holding = valued.holding
+            val instrument = instruments[holding.key.instrumentId]
+            val account = accounts[holding.key.accountId]
+            val personId = holding.key.personId ?: account?.personId
+            val unrealisedGain = valued.unrealisedGain
+            val totalInvested = holding.totalInvested
+            val gainPercent = if (unrealisedGain != null &&
+                totalInvested != null && totalInvested.signum() != 0
+            ) {
+                unrealisedGain.multiply(BigDecimal(100))
+                    .divide(totalInvested, 2, RoundingMode.HALF_UP)
+            } else {
+                null
+            }
+            HoldingRow(
+                instrumentId = holding.key.instrumentId,
+                accountId = holding.key.accountId,
+                personId = personId,
+                name = instrument?.name ?: UNKNOWN_DISPLAY,
+                assetClass = instrument?.assetClass ?: AssetClass.OTHER,
+                accountLabel = account?.label,
+                personName = personId?.let { people[it]?.displayName },
+                maskedIdentifier = account?.identifierMasked,
+                quantity = holding.quantity,
+                avgCost = holding.avgCost,
+                invested = holding.totalInvested,
+                currentPrice = valued.pricePerUnit,
+                marketValue = valued.marketValue,
+                gain = valued.unrealisedGain,
+                gainPercent = gainPercent,
+                dayChangeAmount = valued.dayChange?.amount,
+                dayChangePercent = valued.dayChange?.percent,
+                lotCount = holding.lots.size,
+                quality = valued.quality,
+            )
+        }.sortedWith(
+            compareBy<HoldingRow> { it.marketValue == null }
+                .thenByDescending { it.marketValue ?: BigDecimal.ZERO }
+                .thenBy { it.name },
+        )
+
+        val netWorth = valuation.totalMarketValueKnown
+        val invested = rows.mapNotNull { it.invested }
+            .fold(BigDecimal.ZERO, BigDecimal::add)
+        // Gain is only stated when every priced holding has a known cost;
+        // an unpriced incomplete holding is excluded from both sides and
+        // flagged via quality/incompleteCount instead of distorting gain.
+        val pricedRows = rows.filter { it.marketValue != null }
+        val gain = if (pricedRows.all { it.gain != null }) {
+            pricedRows.mapNotNull { it.gain }.fold(BigDecimal.ZERO, BigDecimal::add)
+        } else {
+            null
+        }
+        val gainPercent = if (gain != null && invested.signum() != 0) {
+            gain.multiply(BigDecimal(100)).divide(invested, 2, RoundingMode.HALF_UP)
+        } else {
+            null
+        }
+
+        val scopedEvents = data.events.filter { scope.includes(it.meta.personId) }
+        val extraction = Returns.cashFlows(
+            events = scopedEvents,
+            terminalValue = netWorth.takeIf { it.signum() > 0 },
+            terminalDate = asOf,
+        )
+        val xirr = Xirr.rateOrNull(extraction.flows)
+
+        val mixByLabel = pricedRows.groupBy { AssetMixGroups.labelFor(it.assetClass) }
+        val assetMix = AssetMixGroups.groups.mapNotNull { (label, classes) ->
+            val value = mixByLabel[label]
+                ?.mapNotNull { it.marketValue }
+                ?.fold(BigDecimal.ZERO, BigDecimal::add)
+                ?: return@mapNotNull null
+            if (value.signum() == 0 || netWorth.signum() == 0) {
+                null
+            } else {
+                AssetMixSlice(
+                    label = label,
+                    assetClasses = classes,
+                    marketValue = value,
+                    sharePercent = value.multiply(BigDecimal(100))
+                        .divide(netWorth, 4, RoundingMode.HALF_UP),
+                )
+            }
+        }.sortedByDescending { it.marketValue }
+
+        val personSummaries = data.people
+            .filter { scope.includes(it.id) }
+            .map { person ->
+                val own = rows.filter { it.personId == person.id }
+                val ownPriced = own.filter { it.marketValue != null }
+                PersonSummary(
+                    personId = person.id,
+                    displayName = person.displayName,
+                    maskedIdentifier = data.accounts
+                        .firstOrNull { it.personId == person.id && it.identifierMasked != null }
+                        ?.identifierMasked,
+                    netWorth = ownPriced.mapNotNull { it.marketValue }
+                        .fold(BigDecimal.ZERO, BigDecimal::add),
+                    invested = own.mapNotNull { it.invested }
+                        .fold(BigDecimal.ZERO, BigDecimal::add),
+                    gain = if (ownPriced.all { it.gain != null }) {
+                        ownPriced.mapNotNull { it.gain }
+                            .fold(BigDecimal.ZERO, BigDecimal::add)
+                    } else {
+                        null
+                    },
+                    holdingCount = own.size,
+                    incompleteCount = own.count { it.isIncomplete },
+                )
+            }
+
+        // Day change over priced holdings only: core valuation returns
+        // null if ANY holding lacks a previous price, which would hide a
+        // known day change whenever an incomplete holding exists. The
+        // incomplete holding is already flagged via quality/counts.
+        val dayChangeAmount = if (pricedRows.isNotEmpty() &&
+            pricedRows.all { it.dayChangeAmount != null }
+        ) {
+            pricedRows.mapNotNull { it.dayChangeAmount }
+                .fold(BigDecimal.ZERO, BigDecimal::add)
+        } else {
+            null
+        }
+        val dayChangePercent = dayChangeAmount?.let { amount ->
+            val previous = netWorth - amount
+            if (previous.signum() == 0) null
+            else amount.divide(previous.abs(), 8, RoundingMode.HALF_UP)
+        }
+
+        var quality = valuation.quality
+        if (rows.any { it.invested == null }) {
+            quality = quality.with(QualityReason.UNKNOWN_COST)
+        }
+        if (extraction.skippedUnknownCount > 0) {
+            quality = quality.with(QualityReason.UNKNOWN_DATE)
+        }
+
+        return PortfolioSnapshot(
+            asOf = asOf,
+            netWorth = netWorth,
+            invested = invested,
+            gain = gain,
+            gainPercent = gainPercent,
+            xirr = xirr,
+            xirrSkippedCount = extraction.skippedUnknownCount,
+            assetMix = assetMix,
+            holdings = rows,
+            people = personSummaries,
+            dayChangeAmount = dayChangeAmount,
+            dayChangePercent = dayChangePercent,
+            missingPriceCount = valuation.missingPriceCount,
+            incompleteCount = rows.count { it.isIncomplete },
+            quality = quality,
+            isSample = data.isSample,
+        )
+    }
+}

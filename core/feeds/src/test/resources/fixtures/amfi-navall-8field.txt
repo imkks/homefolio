@@ -1,0 +1,9 @@
+Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date
+
+Open Ended Schemes(Equity Scheme - Large Cap Fund)
+
+Axis Mutual Fund
+135762;INF846K01WO1;-;Axis Children's Fund;Direct Plan;Growth Option;30.7694;06-Nov-2026
+120586;INF109K01480;-;ICICI Prudential Large Cap Fund;Direct Plan;Growth Option;1234.5678;06-Nov-2026
+999999;-;-;Defunct Scheme;Regular Plan;Growth Option;N.A.;14-Jun-2017
+888888;INF000000001;-;Stale Scheme;Direct Plan;Growth Option;10.0000;14-Jun-2017

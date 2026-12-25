@@ -1,0 +1,23 @@
+CAMS Consolidated Account Statement
+PAN: ABCDE1234F
+Period: 01-Apr-2023 to 31-Mar-2024
+Folio No: 12345678
+INF000A00001 - Synthetic Flexi Cap Fund Direct Growth
+Opening Unit Balance: 0.000
+01-Apr-2023 SIP Purchase - Instalment 1 5,000.00 50.000 100.0000 50.000
+01-May-2023 Systematic Investment 5,000.00 47.619 105.0000 97.619
+01-Jun-2023 SIP Purchase - Instalment 3 5,000.00 45.455 110.0000 143.074
+15-Jun-2023 IDCW Payout 714.00 0.000 110.0000 143.074
+15-Jun-2023 TDS on IDCW 71.40 0.000 110.0000 143.074
+20-Jun-2023 Switch Out (3,300.00) (30.000) 110.0000 113.074
+Closing Unit Balance: 113.074
+NAV on 31-Mar-2024: INR 120.5000 Valuation: INR 13,625.42
+PAN: FGHIJ5678K
+Folio No: 87654321
+INF000D00004 - Synthetic IDCW Fund Regular IDCW
+Opening Unit Balance: 100.000
+20-Jun-2023 Switch In 3,300.00 30.000 110.0000 130.000
+15-Jul-2023 IDCW Reinvestment 650.00 5.000 130.0000 135.000
+01-Aug-2023 Bonus Units Allotted 0.00 13.500 100.0000 148.500
+Closing Unit Balance: 148.500
+NAV on 31-Mar-2024: INR 101.0000 Valuation: INR 14,998.50

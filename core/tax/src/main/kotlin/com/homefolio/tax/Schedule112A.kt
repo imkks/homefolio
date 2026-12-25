@@ -1,0 +1,144 @@
+package com.homefolio.tax
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.LocalDate
+
+/**
+ * One Schedule 112A worksheet row (ITR-2/ITR-3), mirroring the schedule's
+ * fields by name. Column numbering differs slightly between utility
+ * versions/sources (see README), so fields are named, not numbered.
+ * Null = unknown / not applicable, never zero-filled.
+ */
+data class Schedule112ARow(
+    val lotId: String,
+    val acquiredOnOrBefore31Jan2018: Boolean,
+    val transferredOnOrAfter23Jul2024: Boolean,
+    val isin: String?,
+    val name: String,
+    val quantity: BigDecimal?,
+    val salePricePerUnit: BigDecimal?,
+    val totalSaleValue: BigDecimal,
+    /** Actual cost of acquisition, without indexation. */
+    val costOfAcquisitionWithoutIndexation: BigDecimal?,
+    val fmvPerUnit31Jan2018: BigDecimal?,
+    val totalFmv31Jan2018: BigDecimal?,
+    /** Lower of total sale value and total FMV; only for pre-1-Feb-2018 acquisitions. */
+    val lowerOfSaleValueAndFmv: BigDecimal?,
+    /** Higher of actual cost and [lowerOfSaleValueAndFmv] (grandfathered cost). */
+    val costToBeTaken: BigDecimal?,
+    val transferExpenses: BigDecimal,
+    val totalDeductions: BigDecimal?,
+    /** Balance: total sale value - total deductions (the 112A gain/loss). */
+    val balanceGain: BigDecimal?,
+)
+
+data class Schedule112AWorksheet(
+    val financialYear: FiscalYear,
+    val rows: List<Schedule112ARow>,
+    /** Lots that look like 112A lots but could not be rowed (unknown cost/FMV/STT/date). */
+    val excludedLotIdsWithReasons: List<Pair<String, String>>,
+    /** Sum of known row balances; null if any row balance is unknown. */
+    val totalBalanceGain: BigDecimal?,
+    val disclaimer: String = TaxDisclaimer.ESTIMATE_ONLY,
+    val rulesCheckedDate: LocalDate = TaxRulesCatalog.RULES_CHECKED_DATE,
+) {
+    /**
+     * CSV export as a string. By default prefixed with `#` disclaimer
+     * comment lines (strip them before any portal import; this is a
+     * worksheet, not a validated ITR upload file).
+     */
+    fun toCsv(includeDisclaimerComment: Boolean = true): String {
+        val sb = StringBuilder()
+        if (includeDisclaimerComment) {
+            sb.appendLine("# Homefolio Schedule 112A worksheet, FY ${financialYear.label}")
+            sb.appendLine("# $disclaimer")
+            sb.appendLine("# Rules checked: $rulesCheckedDate")
+        }
+        sb.appendLine(
+            listOf(
+                "acquired_on_or_before_31jan2018", "transferred_on_or_after_23jul2024",
+                "isin", "name_of_share_or_unit", "number_of_units",
+                "sale_price_per_unit", "full_value_of_consideration",
+                "cost_of_acquisition_without_indexation",
+                "fmv_per_unit_31jan2018", "total_fmv_31jan2018",
+                "lower_of_sale_value_and_fmv", "cost_to_be_taken",
+                "transfer_expenses", "total_deductions", "balance_gain",
+            ).joinToString(",")
+        )
+        for (r in rows) {
+            sb.appendLine(
+                listOf(
+                    r.acquiredOnOrBefore31Jan2018.toString(),
+                    r.transferredOnOrAfter23Jul2024.toString(),
+                    csv(r.isin ?: ""), csv(r.name),
+                    num(r.quantity), num(r.salePricePerUnit), num(r.totalSaleValue),
+                    num(r.costOfAcquisitionWithoutIndexation),
+                    num(r.fmvPerUnit31Jan2018), num(r.totalFmv31Jan2018),
+                    num(r.lowerOfSaleValueAndFmv), num(r.costToBeTaken),
+                    num(r.transferExpenses), num(r.totalDeductions), num(r.balanceGain),
+                ).joinToString(",")
+            )
+        }
+        return sb.toString()
+    }
+
+    private fun csv(s: String): String =
+        if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+
+    private fun num(v: BigDecimal?): String =
+        v?.setScale(2, RoundingMode.HALF_UP)?.toPlainString() ?: ""
+}
+
+object Schedule112A {
+    fun worksheet(lots: List<RealisedLot>, fy: FiscalYear): Schedule112AWorksheet {
+        val rows = mutableListOf<Schedule112ARow>()
+        val excluded = mutableListOf<Pair<String, String>>()
+
+        for (lot in lots.filter { it.saleDate in fy }) {
+            val c = GainsClassifier.classify(lot)
+            val equityClass = lot.assetClass in setOf(
+                AssetClass.LISTED_EQUITY, AssetClass.EQUITY_MF, AssetClass.BUSINESS_TRUST_LISTED,
+            )
+            if (!equityClass || c.term != Term.LONG) continue
+            if (!c.eligible112A) {
+                excluded += lot.id to (c.warnings.firstOrNull()
+                    ?: "Long-term equity lot not confirmed eligible for s.112A.")
+                continue
+            }
+            val pre2018 = Grandfathering.appliesTo(lot.acquisitionDate)
+            val totalFmv = if (pre2018 && lot.quantity != null && lot.fmv31Jan2018PerUnit != null)
+                lot.fmv31Jan2018PerUnit * lot.quantity else null
+            val lower = if (pre2018 && totalFmv != null)
+                minOf(lot.saleConsiderationTotal, totalFmv) else null
+            val salePerUnit = lot.quantity?.takeIf { it.signum() != 0 }?.let {
+                lot.saleConsiderationTotal.divide(it, 4, RoundingMode.HALF_UP)
+            }
+            val totalDeductions = c.effectiveCost?.plus(lot.transferExpenses)
+            rows += Schedule112ARow(
+                lotId = lot.id,
+                acquiredOnOrBefore31Jan2018 = pre2018,
+                transferredOnOrAfter23Jul2024 =
+                    !lot.saleDate.isBefore(TaxRulesCatalog.BUDGET_2024_EFFECTIVE),
+                isin = lot.isin,
+                name = lot.name,
+                quantity = lot.quantity,
+                salePricePerUnit = salePerUnit,
+                totalSaleValue = lot.saleConsiderationTotal,
+                costOfAcquisitionWithoutIndexation = lot.costTotal,
+                fmvPerUnit31Jan2018 = if (pre2018) lot.fmv31Jan2018PerUnit else null,
+                totalFmv31Jan2018 = totalFmv,
+                lowerOfSaleValueAndFmv = lower,
+                costToBeTaken = c.effectiveCost,
+                transferExpenses = lot.transferExpenses,
+                totalDeductions = totalDeductions,
+                balanceGain = c.gain,
+            )
+        }
+
+        val total = if (rows.all { it.balanceGain != null })
+            rows.fold(BigDecimal.ZERO) { acc, r -> acc + r.balanceGain!! } else null
+
+        return Schedule112AWorksheet(fy, rows, excluded, total)
+    }
+}

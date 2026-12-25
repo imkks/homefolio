@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Window / splash background: ink-navy with the centred arch mark.
+  Coordinator: point Theme.Homefolio android:windowBackground at
+  @drawable/window_background (themes.xml is outside this stream).
+  On Android 12+ the system splash screen is driven by the
+  android:windowSplashScreen* theme attrs; this drawable covers the
+  pre-12 window background and any cold-start gap after it.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_background" />
+    <item
+        android:width="144dp"
+        android:height="144dp"
+        android:gravity="center"
+        android:drawable="@drawable/ic_splash_mark" />
+</layer-list>

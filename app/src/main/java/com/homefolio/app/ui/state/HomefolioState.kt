@@ -1,0 +1,1483 @@
+package com.homefolio.app.ui.state
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.homefolio.app.feature.manual.maskIdentifier
+import com.homefolio.app.data.mapper.ImportIdentityResolver
+import com.homefolio.app.data.mapper.IngestLedgerMapper
+import com.homefolio.app.data.mapper.LedgerTaxMapper
+import com.homefolio.app.data.mapper.MappingContext
+import com.homefolio.app.data.mapper.MappingResult
+import com.homefolio.app.data.mapper.TaxInstrumentInfo
+import com.homefolio.app.data.model.HoldingRow
+import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.app.data.model.PortfolioSnapshot
+import com.homefolio.app.data.model.PortfolioSnapshotBuilder
+import com.homefolio.app.data.repository.DefaultPortfolioRepository
+import com.homefolio.app.data.repository.ImportBatch
+import com.homefolio.app.data.repository.ImportCommitResult
+import com.homefolio.app.data.repository.ImportRepository
+import com.homefolio.app.data.persistence.AppPreferences
+import com.homefolio.app.data.persistence.RoomPortfolioDataSource
+import com.homefolio.app.data.persistence.RoomImportRepository
+import com.homefolio.app.data.persistence.RoomPrivacyRepository
+import com.homefolio.app.data.importing.CasPasswordStore
+import com.homefolio.app.data.importing.PdfBoxTextExtractor
+import com.homefolio.app.data.importing.StatementFormatDetector
+import com.homefolio.app.data.importing.StatementIdentityResolver
+import com.homefolio.app.data.importing.StatementParser
+import com.homefolio.app.data.importing.existingTransactions
+import com.homefolio.app.data.repository.ImportBatchStatus
+import com.homefolio.app.data.repository.ImportCommitOptions
+import com.homefolio.ingest.WrongPdfPasswordException
+import com.homefolio.ingest.sanitizeFileName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.homefolio.database.DatabaseFactory
+import com.homefolio.app.data.feeds.PriceRefreshResult
+import com.homefolio.app.data.feeds.PriceRefreshRunner
+import com.homefolio.app.data.feeds.PriceRefreshWorker
+import com.homefolio.app.data.repository.PortfolioRepository
+import com.homefolio.app.data.repository.PrivacyRepository
+import com.homefolio.app.data.repository.PrivacyState
+import com.homefolio.app.data.sample.SampleData
+import com.homefolio.app.ui.components.ScopeOption
+import com.homefolio.feeds.ConsentState
+import com.homefolio.feeds.FeedSource
+import com.homefolio.ingest.Classification
+import com.homefolio.ingest.ImportPreview
+import com.homefolio.ingest.InstrumentRef
+import com.homefolio.ingest.ParsedTransaction
+import com.homefolio.ingest.ParseResult
+import com.homefolio.ingest.SourceKind
+import com.homefolio.ingest.TxType
+import com.homefolio.ingest.buildPreview
+import com.homefolio.ledger.AppendResult
+import com.homefolio.ledger.HoldingsProjector
+import com.homefolio.ledger.Lot
+import com.homefolio.ledger.Returns
+import com.homefolio.ledger.Xirr
+import com.homefolio.model.Account
+import com.homefolio.model.AccountType
+import com.homefolio.model.AssetClass
+import com.homefolio.model.Buy
+import com.homefolio.model.DataQuality
+import com.homefolio.model.Dividend
+import com.homefolio.model.EventMeta
+import com.homefolio.model.EventSource
+import com.homefolio.model.Instrument
+import com.homefolio.model.Interest
+import com.homefolio.model.LedgerEvent
+import com.homefolio.model.Money
+import com.homefolio.model.OpeningLot
+import com.homefolio.model.PanScope
+import com.homefolio.model.PanMasking
+import com.homefolio.model.Person
+import com.homefolio.model.QualityReason
+import com.homefolio.model.Reversal
+import com.homefolio.model.Sell
+import com.homefolio.model.TransferIn
+import com.homefolio.privacy.AmountVisibility
+import com.homefolio.privacy.DataCategory
+import com.homefolio.privacy.DeleteDataPlan
+import com.homefolio.privacy.LockMethod
+import com.homefolio.tax.FiscalYear
+import com.homefolio.tax.Harvesting
+import com.homefolio.tax.HarvestingReport
+import com.homefolio.tax.Schedule112A
+import com.homefolio.tax.SectionKind
+import com.homefolio.tax.TaxDisclaimer
+import com.homefolio.tax.TaxEstimate
+import com.homefolio.tax.TaxEstimator
+import com.homefolio.tax.TaxRulesCatalog
+import java.math.BigDecimal
+import java.time.Instant
+import java.time.LocalDate
+import java.util.UUID
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * App-level state holder (no Hilt): owns the Room/SQLCipher-backed
+ * repositories, the shared Family/PAN scope, and the shared hide-amounts
+ * flag. Portfolio data, feed consent, app-lock policy and the request log
+ * persist in the encrypted database; scope/hide-amounts/onboarding flags
+ * persist in DataStore. Restart restores state from disk — sample data is
+ * seeded only on the explicit first-run choice, never on launch.
+ *
+ * "Today" is pinned to [SampleData.DEFAULT_AS_OF] while sample data is the
+ * data source, so derived figures stay at the approved design values
+ * (₹1,84,26,540 / XIRR ≈ 14.8%) instead of drifting with the clock.
+ */
+class HomefolioStateHolder(application: Application) : AndroidViewModel(application) {
+
+    val asOf: LocalDate = SampleData.DEFAULT_AS_OF
+
+    private val preferences = AppPreferences(application)
+    private val database = DatabaseFactory.create(application)
+    private val source = RoomPortfolioDataSource(
+        db = database,
+        isSample = preferences.prefs.map { it.isSample },
+        scope = viewModelScope,
+    )
+    private val portfolioRepository: PortfolioRepository =
+        DefaultPortfolioRepository(source) { asOf }
+    private val importRepository: ImportRepository = RoomImportRepository(database)
+    private val privacyRepository: PrivacyRepository = RoomPrivacyRepository(
+        db = database,
+        preferences = preferences,
+        scope = viewModelScope,
+        onDeleteData = { plan ->
+            val categories = plan.categories.toSet()
+            source.wipe(categories)
+            if (categories.containsAll(DataCategory.entries)) {
+                // Delete-all: prefs cleared too, so the app returns to
+                // first-run. IMPORTED_FILES: no statement files are kept
+                // on disk yet, so there is nothing extra to remove.
+                preferences.clearAll()
+                casPasswordStore.delete()
+                _hasSavedCasPassword.value = false
+            } else if (DataCategory.HOLDINGS_AND_TRANSACTIONS in categories) {
+                preferences.setIsSample(false)
+            }
+        },
+    )
+
+    /** Null until prefs load; false = show first-run, true = go to Summary. */
+    val onboarded: StateFlow<Boolean?> = preferences.prefs
+        .map { it.onboarded }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private var hideOnOpenApplied = false
+
+    private val _scope = MutableStateFlow<PanScope>(PanScope.Family)
+    val scope: StateFlow<PanScope> = _scope.asStateFlow()
+
+    private val _hideAmountsOnOpen = MutableStateFlow(false)
+    val hideAmountsOnOpen: StateFlow<Boolean> = _hideAmountsOnOpen.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            privacy.collect { state ->
+                if (state.feedConsent.state == ConsentState.GRANTED) {
+                    PriceRefreshWorker.schedule(getApplication())
+                }
+            }
+        }
+        viewModelScope.launch {
+            preferences.prefs.collect { prefs ->
+                _scope.value = if (prefs.scopeId == FAMILY_SCOPE_ID) {
+                    PanScope.Family
+                } else {
+                    runCatching { PanScope.PersonScope(UUID.fromString(prefs.scopeId)) }
+                        .getOrDefault(PanScope.Family)
+                }
+                _hideAmountsOnOpen.value = prefs.hideAmountsOnOpen
+                if (!hideOnOpenApplied) {
+                    hideOnOpenApplied = true
+                    if (prefs.hideAmountsOnOpen && !prefs.amountsHidden) {
+                        preferences.setAmountsHidden(true)
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ scope
+
+
+    val scopeId: StateFlow<String> = _scope
+        .map { scope ->
+            when (scope) {
+                PanScope.Family -> FAMILY_SCOPE_ID
+                is PanScope.PersonScope -> scope.personId.toString()
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, FAMILY_SCOPE_ID)
+
+    fun selectScopeId(id: String) {
+        _scope.value = if (id == FAMILY_SCOPE_ID) {
+            PanScope.Family
+        } else {
+            runCatching { PanScope.PersonScope(UUID.fromString(id)) }
+                .getOrDefault(PanScope.Family)
+        }
+        viewModelScope.launch { preferences.setScopeId(id) }
+    }
+
+    /** Family chip + one chip per person, with masked identifiers only. */
+    fun scopeOptions(data: PortfolioData): List<ScopeOption> =
+        listOf(ScopeOption(id = FAMILY_SCOPE_ID, name = "Family")) +
+            data.people.map { person ->
+                ScopeOption(
+                    id = person.id.toString(),
+                    name = person.displayName,
+                    maskedPan = data.accounts
+                        .firstOrNull { it.personId == person.id && it.identifierMasked != null }
+                        ?.identifierMasked
+                        ?: person.panMasked,
+                )
+            }
+
+    fun scopeName(data: PortfolioData, scope: PanScope): String = when (scope) {
+        PanScope.Family -> "Family"
+        is PanScope.PersonScope ->
+            data.peopleById[scope.personId]?.displayName ?: "Family"
+    }
+
+    // -------------------------------------------------------- portfolio
+
+    val data: StateFlow<PortfolioData> = portfolioRepository.observeData()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, source.current)
+
+    /** False until Room first emits; screens show a loading state, not empty. */
+    val loaded: StateFlow<Boolean> = source.currentFlow
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val snapshot: StateFlow<PortfolioSnapshot> = _scope
+        .flatMapLatest { portfolioRepository.observeSnapshot(it) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            PortfolioSnapshotBuilder.build(source.current, asOf),
+        )
+
+    /** Unscoped snapshot for holding detail (a holding is a holding). */
+    val familySnapshot: StateFlow<PortfolioSnapshot> =
+        portfolioRepository.observeSnapshot(PanScope.Family)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.Eagerly,
+                PortfolioSnapshotBuilder.build(source.current, asOf),
+            )
+
+    /** First-run: seed sample data once (explicit choice only). */
+    fun exploreSampleData() {
+        viewModelScope.launch {
+            val current = awaitCurrent()
+            if (current.isSample || current.events.isEmpty()) {
+                source.replaceAll(SampleData.portfolioData(asOf))
+                preferences.setOnboarded(onboarded = true, isSample = true)
+            } else {
+                preferences.setOnboarded(onboarded = true, isSample = current.isSample)
+            }
+            _scope.value = PanScope.Family
+            preferences.setScopeId(FAMILY_SCOPE_ID)
+            resetImport()
+        }
+    }
+
+    fun loadSampleData() = exploreSampleData()
+
+    /** Manual start: empty database; real data is never wiped here. */
+    fun startManually() = startEmpty()
+
+    /** Import start: empty database, ready for a statement import. */
+    fun startImport() = startEmpty()
+
+    private fun startEmpty() {
+        viewModelScope.launch {
+            val current = awaitCurrent()
+            if (current.isSample || current.events.isEmpty()) {
+                source.replaceAll(PortfolioData())
+                preferences.setOnboarded(onboarded = true, isSample = false)
+            } else {
+                preferences.setOnboarded(onboarded = true, isSample = current.isSample)
+            }
+            _scope.value = PanScope.Family
+            preferences.setScopeId(FAMILY_SCOPE_ID)
+            resetImport()
+        }
+    }
+
+    /** Wait for the first Room emission so first-run guards see real state. */
+    private suspend fun awaitCurrent(): PortfolioData = source.awaitLoaded()
+
+    /**
+     * Add a holding by hand. No price is invented: until a price exists the
+     * market value is unknown ("—") and the holding is Incomplete. Unknown
+     * invested stays null, never ₹0.
+     */
+    fun addManualHolding(name: String, quantity: BigDecimal, invested: BigDecimal?) {
+        if (name.isBlank() || quantity.signum() <= 0) return
+        viewModelScope.launch {
+            val current = source.current
+            val person = current.people.firstOrNull()
+                ?: Person(displayName = "You", relationship = "Self")
+            val account = current.accounts.firstOrNull { it.personId == person.id }
+                ?: Account(
+                    personId = person.id,
+                    type = AccountType.OTHER,
+                    label = "${person.displayName} — Manual",
+                )
+            val instrument = Instrument(assetClass = AssetClass.OTHER, name = name.trim())
+            val event = OpeningLot(
+                meta = EventMeta(
+                    accountId = account.id,
+                    instrumentId = instrument.id,
+                    personId = person.id,
+                    businessDate = if (invested != null) asOf else null,
+                    source = EventSource.MANUAL,
+                    quality = if (invested != null) {
+                        DataQuality.COMPLETE
+                    } else {
+                        DataQuality.partial(QualityReason.UNKNOWN_COST, QualityReason.UNKNOWN_DATE)
+                    },
+                ),
+                quantity = quantity,
+                totalCost = invested?.let { Money(it) },
+                acquiredDate = if (invested != null) asOf else null,
+            )
+            source.ensureReferenceData(
+                people = listOf(person),
+                accounts = listOf(account),
+                instruments = listOf(instrument),
+            )
+            source.appendEvents(listOf(event))
+            if (current.isSample) preferences.setIsSample(false)
+        }
+    }
+
+    /** Append a manual buy to an existing holding (detail screen). */
+    fun addBuy(row: HoldingRow, quantity: BigDecimal, totalCost: BigDecimal, date: LocalDate) {
+        if (quantity.signum() <= 0 || totalCost.signum() <= 0) return
+        viewModelScope.launch {
+            source.appendEvents(
+                listOf(
+                    Buy(
+                        meta = EventMeta(
+                            accountId = row.accountId,
+                            instrumentId = row.instrumentId,
+                            personId = row.personId,
+                            businessDate = date,
+                            source = EventSource.MANUAL,
+                            dedupKey = "manual:${UUID.randomUUID()}",
+                        ),
+                        quantity = quantity,
+                        totalCost = Money(totalCost),
+                    ),
+                ),
+            )
+        }
+    }
+
+
+    // ----------------------------------------------------- manual entry
+
+    /**
+     * Add/edit a person. [rawPan] is masked immediately and never stored
+     * or logged; blank keeps the existing masked value on edit. Returns
+     * false when a non-blank PAN is not a valid PAN shape.
+     */
+    fun savePerson(
+        existingId: UUID?,
+        name: String,
+        relationship: String?,
+        rawPan: String?,
+    ): Boolean {
+        if (name.isBlank()) return false
+        val masked = when {
+            rawPan.isNullOrBlank() ->
+                existingId?.let { id -> data.value.peopleById[id]?.panMasked }
+            else -> PanMasking.mask(rawPan) ?: return false
+        }
+        val person = Person(
+            id = existingId ?: UUID.randomUUID(),
+            displayName = name.trim(),
+            panMasked = masked,
+            relationship = relationship?.trim()?.ifBlank { null },
+        )
+        viewModelScope.launch { source.upsertPerson(person) }
+        return true
+    }
+
+    /** Archive a person only when they have no accounts (history safety). */
+    fun archivePerson(personId: UUID): Boolean {
+        if (data.value.accounts.any { it.personId == personId }) return false
+        viewModelScope.launch {
+            source.archivePerson(personId)
+            if (scopeId.value == personId.toString()) selectScopeId(FAMILY_SCOPE_ID)
+        }
+        return true
+    }
+
+    /**
+     * Add/edit an account. [identifier] may be a full folio/DP number or
+     * just its last digits; only a masked display ("••••4821") is stored.
+     */
+    fun saveAccount(
+        existingId: UUID?,
+        personId: UUID,
+        type: AccountType,
+        label: String,
+        institution: String?,
+        identifier: String?,
+    ): Boolean {
+        if (label.isBlank()) return false
+        val masked = when {
+            identifier.isNullOrBlank() ->
+                existingId?.let { id -> data.value.accountsById[id]?.identifierMasked }
+            else -> maskIdentifier(identifier)
+        }
+        val account = Account(
+            id = existingId ?: UUID.randomUUID(),
+            personId = personId,
+            type = type,
+            label = label.trim(),
+            institution = institution?.trim()?.ifBlank { null },
+            identifierMasked = masked,
+        )
+        viewModelScope.launch { source.upsertAccount(account) }
+        return true
+    }
+
+    /** Archive an account only when no ledger events reference it. */
+    fun archiveAccount(accountId: UUID): Boolean {
+        if (data.value.events.any { it.meta.accountId == accountId }) return false
+        viewModelScope.launch { source.archiveAccount(accountId) }
+        return true
+    }
+
+    /**
+     * Full manual holding: person + account (existing or newly described),
+     * instrument, and an opening lot. Unknown cost/date stay null (shown
+     * as —, never ₹0). [currentPricePerUnit] is a user-entered price
+     * observation (e.g. SGB ₹/gram); null means value unknown until a feed.
+     */
+    fun addManualHoldingFull(
+        personId: UUID?,
+        newPersonName: String?,
+        accountId: UUID?,
+        newAccountLabel: String?,
+        newAccountType: AccountType,
+        assetClass: AssetClass,
+        name: String,
+        symbolOrSchemeCode: String?,
+        quantity: BigDecimal,
+        totalCost: BigDecimal?,
+        acquiredDate: LocalDate?,
+        currentPricePerUnit: BigDecimal?,
+        priceAsOf: LocalDate?,
+    ) {
+        if (name.isBlank() || quantity.signum() <= 0) return
+        viewModelScope.launch {
+            val current = awaitCurrent()
+            val person = personId?.let { current.peopleById[it] }
+                ?: Person(
+                    displayName = newPersonName?.trim()?.ifBlank { null } ?: "You",
+                    relationship = "Self",
+                )
+            val account = accountId?.let { current.accountsById[it] }
+                ?: Account(
+                    personId = person.id,
+                    type = newAccountType,
+                    label = newAccountLabel?.trim()?.ifBlank { null }
+                        ?: "${person.displayName} — Manual",
+                )
+            val code = symbolOrSchemeCode?.trim()?.uppercase()?.ifBlank { null }
+            val instrument = Instrument(
+                assetClass = assetClass,
+                name = name.trim(),
+                schemeCode = if (assetClass == AssetClass.MUTUAL_FUND) code else null,
+                symbol = if (assetClass == AssetClass.MUTUAL_FUND) null else code,
+            )
+            val reasons = mutableListOf<QualityReason>()
+            if (totalCost == null) reasons += QualityReason.UNKNOWN_COST
+            if (acquiredDate == null) reasons += QualityReason.UNKNOWN_DATE
+            val event = OpeningLot(
+                meta = EventMeta(
+                    accountId = account.id,
+                    instrumentId = instrument.id,
+                    personId = person.id,
+                    businessDate = acquiredDate,
+                    source = EventSource.MANUAL,
+                    dedupKey = "manual:${UUID.randomUUID()}",
+                    quality = if (reasons.isEmpty()) {
+                        DataQuality.COMPLETE
+                    } else {
+                        DataQuality.partial(*reasons.toTypedArray())
+                    },
+                ),
+                quantity = quantity,
+                totalCost = totalCost?.let { Money(it) },
+                acquiredDate = acquiredDate,
+            )
+            source.ensureReferenceData(
+                people = listOf(person),
+                accounts = listOf(account),
+                instruments = listOf(instrument),
+            )
+            source.appendEvents(listOf(event))
+            if (currentPricePerUnit != null && currentPricePerUnit.signum() > 0) {
+                source.upsertManualPrice(
+                    instrument.id,
+                    currentPricePerUnit,
+                    priceAsOf ?: asOf,
+                )
+            }
+            if (current.isSample) preferences.setIsSample(false)
+            preferences.setOnboarded(onboarded = true, isSample = false)
+        }
+    }
+
+    /**
+     * Manual balance (EPF/PPF/NPS/FD): one unit priced at the balance as
+     * of [balanceAsOf], so net worth includes it honestly. Invested may
+     * be unknown (null -> gain shows —). Updating a balance later is an
+     * edit (reversal + corrected lot) from holding detail.
+     */
+    fun addManualBalance(
+        personId: UUID?,
+        newPersonName: String?,
+        accountId: UUID?,
+        newAccountLabel: String?,
+        assetClass: AssetClass,
+        name: String,
+        balance: BigDecimal,
+        balanceAsOf: LocalDate,
+        invested: BigDecimal?,
+    ) {
+        if (balance.signum() < 0) return
+        addManualHoldingFull(
+            personId = personId,
+            newPersonName = newPersonName,
+            accountId = accountId,
+            newAccountLabel = newAccountLabel,
+            newAccountType = when (assetClass) {
+                AssetClass.EPF -> AccountType.EPF
+                AssetClass.PPF -> AccountType.PPF
+                AssetClass.NPS -> AccountType.NPS
+                AssetClass.FIXED_DEPOSIT -> AccountType.FIXED_DEPOSIT
+                else -> AccountType.OTHER
+            },
+            assetClass = assetClass,
+            name = name,
+            symbolOrSchemeCode = null,
+            quantity = BigDecimal.ONE,
+            totalCost = invested,
+            acquiredDate = balanceAsOf,
+            currentPricePerUnit = balance.takeIf { it.signum() > 0 },
+            priceAsOf = balanceAsOf,
+        )
+    }
+
+    enum class ManualTxType { BUY, SELL, OPENING_LOT }
+
+    /**
+     * Append a manual transaction to an existing holding. Amount and
+     * date may be unknown (null). A sell larger than the held quantity
+     * is refused (returns false) rather than creating an oversold lot.
+     */
+    fun addManualTransaction(
+        row: HoldingRow,
+        type: ManualTxType,
+        quantity: BigDecimal,
+        amount: BigDecimal?,
+        date: LocalDate?,
+    ): Boolean {
+        if (quantity.signum() <= 0) return false
+        if (type == ManualTxType.SELL && quantity > row.quantity) return false
+        viewModelScope.launch {
+            source.appendEvents(
+                listOf(manualEvent(row, type, quantity, amount, date)),
+            )
+        }
+        return true
+    }
+
+    private fun manualEvent(
+        row: HoldingRow,
+        type: ManualTxType,
+        quantity: BigDecimal,
+        amount: BigDecimal?,
+        date: LocalDate?,
+    ): LedgerEvent {
+        val reasons = mutableListOf<QualityReason>()
+        if (amount == null) reasons += QualityReason.UNKNOWN_COST
+        if (date == null) reasons += QualityReason.UNKNOWN_DATE
+        val meta = EventMeta(
+            accountId = row.accountId,
+            instrumentId = row.instrumentId,
+            personId = row.personId,
+            businessDate = date,
+            source = EventSource.MANUAL,
+            dedupKey = "manual:${UUID.randomUUID()}",
+            quality = if (reasons.isEmpty()) {
+                DataQuality.COMPLETE
+            } else {
+                DataQuality.partial(*reasons.toTypedArray())
+            },
+        )
+        return when (type) {
+            ManualTxType.BUY -> Buy(meta, quantity, totalCost = amount?.let { Money(it) })
+            ManualTxType.SELL -> Sell(meta, quantity, totalProceeds = amount?.let { Money(it) })
+            ManualTxType.OPENING_LOT -> OpeningLot(
+                meta, quantity,
+                totalCost = amount?.let { Money(it) },
+                acquiredDate = date,
+            )
+        }
+    }
+
+    /**
+     * Delete = append a reversal. The original event stays in the ledger
+     * (append-only); projections exclude reversed events.
+     */
+    fun reverseEvent(event: LedgerEvent, reason: String = "Removed manually") {
+        viewModelScope.launch {
+            source.appendEvents(
+                listOf(
+                    Reversal(
+                        meta = EventMeta(
+                            accountId = event.meta.accountId,
+                            instrumentId = event.meta.instrumentId,
+                            personId = event.meta.personId,
+                            businessDate = asOf,
+                            source = EventSource.MANUAL,
+                            dedupKey = "manual-reversal:${event.id}",
+                        ),
+                        reversesEventId = event.id,
+                        reason = reason,
+                    ),
+                ),
+            )
+        }
+    }
+
+    /**
+     * Edit = reversal of the original + corrected event, appended
+     * together. No destructive edit of ledger history.
+     */
+    fun editManualEvent(
+        row: HoldingRow,
+        original: LedgerEvent,
+        type: ManualTxType,
+        quantity: BigDecimal,
+        amount: BigDecimal?,
+        date: LocalDate?,
+    ): Boolean {
+        if (quantity.signum() <= 0) return false
+        viewModelScope.launch {
+            val reversal = Reversal(
+                meta = EventMeta(
+                    accountId = original.meta.accountId,
+                    instrumentId = original.meta.instrumentId,
+                    personId = original.meta.personId,
+                    businessDate = asOf,
+                    source = EventSource.MANUAL,
+                    dedupKey = "manual-reversal:${original.id}",
+                ),
+                reversesEventId = original.id,
+                reason = "Corrected manually",
+            )
+            source.appendEvents(
+                listOf(reversal, manualEvent(row, type, quantity, amount, date)),
+            )
+        }
+        return true
+    }
+
+    // ---------------------------------------------------------- privacy
+
+    val privacy: StateFlow<PrivacyState> = privacyRepository.state
+
+    /** Shared hide-amounts state: Summary, Holdings, Detail, Tax, Privacy. */
+    val amountsHidden: StateFlow<Boolean> = privacy
+        .map { it.amountsMasked }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    fun setAmountsHidden(hidden: Boolean) {
+        privacyRepository.setAmountVisibility(
+            if (hidden) AmountVisibility.MASKED else AmountVisibility.SHOWN,
+        )
+    }
+
+    fun toggleAmountsHidden() = setAmountsHidden(!amountsHidden.value)
+
+
+    fun setHideAmountsOnOpen(value: Boolean) {
+        _hideAmountsOnOpen.value = value
+        viewModelScope.launch { preferences.setHideAmountsOnOpen(value) }
+    }
+
+    /**
+     * Turning a feed on is the consent moment: consent is granted first,
+     * then the per-source toggle is set. Turning one off never revokes
+     * consent for the others. Switches display `canFetch`, so nothing
+     * looks "on" before consent exists.
+     */
+    fun setFeedEnabled(feed: FeedSource, enabled: Boolean) {
+        if (enabled && privacy.value.feedConsent.state != ConsentState.GRANTED) {
+            privacyRepository.grantFeedConsent()
+        }
+        privacyRepository.setFeedSourceEnabled(feed, enabled)
+        if (enabled) PriceRefreshWorker.schedule(getApplication())
+    }
+
+    /** Per-holding lookups = scheme-code history + symbol fallback prices. */
+    fun setPerHoldingLookups(enabled: Boolean) {
+        setFeedEnabled(FeedSource.MFAPI_HISTORY, enabled)
+        setFeedEnabled(FeedSource.YAHOO_CHART, enabled)
+    }
+
+    fun grantFeedConsent() {
+        privacyRepository.grantFeedConsent()
+        PriceRefreshWorker.schedule(getApplication())
+    }
+
+    fun revokeFeedConsent() {
+        privacyRepository.revokeFeedConsent()
+        PriceRefreshWorker.cancel(getApplication())
+    }
+
+    // ------------------------------------------------------ price refresh
+
+    data class PriceRefreshUi(
+        val running: Boolean = false,
+        val message: String? = null,
+    )
+
+    private val _priceRefresh = MutableStateFlow(PriceRefreshUi())
+    val priceRefresh: StateFlow<PriceRefreshUi> = _priceRefresh.asStateFlow()
+
+    /**
+     * Manual refresh. Consent gate lives in the refresher/gateway: with
+     * no consent this makes zero network requests and says so. Bulk
+     * files by default; per-scheme lookups only if explicitly enabled.
+     */
+    fun refreshPrices() {
+        if (_priceRefresh.value.running) return
+        _priceRefresh.value = PriceRefreshUi(running = true)
+        viewModelScope.launch {
+            val result: PriceRefreshResult = try {
+                PriceRefreshRunner.run(database)
+            } catch (e: Exception) {
+                PriceRefreshResult(
+                    message = "Price refresh failed. Showing last known prices.",
+                )
+            }
+            _priceRefresh.value = PriceRefreshUi(running = false, message = result.message)
+        }
+    }
+
+    /** Grant consent, let the Room write land, then refresh. */
+    fun grantConsentAndRefresh() {
+        grantFeedConsent()
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(700)
+            refreshPrices()
+        }
+    }
+
+    /** Latest price as-of across holdings, for Summary staleness copy. */
+    fun pricesAsOf(data: PortfolioData): LocalDate? =
+        data.prices.values.mapNotNull { it.asOfDate }.maxOrNull()
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        val policy = privacy.value.appLockPolicy
+        privacyRepository.setAppLockPolicy(
+            policy.copy(
+                method = if (enabled) {
+                    LockMethod.BIOMETRIC_OR_DEVICE_CREDENTIAL
+                } else {
+                    LockMethod.NONE
+                },
+            ),
+        )
+    }
+
+    fun setAutoLockTimeout(seconds: Long) {
+        val policy = privacy.value.appLockPolicy
+        privacyRepository.setAppLockPolicy(
+            policy.copy(autoLockAfter = java.time.Duration.ofSeconds(seconds)),
+        )
+    }
+
+    fun setHideInRecents(value: Boolean) {
+        val policy = privacy.value.appLockPolicy
+        privacyRepository.setAppLockPolicy(policy.copy(hideInRecents = value))
+    }
+
+    fun deletePlan(categories: Set<DataCategory>): DeleteDataPlan =
+        privacyRepository.deletePlan(categories)
+
+    fun executeDelete(
+        plan: DeleteDataPlan,
+        typedConfirmation: String,
+        onResult: (Boolean) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val deleted = privacyRepository.executeDelete(plan, typedConfirmation)
+            if (deleted && DataCategory.HOLDINGS_AND_TRANSACTIONS in plan.categories) {
+                _scope.value = PanScope.Family
+                resetImport()
+            }
+            onResult(deleted)
+        }
+    }
+
+    // ------------------------------------------------------------- tax
+
+    private val currentFinancialYear: FiscalYear = FiscalYear.of(asOf)
+
+    val availableFinancialYears: List<FiscalYear> = listOf(
+        currentFinancialYear,
+        currentFinancialYear.previous(),
+        currentFinancialYear.previous().previous(),
+    )
+
+    private val _financialYear = MutableStateFlow(currentFinancialYear)
+    val financialYear: StateFlow<FiscalYear> = _financialYear.asStateFlow()
+
+    fun selectFinancialYear(fy: FiscalYear) {
+        _financialYear.value = fy
+    }
+
+    /**
+     * Tax is always per PAN: Family scope computes one estimate per person
+     * and the UI sums realised gains but keeps 112A headroom per person.
+     */
+    fun taxState(data: PortfolioData, scope: PanScope, fy: FiscalYear): TaxUiState {
+        val people = when (scope) {
+            PanScope.Family -> data.people
+            is PanScope.PersonScope -> data.people.filter { it.id == scope.personId }
+        }
+        val perPerson = people.map { person ->
+            val personScope = PanScope.PersonScope(person.id)
+            val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = personScope)
+            val info: (UUID) -> TaxInstrumentInfo? = { instrumentId ->
+                data.instrumentsById[instrumentId]?.let { TaxInstrumentInfo.from(it) }
+            }
+            val mapped = LedgerTaxMapper.mapRealizedGains(projection.realizedGains, info)
+            val estimate = TaxEstimator.estimate(mapped.lots, fy)
+            val harvesting = if (fy == currentFinancialYear) {
+                val (openLots, _) = LedgerTaxMapper.mapOpenLots(
+                    projection.holdings,
+                    { instrumentId -> data.prices[instrumentId]?.pricePerUnit },
+                    info,
+                )
+                Harvesting.analyse(
+                    openLots = openLots,
+                    realisedThisFy = mapped.lots.filter { it.saleDate in fy },
+                    asOf = asOf,
+                )
+            } else {
+                null
+            }
+            val dividendsAndInterest = data.events
+                .filter { it.meta.personId == person.id }
+                .filter { event ->
+                    val date = event.meta.businessDate
+                    date != null && date in fy
+                }
+                .fold(BigDecimal.ZERO) { acc, event ->
+                    acc + when (event) {
+                        is Dividend -> event.amount.amount
+                        is Interest -> event.amount.amount
+                        else -> BigDecimal.ZERO
+                    }
+                }
+            PersonTaxState(
+                personId = person.id,
+                personName = person.displayName,
+                maskedIdentifier = data.accounts
+                    .firstOrNull { it.personId == person.id && it.identifierMasked != null }
+                    ?.identifierMasked,
+                estimate = estimate,
+                harvesting = harvesting,
+                dividendsAndInterest = dividendsAndInterest,
+                excludedCount = mapped.excluded.size,
+                worksheetCsv = Schedule112A.worksheet(mapped.lots, fy).toCsv(),
+            )
+        }
+        return TaxUiState(
+            financialYear = fy,
+            isFamilyScope = scope == PanScope.Family,
+            people = perPerson,
+            disclaimer = TaxDisclaimer.ESTIMATE_ONLY,
+            rulesCheckedDate = TaxRulesCatalog.RULES_CHECKED_DATE,
+        )
+    }
+
+    fun taxSummaryCsv(state: TaxUiState): String = buildString {
+        appendLine("person,masked_identifier,financial_year,realised_gains,long_term_equity,short_term_equity,other_gains,dividends_and_interest,exemption_112a_limit,exemption_112a_used,exemption_112a_headroom")
+        state.people.forEach { person ->
+            appendLine(
+                listOf(
+                    csvCell(person.personName),
+                    csvCell(person.maskedIdentifier ?: ""),
+                    csvCell("FY ${state.financialYear.label}"),
+                    person.realisedTotal.toPlainString(),
+                    person.longTermEquity.toPlainString(),
+                    person.shortTermEquity.toPlainString(),
+                    person.otherGains.toPlainString(),
+                    person.dividendsAndInterest.toPlainString(),
+                    person.estimate.exemptionLimit.toPlainString(),
+                    person.estimate.exemptionUsed.toPlainString(),
+                    person.estimate.exemptionHeadroom.toPlainString(),
+                ).joinToString(","),
+            )
+        }
+        appendLine("# ${state.disclaimer}")
+    }
+
+    /** Full ledger export. Masked identifiers only; unknown stays blank. */
+    fun ledgerCsv(data: PortfolioData): String = buildString {
+        appendLine("date,person,account_masked,instrument,type,quantity,amount_inr,source")
+        val reversedIds = data.events.filterIsInstance<Reversal>()
+            .map { it.reversesEventId }.toSet()
+        data.events
+            .filter { it !is Reversal && it.id !in reversedIds }
+            .sortedWith(compareBy({ it.meta.businessDate }, { it.meta.recordedAt }))
+            .forEach { event ->
+                val person = event.meta.personId?.let { data.peopleById[it]?.displayName } ?: ""
+                val account = data.accountsById[event.meta.accountId]
+                val instrument = data.instrumentsById[event.meta.instrumentId]
+                val (type, quantity, amount) = when (event) {
+                    is Buy -> Triple(
+                        "Buy",
+                        event.quantity.toPlainString(),
+                        event.resolvedTotalCost?.amount?.toPlainString() ?: "",
+                    )
+                    is Sell -> Triple(
+                        "Sell",
+                        event.quantity.toPlainString(),
+                        event.resolvedProceeds?.amount?.toPlainString() ?: "",
+                    )
+                    is Dividend -> Triple("Dividend", "", event.amount.amount.toPlainString())
+                    is Interest -> Triple("Interest", "", event.amount.amount.toPlainString())
+                    is OpeningLot -> Triple(
+                        "Opening lot",
+                        event.quantity.toPlainString(),
+                        event.resolvedTotalCost?.amount?.toPlainString() ?: "",
+                    )
+                    is TransferIn -> Triple(
+                        "Transfer in",
+                        event.quantity.toPlainString(),
+                        event.resolvedTotalCost?.amount?.toPlainString() ?: "",
+                    )
+                    else -> Triple(event::class.simpleName ?: "Event", "", "")
+                }
+                appendLine(
+                    listOf(
+                        event.meta.businessDate?.toString() ?: "",
+                        csvCell(person),
+                        csvCell(account?.identifierMasked ?: ""),
+                        csvCell(instrument?.name ?: ""),
+                        csvCell(type),
+                        quantity,
+                        amount,
+                        event.meta.source.name,
+                    ).joinToString(","),
+                )
+            }
+    }
+
+    private fun csvCell(value: String): String =
+        if (value.any { it == ',' || it == '"' || it == '\n' }) {
+            "\"" + value.replace("\"", "\"\"") + "\""
+        } else {
+            value
+        }
+
+    // --------------------------------------------------- holding detail
+
+    /** Composite row identity used in navigation: "instrumentId|accountId". */
+    fun holdingId(row: HoldingRow): String = "${row.instrumentId}|${row.accountId}"
+
+    fun holdingDetail(
+        data: PortfolioData,
+        familySnapshot: PortfolioSnapshot,
+        holdingId: String,
+    ): HoldingDetailState? {
+        val parts = holdingId.split("|")
+        val row = familySnapshot.holdings.firstOrNull { candidate ->
+            candidate.instrumentId.toString() == parts.firstOrNull() &&
+                (parts.size < 2 || candidate.accountId.toString() == parts[1])
+        } ?: return null
+        val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = PanScope.Family)
+        val lots = projection.holdings
+            .firstOrNull {
+                it.key.instrumentId == row.instrumentId && it.key.accountId == row.accountId
+            }
+            ?.lots
+            .orEmpty()
+        val reversedIds = data.events.filterIsInstance<Reversal>()
+            .map { it.reversesEventId }.toSet()
+        val events = data.events
+            .filter {
+                it.meta.instrumentId == row.instrumentId &&
+                    it.meta.accountId == row.accountId &&
+                    it !is Reversal && it.id !in reversedIds
+            }
+            .sortedWith(
+                compareByDescending<LedgerEvent> { it.meta.businessDate }
+                    .thenByDescending { it.meta.recordedAt },
+            )
+        val xirrPercent = row.marketValue?.let { terminal ->
+            val extraction = Returns.cashFlows(events, terminalValue = terminal, terminalDate = asOf)
+            Xirr.rateOrNull(extraction.flows)?.times(100.0)
+        }
+        return HoldingDetailState(
+            row = row,
+            lots = lots,
+            events = events,
+            xirrPercent = xirrPercent,
+            account = data.accountsById[row.accountId],
+            instrument = data.instrumentsById[row.instrumentId],
+        )
+    }
+
+    /**
+     * Cumulative net invested (buys/opening lots in, sale proceeds out) as a
+     * normalised 0f..1f series for the line chart. There is no historical
+     * price series in the data layer yet, so the chart honestly shows
+     * invested-over-time rather than an invented net-worth history.
+     */
+    fun investedSeries(
+        data: PortfolioData,
+        scope: PanScope,
+        range: String,
+        instrumentId: UUID? = null,
+        accountId: UUID? = null,
+    ): List<Float> {
+        val windowStart = when (range) {
+            "1M" -> asOf.minusDays(30)
+            "6M" -> asOf.minusDays(182)
+            "1Y" -> asOf.minusDays(365)
+            else -> null
+        }
+        val reversedIds = data.events.filterIsInstance<Reversal>()
+            .map { it.reversesEventId }.toSet()
+        val dated = data.events
+            .filter { event ->
+                event !is Reversal && event.id !in reversedIds &&
+                    scope.includes(event.meta.personId) &&
+                    (instrumentId == null || event.meta.instrumentId == instrumentId) &&
+                    (accountId == null || event.meta.accountId == accountId)
+            }
+            .mapNotNull { event ->
+                val date = event.meta.businessDate ?: return@mapNotNull null
+                val delta = when (event) {
+                    is Buy -> event.resolvedTotalCost?.amount
+                    is OpeningLot -> event.resolvedTotalCost?.amount
+                    is TransferIn -> event.resolvedTotalCost?.amount
+                    is Sell -> event.resolvedProceeds?.amount?.negate()
+                    else -> null
+                } ?: return@mapNotNull null
+                date to delta
+            }
+            .sortedBy { it.first }
+        if (dated.isEmpty()) return listOf(0f, 0f)
+        var cumulative = BigDecimal.ZERO
+        val points = mutableListOf<BigDecimal>()
+        if (windowStart != null) {
+            dated.filter { it.first.isBefore(windowStart) }
+                .forEach { cumulative += it.second }
+            points += cumulative
+        }
+        dated.filter { windowStart == null || !it.first.isBefore(windowStart) }
+            .forEach { (_, delta) ->
+                cumulative += delta
+                points += cumulative
+            }
+        if (points.size < 2) points += cumulative
+        val min = points.minOrNull() ?: BigDecimal.ZERO
+        val max = points.maxOrNull() ?: BigDecimal.ZERO
+        if (max == min) return listOf(0.5f, 0.5f)
+        val span = (max - min).toDouble()
+        return points.map { ((it - min).toDouble() / span).toFloat().coerceIn(0f, 1f) }
+    }
+
+    // ----------------------------------------------------------- import
+
+    private val statementParser = StatementParser(PdfBoxTextExtractor(application))
+    private val casPasswordStore = CasPasswordStore(application)
+
+    private val _importState = MutableStateFlow(ImportUiState())
+    val importState: StateFlow<ImportUiState> = _importState.asStateFlow()
+
+    /** Persisted import history (survives restart), newest first. */
+    val importBatches: StateFlow<List<ImportBatch>> = importRepository.observeBatches()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _passwordPrompt = MutableStateFlow<PasswordPromptState?>(null)
+    val passwordPrompt: StateFlow<PasswordPromptState?> = _passwordPrompt.asStateFlow()
+
+    private val _hasSavedCasPassword = MutableStateFlow(casPasswordStore.hasSavedPassword())
+    val hasSavedCasPassword: StateFlow<Boolean> = _hasSavedCasPassword.asStateFlow()
+
+    /** Picked file awaiting a password; bytes live only in memory. */
+    private var pendingFile: PendingStatementFile? = null
+
+    private data class PendingStatementFile(
+        val bytes: ByteArray,
+        val fileName: String?,
+        val mimeType: String?,
+    )
+
+    /**
+     * Import a picked statement file: read bytes via ContentResolver,
+     * detect format by content, parse on IO, classify against the live
+     * ledger, and land in PREVIEW for review. Encrypted PDFs try the
+     * remembered password first, then prompt. Any failure writes
+     * nothing and surfaces a plain-language message.
+     */
+    fun importPickedFile(uri: android.net.Uri) {
+        if (_importState.value.busy) return
+        _importState.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            try {
+                val picked = withContext(Dispatchers.IO) { readPickedFile(uri) }
+                pendingFile = picked
+                tryParsePending(password = null, useSavedPassword = true)
+            } catch (error: Exception) {
+                _importState.value = ImportUiState(
+                    message = "That file could not be read. " +
+                        "Pick the original statement file and try again.",
+                )
+            }
+        }
+    }
+
+    /** Password dialog submitted; wrong password re-prompts, writes nothing. */
+    fun submitImportPassword(password: CharArray, remember: Boolean) {
+        val prompt = _passwordPrompt.value ?: run { password.fill('\u0000'); return }
+        _passwordPrompt.value = prompt.copy(busy = true, error = null)
+        viewModelScope.launch {
+            try {
+                val parsed = tryParsePending(password = password, useSavedPassword = false)
+                if (parsed && remember) {
+                    withContext(Dispatchers.IO) { casPasswordStore.save(password) }
+                    _hasSavedCasPassword.value = true
+                }
+            } finally {
+                password.fill('\u0000')
+            }
+        }
+    }
+
+    fun cancelPasswordPrompt() {
+        pendingFile = null
+        _passwordPrompt.value = null
+        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+    }
+
+    fun deleteSavedCasPassword() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { casPasswordStore.delete() }
+            _hasSavedCasPassword.value = false
+        }
+    }
+
+    private suspend fun readPickedFile(uri: android.net.Uri): PendingStatementFile {
+        val resolver = getApplication<Application>().contentResolver
+        var displayName: String? = null
+        resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    displayName = cursor.getString(0)
+                }
+            }
+        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Could not open picked file")
+        require(bytes.size <= MAX_STATEMENT_BYTES) { "Statement file is too large" }
+        return PendingStatementFile(bytes, displayName, resolver.getType(uri))
+    }
+
+    /**
+     * Parse [pendingFile]; returns true when a preview (or a definitive
+     * parse error) was produced, false when a password is still needed.
+     */
+    private suspend fun tryParsePending(
+        password: CharArray?,
+        useSavedPassword: Boolean,
+    ): Boolean {
+        val picked = pendingFile ?: return false
+        val fileHash = StatementFormatDetector.sha256Hex(picked.bytes)
+        val alreadyImported = importBatches.value.any {
+            it.fileHash == fileHash && it.status == ImportBatchStatus.COMMITTED
+        }
+        var effectivePassword = password
+        var savedPassword: CharArray? = null
+        try {
+            if (effectivePassword == null && useSavedPassword &&
+                statementParser.isEncryptedPdf(picked.bytes)
+            ) {
+                savedPassword = withContext(Dispatchers.IO) { casPasswordStore.load() }
+                effectivePassword = savedPassword
+            }
+            val result = withContext(Dispatchers.IO) {
+                statementParser.parse(picked.bytes, picked.fileName, picked.mimeType, effectivePassword)
+            }
+            if (result.transactions.isEmpty() && result.holdings.isEmpty()) {
+                pendingFile = null
+                _passwordPrompt.value = null
+                _importState.value = ImportUiState(
+                    message = result.warnings.firstOrNull()
+                        ?: "No transactions or holdings were recognised in that file. " +
+                        "Check it is a detailed CAS or broker statement export.",
+                )
+                return true
+            }
+            val current = awaitCurrent()
+            val preview = buildPreview(
+                result = result,
+                fileName = picked.fileName,
+                existing = existingTransactions(current),
+            )
+            val resolver = StatementIdentityResolver(current, preview.source)
+            // Resolve every row now so planned people/accounts/instruments
+            // are collected for the commit transaction.
+            preview.transactions.forEach { resolver.resolve(it.transaction) }
+            preview.holdings.forEach { resolver.resolve(it) }
+            pendingFile = null
+            _passwordPrompt.value = null
+            _importState.value = ImportUiState(
+                preview = preview,
+                phase = ImportPhase.PREVIEW,
+                resolver = resolver,
+                fileHash = fileHash,
+                message = if (alreadyImported) {
+                    "You have imported this exact file before. " +
+                        "Rows already in your ledger are marked Duplicate."
+                } else {
+                    null
+                },
+            )
+            return true
+        } catch (error: WrongPdfPasswordException) {
+            _importState.update { it.copy(busy = false) }
+            _passwordPrompt.value = PasswordPromptState(
+                fileName = sanitizeFileName(picked.fileName) ?: "Statement PDF",
+                error = if (password != null || savedPassword != null) {
+                    "That password did not open the statement. Nothing was added."
+                } else {
+                    null
+                },
+                busy = false,
+            )
+            return false
+        } catch (error: Exception) {
+            pendingFile = null
+            _passwordPrompt.value = null
+            _importState.value = ImportUiState(
+                message = error.message
+                    ?: "That statement could not be read. Nothing was added.",
+            )
+            return true
+        } finally {
+            savedPassword?.fill('\u0000')
+        }
+    }
+
+    fun setKeepOne(keepOne: Boolean) {
+        _importState.update { it.copy(keepOne = keepOne) }
+    }
+
+    /**
+     * Commit the reviewed preview in one Room transaction. Duplicates
+     * are skipped; conflicts are skipped unless the user chose
+     * "keep both". Undo reverses exactly what this batch inserted.
+     */
+    fun commitImport() {
+        val state = _importState.value
+        val preview = state.preview ?: return
+        val resolver = state.resolver ?: return
+        if (state.phase != ImportPhase.PREVIEW || state.busy) return
+        _importState.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            try {
+                val batch = importRepository.preview(preview, resolver)
+                val result = importRepository.commit(
+                    batch.id,
+                    ImportCommitOptions(
+                        includeConflicts = state.keepOne == false,
+                        fileHash = state.fileHash,
+                    ),
+                )
+                if (data.value.isSample) preferences.setIsSample(false)
+                preferences.setOnboarded(onboarded = true, isSample = false)
+                _importState.value = state.copy(
+                    phase = ImportPhase.COMMITTED,
+                    batch = result.batch,
+                    commitResult = result,
+                    busy = false,
+                    message = when {
+                        state.keepOne == null && preview.conflictCount > 0 ->
+                            "Conflicts were skipped. Undo and review again if you want to keep them."
+                        result.needsReviewSkipped > 0 ->
+                            "${result.needsReviewSkipped} rows need review and were not added."
+                        else -> null
+                    },
+                )
+            } catch (error: Exception) {
+                _importState.update {
+                    it.copy(busy = false, message = "Import could not be committed: ${error.message}")
+                }
+            }
+        }
+    }
+
+    /** Append-only undo of the just-committed batch. */
+    fun undoImport() {
+        val batch = _importState.value.batch ?: return
+        undoImportBatch(batch.id)
+    }
+
+    /** Undo any committed batch from Inbox history (works after restart). */
+    fun undoImportBatch(batchId: UUID) {
+        if (_importState.value.busy) return
+        _importState.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            try {
+                val undone = importRepository.undo(batchId)
+                _importState.update { state ->
+                    if (state.batch?.id == batchId) {
+                        state.copy(
+                            phase = ImportPhase.UNDONE,
+                            batch = undone,
+                            busy = false,
+                            message = "Import undone. Your ledger is back to how it was before this import.",
+                        )
+                    } else {
+                        state.copy(
+                            busy = false,
+                            message = "Import undone. Your ledger is back to how it was before that import.",
+                        )
+                    }
+                }
+            } catch (error: Exception) {
+                _importState.update {
+                    it.copy(busy = false, message = "Undo failed: ${error.message}")
+                }
+            }
+        }
+    }
+
+    fun resetImport() {
+        pendingFile = null
+        _passwordPrompt.value = null
+        _importState.value = ImportUiState()
+    }
+
+    fun cancelImport() {
+        pendingFile = null
+        _passwordPrompt.value = null
+        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+    }
+
+    companion object {
+        const val FAMILY_SCOPE_ID: String = "family"
+        private const val MAX_STATEMENT_BYTES = 64 * 1024 * 1024
+    }
+}
+
+// ------------------------------------------------------------ UI states
+
+data class HoldingDetailState(
+    val row: HoldingRow,
+    val lots: List<Lot>,
+    val events: List<LedgerEvent>,
+    /** Percent points; null when unsolvable or value unknown. */
+    val xirrPercent: Double?,
+    val account: Account?,
+    val instrument: Instrument?,
+)
+
+data class PersonTaxState(
+    val personId: UUID,
+    val personName: String,
+    val maskedIdentifier: String?,
+    val estimate: TaxEstimate,
+    /** Null outside the current FY (harvesting is a today decision). */
+    val harvesting: HarvestingReport?,
+    val dividendsAndInterest: BigDecimal,
+    val excludedCount: Int,
+    val worksheetCsv: String,
+) {
+    private fun sumWhere(predicate: (SectionKind) -> Boolean): BigDecimal =
+        estimate.classified
+            .filter { predicate(it.sectionKind) }
+            .mapNotNull { it.gain }
+            .fold(BigDecimal.ZERO, BigDecimal::add)
+
+    val realisedTotal: BigDecimal
+        get() = estimate.classified.mapNotNull { it.gain }
+            .fold(BigDecimal.ZERO, BigDecimal::add)
+    val longTermEquity: BigDecimal get() = sumWhere { it == SectionKind.EQUITY_LTCG }
+    val shortTermEquity: BigDecimal get() = sumWhere { it == SectionKind.EQUITY_STCG }
+    val otherGains: BigDecimal
+        get() = sumWhere {
+            it != SectionKind.EQUITY_LTCG && it != SectionKind.EQUITY_STCG &&
+                it != SectionKind.UNKNOWN
+        }
+    val unknownGainCount: Int
+        get() = estimate.classified.count { it.gain == null }
+}
+
+data class TaxUiState(
+    val financialYear: FiscalYear,
+    val isFamilyScope: Boolean,
+    val people: List<PersonTaxState>,
+    val disclaimer: String,
+    val rulesCheckedDate: LocalDate,
+) {
+    val realisedTotal: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.realisedTotal }
+    val longTermEquity: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.longTermEquity }
+    val shortTermEquity: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.shortTermEquity }
+    val otherGains: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.otherGains }
+    val dividendsAndInterest: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.dividendsAndInterest }
+    val unknownGainCount: Int get() = people.sumOf { it.unknownGainCount }
+}
+
+enum class ImportPhase { IDLE, PREVIEW, COMMITTED, UNDONE }
+
+data class PasswordPromptState(
+    val fileName: String,
+    val error: String? = null,
+    val busy: Boolean = false,
+)
+
+data class ImportUiState(
+    val preview: ImportPreview? = null,
+    val phase: ImportPhase = ImportPhase.IDLE,
+    val batch: ImportBatch? = null,
+    val commitResult: ImportCommitResult? = null,
+    /** Conflict decision: true = keep one, false = keep both, null = undecided. */
+    val keepOne: Boolean? = null,
+    val resolver: StatementIdentityResolver? = null,
+    val fileHash: String? = null,
+    val busy: Boolean = false,
+    val message: String? = null,
+) {
+    /** Rows that will be appended on commit, given current decisions. */
+    val commitCount: Int
+        get() {
+            val current = preview ?: return 0
+            val holdingsOnly = current.holdings.count { holding ->
+                current.transactions.none {
+                    it.transaction.instrument.identityKey() ==
+                        holding.instrument.identityKey()
+                }
+            }
+            return current.newCount + holdingsOnly +
+                if (keepOne == false) current.conflictCount else 0
+        }
+}

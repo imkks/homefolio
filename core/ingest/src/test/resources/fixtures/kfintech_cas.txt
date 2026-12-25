@@ -1,0 +1,9 @@
+KFintech Consolidated Account Statement
+PAN: ABCDE1234F
+Period: 01-Apr-2023 to 31-Mar-2024
+Folio No: 55556666
+INF000C00003 - Synthetic Liquid Fund Direct Growth
+Opening Unit Balance: 10.000
+10-Apr-2023 Purchase 1,000.00 10.000 100.0000 20.000
+Closing Unit Balance: 20.000
+NAV on 31-Mar-2024: INR 105.0000 Valuation: INR 2,100.00

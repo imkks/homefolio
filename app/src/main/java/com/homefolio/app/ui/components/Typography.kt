@@ -1,0 +1,83 @@
+package com.homefolio.app.ui.components
+
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.homefolio.app.R
+
+/**
+ * Bundled Midnight Champagne typefaces (see docs/fonts.md for sources,
+ * versions, hashes and licences). Static weights instantiated from the
+ * official variable fonts and subset to Latin + ₹▲▼—· etc., so screens get
+ * deterministic rendering on every API level we ship (minSdk 26) with no
+ * variable-font weight-selection quirks.
+ *
+ * Roles: [HomefolioSerif] display headlines and money figures,
+ * [HomefolioSans] body/UI text, [HomefolioMono] codes, ISINs and labels.
+ * Existing screens keep using HfType.Display/Body/Mono, which now delegate
+ * to these families; new code may use either name.
+ */
+
+/** Source Serif 4 (opsz 24 instance): Regular + SemiBold. */
+val HomefolioSerif: FontFamily = FontFamily(
+    Font(R.font.source_serif_4_regular, FontWeight.Normal),
+    Font(R.font.source_serif_4_semibold, FontWeight.SemiBold),
+)
+
+/** Inter (opsz 14 instance): Regular + Medium + SemiBold. */
+val HomefolioSans: FontFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+)
+
+/**
+ * IBM Plex Mono: Regular + Medium. Subsetting makes this a Modified Version
+ * under the OFL and "Plex" is a Reserved Font Name, so the files' internal
+ * font name is "Homefolio Mono" (see docs/fonts.md); the resource names keep
+ * the upstream provenance.
+ */
+val HomefolioMono: FontFamily = FontFamily(
+    Font(R.font.ibm_plex_mono_regular, FontWeight.Normal),
+    Font(R.font.ibm_plex_mono_medium, FontWeight.Medium),
+)
+
+/**
+ * OpenType tabular figures. Apply to any style that shows money, quantities
+ * or percentages so digits align in columns and do not jitter while values
+ * update. Source Serif 4 and Inter carry a real `tnum` feature (kept through
+ * subsetting); IBM Plex Mono digits are fixed-width by design and the setting
+ * is a harmless no-op there.
+ */
+const val HfTabularFigures: String = "tnum"
+
+/**
+ * Ready-made figure styles: family + tabular numbers, size/weight/colour left
+ * to the call site via [TextStyle.copy]. Prefer these over hand-rolling
+ * `fontFeatureSettings = "tnum"` so the feature string lives in one place.
+ *
+ * ```
+ * Text(amount, style = HfFigureStyles.Serif.copy(
+ *     fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = HfColors.Ivory))
+ * ```
+ */
+object HfFigureStyles {
+    /** Hero amounts and holding values. */
+    val Serif: TextStyle = TextStyle(
+        fontFamily = HomefolioSerif,
+        fontFeatureSettings = HfTabularFigures,
+    )
+
+    /** Inline amounts, table cells, percentages in body text. */
+    val Sans: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontFeatureSettings = HfTabularFigures,
+    )
+
+    /** Codes and labels with digits (ISINs, folio numbers, dates). */
+    val Mono: TextStyle = TextStyle(
+        fontFamily = HomefolioMono,
+        fontFeatureSettings = HfTabularFigures,
+    )
+}

@@ -1,0 +1,6 @@
+Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date
+
+Open Ended Schemes(Debt Scheme - Liquid Fund)
+
+Aditya Birla Sun Life Mutual Fund
+119551;INF200K01RQ2;-;Aditya Birla Sun Life Liquid Fund-Growth-Direct Plan;376.4321;11-May-2026

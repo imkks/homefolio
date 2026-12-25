@@ -1,0 +1,9 @@
+MFCentral Consolidated Account Statement
+PAN: ABCDE1234F
+Period: 01-Apr-2023 to 31-Mar-2024
+Folio No: 11112222
+INF000A00001 - Synthetic Flexi Cap Fund Direct Growth
+Opening Unit Balance: 50.000
+05-Apr-2023 Switch In 3,000.00 30.000 100.0000 80.000
+Closing Unit Balance: 80.000
+NAV on 31-Mar-2024: INR 120.5000 Valuation: INR 9,640.00

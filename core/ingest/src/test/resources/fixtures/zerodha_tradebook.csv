@@ -1,0 +1,4 @@
+symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time
+RELIANCE,INE002A01018,2024-04-01,NSE,EQ,EQ,buy,false,10,2500.50,T1001,O9001,2024-04-01 09:15:00
+TCS,INE467B01029,2024-04-02,NSE,EQ,EQ,sell,false,5,4100.00,T1002,O9002,2024-04-02 10:00:00
+INFY,INE009A01021,2024-04-03,BSE,EQ,EQ,buy,true,20,1500.25,T1003,O9003,2024-04-03 11:00:00

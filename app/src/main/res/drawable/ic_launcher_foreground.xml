@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Homefolio mark: a double arch (home / doorway) with a champagne dot
+  resting on a hairline plinth. Midnight Champagne, flat colour, no green.
+
+  Adaptive-icon geometry (108dp canvas):
+  - Visible masked area is the central 72dp; the guaranteed-safe zone is
+    the central 66dp circle (centre 54,54, radius 33).
+  - The whole mark spans x 34..74, y 32..80. Its farthest points from
+    centre (arch feet / plinth ends at 34,80 and 74,80) sit at radius
+    ~32.8, i.e. inside the safe circle, so no mask shape (circle,
+    squircle, rounded square, teardrop) or parallax shift can clip it.
+  - Stroke weights (5.5 / 3 / 3.5 on a 108 canvas) stay legible down to
+    the ~48dp launcher size; the dot (r=3.5, raised so the mark reads as a doorway, not a padlock)
+    is the smallest element.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer arch, ivory -->
+    <path
+        android:pathData="M35,80 L35,51 A19,19 0 0,1 73,51 L73,80"
+        android:strokeColor="#F4EFE6"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- Inner arch, champagne -->
+    <path
+        android:pathData="M43.5,80 L43.5,54.5 A10.5,10.5 0 0,1 64.5,54.5 L64.5,80"
+        android:strokeColor="#C9A86A"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- Champagne dot: the household, centred under the arch -->
+    <path
+        android:pathData="M54,54.5 a3.5,3.5 0 1,0 0.001,0 Z"
+        android:fillColor="#C9A86A" />
+
+    <!-- Plinth -->
+    <path
+        android:pathData="M34,80 L74,80"
+        android:strokeColor="#C9A86A"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>
