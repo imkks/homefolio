@@ -377,8 +377,8 @@ object DataHealth {
                         detail = "Whether this fund is equity-oriented, " +
                             "specified or other is not confirmed, so tax " +
                             "uses the other-fund treatment.",
-                        fixHint = "Confirm the fund category when tax " +
-                            "classification is available.",
+                        fixHint = "Open the holding and confirm its fund tax " +
+                            "class under Tax.",
                     ),
                     holding,
                     incomplete = false,

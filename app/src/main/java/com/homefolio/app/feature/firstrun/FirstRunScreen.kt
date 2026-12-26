@@ -54,6 +54,8 @@ fun FirstRunScreen(
     onExploreSample: () -> Unit,
     onImportStatement: () -> Unit,
     onStartManually: () -> Unit,
+    onRestoreBackup: (() -> Unit)? = null,
+    restoreStatus: String? = null,
 ) {
     Column(
         modifier = Modifier
@@ -123,6 +125,25 @@ fun FirstRunScreen(
                 modifier = Modifier.hfEntrance(delayMillis = 120),
                 onClick = onStartManually,
             )
+            if (onRestoreBackup != null) {
+                FirstRunOption(
+                    icon = HfIcons.refresh,
+                    title = "Restore from backup",
+                    subtitle = "Open an encrypted .hfbackup file from another phone",
+                    emphasized = false,
+                    modifier = Modifier.hfEntrance(delayMillis = 140),
+                    onClick = onRestoreBackup,
+                )
+            }
+            if (restoreStatus != null) {
+                Text(
+                    text = restoreStatus,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = HfSpace.Xs),
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
+                )
+            }
 
             SectionCard(modifier = Modifier.hfEntrance(delayMillis = 160)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -155,7 +176,7 @@ fun FirstRunScreen(
 
             Spacer(Modifier.height(HfSpace.Sm))
             Text(
-                text = "Works fully offline. Backup is coming later, so keep your original statements.",
+                text = "Works fully offline. Save an encrypted backup anytime from Settings or Privacy.",
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = HfSpace.Md),

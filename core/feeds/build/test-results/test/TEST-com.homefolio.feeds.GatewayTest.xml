@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.feeds.GatewayTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:50.273Z" hostname="devbox" time="0.024">
+  <properties/>
+  <testcase name="mfapi history sends only the scheme code and logs bytes()" classname="com.homefolio.feeds.GatewayTest" time="0.005"/>
+  <testcase name="disabled source blocked after consent()" classname="com.homefolio.feeds.GatewayTest" time="0.005"/>
+  <testcase name="blocked before consent, fetcher never called, attempt still logged()" classname="com.homefolio.feeds.GatewayTest" time="0.002"/>
+  <testcase name="http error is logged and thrown()" classname="com.homefolio.feeds.GatewayTest" time="0.006"/>
+  <testcase name="endpoint builders reject pan-shaped input and build expected urls()" classname="com.homefolio.feeds.GatewayTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

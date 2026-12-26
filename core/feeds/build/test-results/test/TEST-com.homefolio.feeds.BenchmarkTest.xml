@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.feeds.BenchmarkTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:50.105Z" hostname="devbox" time="0.132">
+  <properties/>
+  <testcase name="benchmark on by default after consent, fixed code only is sent and logged()" classname="com.homefolio.feeds.BenchmarkTest" time="0.12"/>
+  <testcase name="wrong scheme upstream is rejected, never silently benchmarked()" classname="com.homefolio.feeds.BenchmarkTest" time="0.002"/>
+  <testcase name="benchmark toggle off blocks fetch after consent()" classname="com.homefolio.feeds.BenchmarkTest" time="0.003"/>
+  <testcase name="benchmark blocked before consent, attempt logged, no network()" classname="com.homefolio.feeds.BenchmarkTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

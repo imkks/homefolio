@@ -44,21 +44,27 @@ class PdfBoxTextExtractor(context: Context) : PdfTextExtractor {
                 // empty text is reported by the parser warnings.
             }
             val stripper = PDFTextStripper().apply { sortByPosition = true }
-            val pages = (1..doc.numberOfPages).map { page ->
+            val totalPages = doc.numberOfPages
+            val pageLimit = minOf(totalPages, MAX_PAGES)
+            val pages = (1..pageLimit).map { page ->
                 stripper.startPage = page
                 stripper.endPage = page
                 runCatching { stripper.getText(doc) }.getOrDefault("")
             }
-            val warnings = if (pages.all { it.isBlank() }) {
-                listOf(
-                    "No text could be read from this PDF. Scanned/image " +
-                        "statements are not supported; download the original " +
-                        "CAS PDF from the registrar instead.",
-                )
-            } else {
-                emptyList()
+            val warnings = mutableListOf<String>()
+            if (totalPages > MAX_PAGES) {
+                warnings += "This PDF has $totalPages pages; only the first $MAX_PAGES pages were read."
+            }
+            if (pages.all { it.isBlank() }) {
+                warnings += "No text could be read from this PDF. Scanned/image " +
+                    "statements are not supported; download the original " +
+                    "CAS PDF from the registrar instead."
             }
             return ExtractedText(pages = pages, warnings = warnings)
         }
+    }
+
+    private companion object {
+        const val MAX_PAGES = 500
     }
 }

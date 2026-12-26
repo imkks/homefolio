@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.model.DatesQualityTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:17.650Z" hostname="devbox" time="0.147">
+  <properties/>
+  <testcase name="unknown cost and date are partial never complete()" classname="com.homefolio.model.DatesQualityTest" time="0.116"/>
+  <testcase name="quality merge worst wins()" classname="com.homefolio.model.DatesQualityTest" time="0.011"/>
+  <testcase name="ist business date rolls over at midnight ist not utc()" classname="com.homefolio.model.DatesQualityTest" time="0.008"/>
+  <testcase name="financial year()" classname="com.homefolio.model.DatesQualityTest" time="0.008"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

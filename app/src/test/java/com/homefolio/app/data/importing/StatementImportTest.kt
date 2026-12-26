@@ -131,4 +131,56 @@ class StatementImportTest {
         assertEquals(fingerprint, existing.single().fingerprint)
         assertEquals("INF204K01UN5", existing.single().instrument.isin)
     }
+
+    @Test
+    fun `groww mutual fund and sgb tranche classify accurately and equity existing tx uses BUY`() {
+        val growwMfTx = ParsedTransaction(
+            source = SourceKind.GROWW,
+            instrument = InstrumentRef(
+                isin = "INF846K01EW2",
+                name = "Axis Bluechip Fund Direct Growth",
+                folioMasked = "XXXX9911",
+            ),
+            type = TxType.PURCHASE,
+            tradeDate = LocalDate.of(2026, 6, 1),
+            quantity = BigDecimal("10"),
+            amount = BigDecimal("500"),
+        )
+        val growwResolver = StatementIdentityResolver(PortfolioData(), SourceKind.GROWW)
+        growwResolver.resolve(growwMfTx)
+        assertEquals(AssetClass.MUTUAL_FUND, growwResolver.plannedInstruments.values.single().assetClass)
+        assertEquals(AccountType.MF_FOLIO, growwResolver.plannedAccounts.values.single().type)
+
+        val sgbTx = ParsedTransaction(
+            source = SourceKind.ZERODHA_TRADEBOOK,
+            instrument = InstrumentRef(
+                isin = "IN0020200104",
+                symbol = "SGBJUN28",
+                name = "2.50% Sovereign Bond 2028",
+            ),
+            type = TxType.BUY,
+            tradeDate = LocalDate.of(2021, 6, 16),
+            quantity = BigDecimal("5"),
+            amount = BigDecimal("25000"),
+        )
+        val zerodhaResolver = StatementIdentityResolver(PortfolioData(), SourceKind.ZERODHA_TRADEBOOK)
+        zerodhaResolver.resolve(sgbTx)
+        assertEquals(AssetClass.SGB, zerodhaResolver.plannedInstruments.values.single().assetClass)
+
+        val equity = Instrument(assetClass = AssetClass.EQUITY, name = "TCS", symbol = "TCS")
+        val equityBuy = Buy(
+            meta = EventMeta(
+                accountId = UUID.randomUUID(),
+                instrumentId = equity.id,
+                businessDate = LocalDate.of(2026, 12, 1),
+                source = EventSource.BROKER_IMPORT,
+            ),
+            quantity = BigDecimal("2"),
+            totalCost = Money(BigDecimal("8000")),
+        )
+        val existing = existingTransactions(
+            PortfolioData(instruments = listOf(equity), events = listOf(equityBuy)),
+        )
+        assertEquals(TxType.BUY, existing.single().type)
+    }
 }

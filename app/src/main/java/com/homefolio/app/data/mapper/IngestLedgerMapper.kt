@@ -200,6 +200,12 @@ object IngestLedgerMapper {
 
             TxType.SELL, TxType.REDEMPTION, TxType.SWITCH_OUT -> {
                 val qty = requireQuantity() ?: return needsQuantity(transaction, type)
+                if (amount != null && charges != null && charges > amount) {
+                    return MappingResult.NeedsReview(
+                        transaction,
+                        listOf("Charges exceed sale amount; check the amount and charges"),
+                    )
+                }
                 // Ledger totalProceeds is net of charges.
                 val totalProceeds = when {
                     amount != null && charges != null -> Money(amount - charges)

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.model.LedgerEventModelTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:17.807Z" hostname="devbox" time="0.051">
+  <properties/>
+  <testcase name="split and bonus factors()" classname="com.homefolio.model.LedgerEventModelTest" time="0.007"/>
+  <testcase name="sell proceeds net of fees()" classname="com.homefolio.model.LedgerEventModelTest" time="0.004"/>
+  <testcase name="instrument isin validation()" classname="com.homefolio.model.LedgerEventModelTest" time="0.018"/>
+  <testcase name="buy cost includes fees, total takes precedence()" classname="com.homefolio.model.LedgerEventModelTest" time="0.002"/>
+  <testcase name="invalid quantities and ratios rejected()" classname="com.homefolio.model.LedgerEventModelTest" time="0.003"/>
+  <testcase name="buy unknown cost is null not zero()" classname="com.homefolio.model.LedgerEventModelTest" time="0.002"/>
+  <testcase name="dedup identity includes occurrence index()" classname="com.homefolio.model.LedgerEventModelTest" time="0.007"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

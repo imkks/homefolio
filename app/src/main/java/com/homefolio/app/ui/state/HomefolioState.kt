@@ -69,7 +69,9 @@ import com.homefolio.ledger.AppendResult
 import com.homefolio.ledger.ClosedPosition
 import com.homefolio.ledger.HoldingsProjector
 import com.homefolio.ledger.Lot
+import com.homefolio.ledger.PortfolioAnalytics
 import com.homefolio.ledger.Returns
+import com.homefolio.ledger.ValuePoint
 import com.homefolio.ledger.Xirr
 import com.homefolio.model.Account
 import com.homefolio.model.AccountType
@@ -80,6 +82,7 @@ import com.homefolio.model.DataQuality
 import com.homefolio.model.Dividend
 import com.homefolio.model.EventMeta
 import com.homefolio.model.EventSource
+import com.homefolio.model.Fee
 import com.homefolio.model.Instrument
 import com.homefolio.model.Interest
 import com.homefolio.model.LedgerEvent
@@ -93,6 +96,7 @@ import com.homefolio.model.Reversal
 import com.homefolio.model.Sell
 import com.homefolio.model.Split
 import com.homefolio.model.TransferIn
+import com.homefolio.model.TransferOut
 import com.homefolio.privacy.AmountVisibility
 import com.homefolio.privacy.DataCategory
 import com.homefolio.privacy.DeleteDataPlan
@@ -100,12 +104,17 @@ import com.homefolio.privacy.LockMethod
 import com.homefolio.tax.FiscalYear
 import com.homefolio.tax.Harvesting
 import com.homefolio.tax.HarvestingReport
+import com.homefolio.tax.IncomeEvent
+import com.homefolio.tax.IncomeKind
+import com.homefolio.tax.IncomeSummariser
+import com.homefolio.tax.IncomeSummary
 import com.homefolio.tax.Schedule112A
 import com.homefolio.tax.SectionKind
 import com.homefolio.tax.TaxDisclaimer
 import com.homefolio.tax.TaxEstimate
 import com.homefolio.tax.TaxEstimator
 import com.homefolio.tax.TaxRulesCatalog
+import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -115,11 +124,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * App-level state holder (no Hilt): owns the Room/SQLCipher-backed
@@ -135,7 +146,17 @@ import kotlinx.coroutines.launch
  */
 class HomefolioStateHolder(application: Application) : AndroidViewModel(application) {
 
-    val asOf: LocalDate = SampleData.DEFAULT_AS_OF
+    /**
+     * Effective "today" for projections, tax, and manual timestamps:
+     * pinned to [SampleData.DEFAULT_AS_OF] only while exploring sample
+     * data, and the live IST calendar date for real user portfolios.
+     */
+    fun effectiveAsOf(isSample: Boolean): LocalDate =
+        if (isSample) {
+            SampleData.DEFAULT_AS_OF
+        } else {
+            LocalDate.now(com.homefolio.app.data.feeds.PriceRefresher.IST)
+        }
 
     /**
      * First async startup failure (Room/SQLCipher/DataStore), if any.
@@ -167,6 +188,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         scope = viewModelScope,
         onError = ::reportStartupError,
     )
+    val asOf: LocalDate
+        get() = effectiveAsOf(source.current.isSample)
     private val portfolioRepository: PortfolioRepository =
         DefaultPortfolioRepository(source) { asOf }
     private val importRepository: ImportRepository = RoomImportRepository(database)
@@ -182,12 +205,18 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 // Delete-all: prefs cleared too, so the app returns to
                 // first-run. IMPORTED_FILES: no statement files are kept
                 // on disk yet, so there is nothing extra to remove.
+                PriceRefreshWorker.cancel(getApplication())
                 preferences.clearAll()
                 taxOverrideStore.clearAll()
                 casPasswordStore.delete()
                 _hasSavedCasPassword.value = false
-            } else if (DataCategory.HOLDINGS_AND_TRANSACTIONS in categories) {
-                preferences.setIsSample(false)
+            } else {
+                if (DataCategory.CONSENT_AND_SETTINGS in categories) {
+                    PriceRefreshWorker.cancel(getApplication())
+                }
+                if (DataCategory.HOLDINGS_AND_TRANSACTIONS in categories) {
+                    preferences.setIsSample(false)
+                }
             }
         },
     )
@@ -327,7 +356,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val current = awaitCurrent()
             if (current.isSample || current.events.isEmpty()) {
-                source.replaceAll(SampleData.portfolioData(asOf))
+                source.replaceAll(SampleData.portfolioData(SampleData.DEFAULT_AS_OF))
                 preferences.setOnboarded(onboarded = true, isSample = true)
             } else {
                 preferences.setOnboarded(onboarded = true, isSample = current.isSample)
@@ -619,6 +648,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 AssetClass.PPF -> AccountType.PPF
                 AssetClass.NPS -> AccountType.NPS
                 AssetClass.FIXED_DEPOSIT -> AccountType.FIXED_DEPOSIT
+                AssetClass.CASH -> AccountType.BANK
                 else -> AccountType.OTHER
             },
             assetClass = assetClass,
@@ -871,11 +901,15 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    /** Grant consent, let the Room write land, then refresh. */
+    /** Grant consent, wait for the Room write to land, then refresh. */
     fun grantConsentAndRefresh() {
         grantFeedConsent()
         viewModelScope.launch {
-            kotlinx.coroutines.delay(700)
+            withTimeoutOrNull(3_000) {
+                privacyRepository.state.first {
+                    it.feedConsent.state == ConsentState.GRANTED
+                }
+            }
             refreshPrices()
         }
     }
@@ -932,19 +966,40 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
      * property: nothing new runs during holder construction, so the
      * init-order crash class cannot return through backup wiring.
      */
-    fun backupStore(): RoomBackupStore = RoomBackupStore(database, preferences)
+    fun backupStore(): RoomBackupStore =
+        RoomBackupStore(database, preferences, taxOverrideStore)
 
     // ------------------------------------------------------------- tax
 
-    private val currentFinancialYear: FiscalYear = FiscalYear.of(asOf)
+    fun currentFinancialYear(data: PortfolioData = this.data.value): FiscalYear =
+        FiscalYear.of(effectiveAsOf(data.isSample))
 
-    val availableFinancialYears: List<FiscalYear> = listOf(
-        currentFinancialYear,
-        currentFinancialYear.previous(),
-        currentFinancialYear.previous().previous(),
-    )
+    fun availableFinancialYears(data: PortfolioData = this.data.value): List<FiscalYear> {
+        val current = currentFinancialYear(data)
+        val years = linkedSetOf(
+            current,
+            current.previous(),
+            current.previous().previous(),
+        )
+        val reversedIds = data.events.filterIsInstance<Reversal>()
+            .map { it.reversesEventId }.toSet()
+        data.events
+            .filter {
+                it !is Reversal && it.id !in reversedIds &&
+                    (it is Sell || it is Dividend || it is Interest)
+            }
+            .mapNotNull { it.meta.businessDate }
+            .forEach { date ->
+                val fy = FiscalYear.of(date)
+                if (fy.startYear in 2018..current.startYear) years += fy
+            }
+        return years.sortedByDescending { it.startYear }
+    }
 
-    private val _financialYear = MutableStateFlow(currentFinancialYear)
+    val availableFinancialYears: List<FiscalYear>
+        get() = availableFinancialYears(data.value)
+
+    private val _financialYear = MutableStateFlow(FiscalYear.of(asOf))
     val financialYear: StateFlow<FiscalYear> = _financialYear.asStateFlow()
 
     fun selectFinancialYear(fy: FiscalYear) {
@@ -969,18 +1024,27 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /** Persist a per-holding tax override on viewModelScope (survives dialog close). */
+    fun saveTaxOverride(override: TaxOverride) {
+        viewModelScope.launch { taxOverrideStore.save(override) }
+    }
+
     /**
      * Tax is always per PAN: Family scope computes one estimate per person
      * and the UI sums realised gains but keeps 112A headroom per person.
      */
     fun taxState(data: PortfolioData, scope: PanScope, fy: FiscalYear): TaxUiState {
+        val effectiveDate = effectiveAsOf(data.isSample)
+        val currentFy = FiscalYear.of(effectiveDate)
         val people = when (scope) {
             PanScope.Family -> data.people
             is PanScope.PersonScope -> data.people.filter { it.id == scope.personId }
         }
         val perPerson = people.map { person ->
             val personScope = PanScope.PersonScope(person.id)
-            val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = personScope)
+            val projection = HoldingsProjector.project(
+                data.events, asOf = effectiveDate, scope = personScope,
+            )
             val overrides = _taxOverrides.value
             val info: (UUID) -> TaxInstrumentInfo? = { instrumentId ->
                 data.instrumentsById[instrumentId]?.let { instrument ->
@@ -992,34 +1056,60 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             }
             val mapped = LedgerTaxMapper.mapRealizedGains(projection.realizedGains, info)
             val estimate = TaxEstimator.estimate(mapped.lots, fy)
-            val harvesting = if (fy == currentFinancialYear) {
+            val harvesting = if (fy == currentFy) {
                 val (openLots, _) = LedgerTaxMapper.mapOpenLots(
                     projection.holdings,
                     { instrumentId -> data.prices[instrumentId]?.pricePerUnit },
                     info,
-                    asOf = asOf,
+                    asOf = effectiveDate,
                 )
                 Harvesting.analyse(
                     openLots = openLots,
                     realisedThisFy = mapped.lots.filter { it.saleDate in fy },
-                    asOf = asOf,
+                    asOf = effectiveDate,
                 )
             } else {
                 null
             }
-            val dividendsAndInterest = data.events
-                .filter { it.meta.personId == person.id }
-                .filter { event ->
-                    val date = event.meta.businessDate
-                    date != null && date in fy
+            // Effective (non-reversed) income events only, categorised by
+            // instrument asset class through core:tax's IncomeSummariser.
+            val incomeEvents = projection.appliedEvents.mapNotNull { event ->
+                val date = event.meta.businessDate ?: return@mapNotNull null
+                val instrument = data.instrumentsById[event.meta.instrumentId]
+                val assetClass = instrument?.assetClass ?: AssetClass.OTHER
+                when (event) {
+                    is Dividend -> IncomeEvent(
+                        id = event.id.toString(),
+                        date = date,
+                        kind = if (assetClass == AssetClass.MUTUAL_FUND) {
+                            IncomeKind.MF_IDCW
+                        } else {
+                            IncomeKind.DIVIDEND_EQUITY
+                        },
+                        amount = event.amount.amount,
+                        sourceName = instrument?.name.orEmpty(),
+                    )
+                    is Interest -> IncomeEvent(
+                        id = event.id.toString(),
+                        date = date,
+                        kind = when (assetClass) {
+                            AssetClass.PPF -> IncomeKind.PPF_INTEREST
+                            AssetClass.EPF -> IncomeKind.EPF_INTEREST
+                            AssetClass.SGB -> IncomeKind.SGB_INTEREST
+                            AssetClass.FIXED_DEPOSIT -> IncomeKind.FD_INTEREST
+                            AssetClass.CASH -> IncomeKind.SAVINGS_INTEREST
+                            AssetClass.NPS -> IncomeKind.NPS_ANNUITY
+                            else -> IncomeKind.BOND_INTEREST
+                        },
+                        amount = event.amount.amount,
+                        sourceName = instrument?.name.orEmpty(),
+                    )
+                    else -> null
                 }
-                .fold(BigDecimal.ZERO) { acc, event ->
-                    acc + when (event) {
-                        is Dividend -> event.amount.amount
-                        is Interest -> event.amount.amount
-                        else -> BigDecimal.ZERO
-                    }
-                }
+            }
+            val incomeSummary = IncomeSummariser.summarise(incomeEvents, fy)
+            val dividendsAndInterest = incomeSummary.slabTaxableTotal +
+                incomeSummary.exemptTotal + incomeSummary.conditionalTotal
             PersonTaxState(
                 personId = person.id,
                 personName = person.displayName,
@@ -1029,12 +1119,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 estimate = estimate,
                 harvesting = harvesting,
                 dividendsAndInterest = dividendsAndInterest,
+                incomeSummary = incomeSummary,
                 excludedCount = mapped.excluded.size,
                 worksheetCsv = Schedule112A.worksheet(mapped.lots, fy).toCsv(),
             )
         }
         return TaxUiState(
             financialYear = fy,
+            currentFinancialYear = currentFy,
             isFamilyScope = scope == PanScope.Family,
             people = perPerson,
             disclaimer = TaxDisclaimer.ESTIMATE_ONLY,
@@ -1043,7 +1135,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     fun taxSummaryCsv(state: TaxUiState): String = buildString {
-        appendLine("person,masked_identifier,financial_year,realised_gains,long_term_equity,short_term_equity,other_gains,dividends_and_interest,exemption_112a_limit,exemption_112a_used,exemption_112a_headroom")
+        appendLine("person,masked_identifier,financial_year,realised_gains,long_term_equity,short_term_equity,other_gains,dividends_and_interest,income_slab_taxable,income_exempt,income_conditional,estimated_special_rate_tax,exemption_112a_limit,exemption_112a_used,exemption_112a_headroom")
         state.people.forEach { person ->
             appendLine(
                 listOf(
@@ -1055,6 +1147,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     person.shortTermEquity.toPlainString(),
                     person.otherGains.toPlainString(),
                     person.dividendsAndInterest.toPlainString(),
+                    person.incomeSummary.slabTaxableTotal.toPlainString(),
+                    person.incomeSummary.exemptTotal.toPlainString(),
+                    person.incomeSummary.conditionalTotal.toPlainString(),
+                    person.estimate.knownTax.toPlainString(),
                     person.estimate.exemptionLimit.toPlainString(),
                     person.estimate.exemptionUsed.toPlainString(),
                     person.estimate.exemptionHeadroom.toPlainString(),
@@ -1089,6 +1185,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     )
                     is Dividend -> Triple("Dividend", "", event.amount.amount.toPlainString())
                     is Interest -> Triple("Interest", "", event.amount.amount.toPlainString())
+                    is Fee -> Triple("Fee", "", event.amount.amount.toPlainString())
                     is OpeningLot -> Triple(
                         "Opening lot",
                         event.quantity.toPlainString(),
@@ -1098,6 +1195,21 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         "Transfer in",
                         event.quantity.toPlainString(),
                         event.resolvedTotalCost?.amount?.toPlainString() ?: "",
+                    )
+                    is TransferOut -> Triple(
+                        "Transfer out",
+                        event.quantity.toPlainString(),
+                        "",
+                    )
+                    is Split -> Triple(
+                        "Split ${event.ratioNumerator}:${event.ratioDenominator}",
+                        "",
+                        "",
+                    )
+                    is Bonus -> Triple(
+                        "Bonus ${event.ratioNumerator}:${event.ratioDenominator}",
+                        "",
+                        "",
                     )
                     else -> Triple(event::class.simpleName ?: "Event", "", "")
                 }
@@ -1117,7 +1229,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     private fun csvCell(value: String): String =
-        if (value.any { it == ',' || it == '"' || it == '\n' }) {
+        if (value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
             "\"" + value.replace("\"", "\"\"") + "\""
         } else {
             value
@@ -1295,6 +1407,53 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         return points.map { ((it - min).toDouble() / span).toFloat().coerceIn(0f, 1f) }
     }
 
+    /**
+     * Per-holding value history from stored prices for [instrumentId] in
+     * [accountId]. Returns empty when fewer than two known value points
+     * exist in the requested range so the detail screen can fall back to
+     * the invested-over-time chart honestly.
+     */
+    fun holdingValueSeries(
+        data: PortfolioData,
+        instrumentId: UUID,
+        accountId: UUID,
+        range: String,
+    ): List<ValuePoint> {
+        val effectiveDate = effectiveAsOf(data.isSample)
+        val holdingEvents = data.events.filter {
+            it.meta.instrumentId == instrumentId && it.meta.accountId == accountId
+        }
+        val holdingPrices = data.priceHistory.filter { it.instrumentId == instrumentId }
+        if (holdingPrices.size < 2 || holdingEvents.isEmpty()) return emptyList()
+        val reversedIds = holdingEvents.filterIsInstance<Reversal>()
+            .map { it.reversesEventId }.toSet()
+        val from = when (range) {
+            "1M" -> effectiveDate.minusMonths(1)
+            "6M" -> effectiveDate.minusMonths(6)
+            "1Y" -> effectiveDate.minusYears(1)
+            "3Y" -> effectiveDate.minusYears(3)
+            else -> {
+                val first = holdingEvents
+                    .filter { it !is Reversal && it.id !in reversedIds }
+                    .mapNotNull { it.meta.businessDate }
+                    .minOrNull()
+                when {
+                    first == null -> effectiveDate.minusYears(1)
+                    first.isBefore(effectiveDate) -> first
+                    else -> effectiveDate.minusDays(1)
+                }
+            }
+        }
+        val series = PortfolioAnalytics.valueSeries(
+            events = holdingEvents,
+            prices = holdingPrices,
+            scope = PanScope.Family,
+            from = from,
+            to = effectiveDate,
+        )
+        return if (series.count { it.knownValue != null } >= 2) series else emptyList()
+    }
+
     // ----------------------------------------------------------- import
 
     private val statementParser = StatementParser(PdfBoxTextExtractor(application))
@@ -1386,9 +1545,17 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     displayName = cursor.getString(0)
                 }
             }
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("Could not open picked file")
-        require(bytes.size <= MAX_STATEMENT_BYTES) { "Statement file is too large" }
+        val bytes = resolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                out.write(buf, 0, read)
+                require(out.size() <= MAX_STATEMENT_BYTES) { "Statement file is too large" }
+            }
+            out.toByteArray()
+        } ?: error("Could not open picked file")
         return PendingStatementFile(bytes, displayName, resolver.getType(uri))
     }
 
@@ -1671,6 +1838,7 @@ data class PersonTaxState(
     /** Null outside the current FY (harvesting is a today decision). */
     val harvesting: HarvestingReport?,
     val dividendsAndInterest: BigDecimal,
+    val incomeSummary: IncomeSummary = IncomeSummariser.summarise(emptyList(), estimate.financialYear),
     val excludedCount: Int,
     val worksheetCsv: String,
 ) {
@@ -1696,6 +1864,7 @@ data class PersonTaxState(
 
 data class TaxUiState(
     val financialYear: FiscalYear,
+    val currentFinancialYear: FiscalYear = financialYear,
     val isFamilyScope: Boolean,
     val people: List<PersonTaxState>,
     val disclaimer: String,
@@ -1711,6 +1880,18 @@ data class TaxUiState(
         get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.otherGains }
     val dividendsAndInterest: BigDecimal
         get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.dividendsAndInterest }
+    val slabTaxableIncome: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.incomeSummary.slabTaxableTotal }
+    val exemptIncome: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.incomeSummary.exemptTotal }
+    val conditionalIncome: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.incomeSummary.conditionalTotal }
+    val estimatedKnownTax: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.knownTax }
+    val carryForwardShortTermLoss: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardShortTermLoss }
+    val carryForwardLongTermLoss: BigDecimal
+        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardLongTermLoss }
     val unknownGainCount: Int get() = people.sumOf { it.unknownGainCount }
 }
 

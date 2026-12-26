@@ -240,8 +240,10 @@ object PortfolioSnapshotBuilder {
         } else {
             null
         }
-        val gainPercent = if (gain != null && invested.signum() != 0) {
-            gain.multiply(BigDecimal(100)).divide(invested, 2, RoundingMode.HALF_UP)
+        val pricedInvested = pricedRows.mapNotNull { it.invested }
+            .fold(BigDecimal.ZERO, BigDecimal::add)
+        val gainPercent = if (gain != null && pricedInvested.signum() != 0) {
+            gain.multiply(BigDecimal(100)).divide(pricedInvested, 2, RoundingMode.HALF_UP)
         } else {
             null
         }

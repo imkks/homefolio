@@ -431,44 +431,17 @@ fun statementClosingLines(
 }
 
 /**
- * Net quantity per instrument from ledger events: reversed events and
- * reversals drop out, splits/bonuses scale the running quantity in
- * date order. Instruments never touched are absent, not zero.
+ * Net quantity per instrument from ledger events, projected with the
+ * same FIFO/ordering rules as the rest of the app (undated opening lots
+ * precede dated corporate actions, splits/bonuses apply per account).
+ * Instruments with no open quantity are absent, not zero.
  */
-fun ledgerQuantities(events: List<LedgerEvent>): Map<UUID, BigDecimal> {
-    val reversedIds = events.filterIsInstance<Reversal>()
-        .map { it.reversesEventId }.toSet()
-    val effective = events
-        .filter { it !is Reversal && it.id !in reversedIds }
-        .sortedWith(
-            compareBy<LedgerEvent> { it.meta.businessDate ?: LocalDate.MAX }
-                .thenBy { it.meta.recordedAt }
-                .thenBy { it.id.toString() },
-        )
-    val quantities = mutableMapOf<UUID, BigDecimal>()
-    fun add(instrumentId: UUID, delta: BigDecimal) {
-        quantities[instrumentId] =
-            (quantities[instrumentId] ?: BigDecimal.ZERO).add(delta)
-    }
-    for (event in effective) {
-        val instrumentId = event.meta.instrumentId
-        when (event) {
-            is Buy -> add(instrumentId, event.quantity)
-            is OpeningLot -> add(instrumentId, event.quantity)
-            is TransferIn -> add(instrumentId, event.quantity)
-            is Sell -> add(instrumentId, event.quantity.negate())
-            is TransferOut -> add(instrumentId, event.quantity.negate())
-            is Split -> quantities[instrumentId]?.let {
-                quantities[instrumentId] = it.multiply(event.factor)
-            }
-            is Bonus -> quantities[instrumentId]?.let {
-                quantities[instrumentId] = it.multiply(event.factor)
-            }
-            else -> Unit // dividend / interest / fee: no quantity change
+fun ledgerQuantities(events: List<LedgerEvent>): Map<UUID, BigDecimal> =
+    com.homefolio.ledger.HoldingsProjector.project(events).holdings
+        .groupBy { it.key.instrumentId }
+        .mapValues { (_, holdings) ->
+            holdings.fold(BigDecimal.ZERO) { acc, holding -> acc.add(holding.quantity) }
         }
-    }
-    return quantities
-}
 
 /**
  * Compare the statement's closing holdings with the ledger after the

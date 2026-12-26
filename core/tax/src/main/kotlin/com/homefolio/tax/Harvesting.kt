@@ -128,7 +128,7 @@ object Harvesting {
                 continue
             }
 
-            if (c.eligible112A && headroomLeft.signum() > 0) {
+            if (c.eligible112A && gain.signum() > 0 && headroomLeft.signum() > 0) {
                 val suggested = minOf(gain, headroomLeft)
                 val fraction = suggested.divide(gain, 6, RoundingMode.HALF_UP)
                 gainCandidates += HarvestCandidate(

@@ -114,13 +114,16 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
         .filter { it !is Reversal && it.id !in reversedIds }
         .map { event ->
             val instrument = data.instrumentsById[event.meta.instrumentId]
+            val isMutualFund = instrument?.assetClass == AssetClass.MUTUAL_FUND
             val (type, quantity, price, amount) = when (event) {
                 is Buy -> Quad(
-                    TxType.PURCHASE, event.quantity, event.pricePerUnit,
+                    if (isMutualFund) TxType.PURCHASE else TxType.BUY,
+                    event.quantity, event.pricePerUnit,
                     event.resolvedTotalCost?.amount,
                 )
                 is Sell -> Quad(
-                    TxType.REDEMPTION, event.quantity, event.pricePerUnit,
+                    if (isMutualFund) TxType.REDEMPTION else TxType.SELL,
+                    event.quantity, event.pricePerUnit,
                     event.resolvedProceeds?.amount,
                 )
                 is Dividend -> Quad(TxType.DIVIDEND, event.quantityHeld, null, event.amount.amount)
@@ -132,7 +135,8 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                 )
                 is TransferOut -> Quad(TxType.TRANSFER_OUT, event.quantity, null, null)
                 is OpeningLot -> Quad(
-                    TxType.PURCHASE, event.quantity, event.costPerUnit,
+                    if (isMutualFund) TxType.PURCHASE else TxType.BUY,
+                    event.quantity, event.costPerUnit,
                     event.resolvedTotalCost?.amount,
                 )
                 else -> Quad(null, null, null, null)
@@ -204,8 +208,8 @@ class StatementIdentityResolver(
     ): MappingContext? {
         if (ref.identityKey() == null) return null
         val person = resolvePerson(panMasked)
-        val account = resolveAccount(person, accountMasked ?: ref.folioMasked)
         val instrument = resolveInstrument(ref)
+        val account = resolveAccount(person, accountMasked ?: ref.folioMasked, instrument.assetClass)
         return MappingContext(
             accountId = account.id,
             instrumentId = instrument.id,
@@ -245,7 +249,11 @@ class StatementIdentityResolver(
         return person
     }
 
-    private fun resolveAccount(person: Person, maskedRef: String?): Account {
+    private fun resolveAccount(
+        person: Person,
+        maskedRef: String?,
+        assetClass: AssetClass,
+    ): Account {
         val known = data.accounts + plannedAccounts.values
         if (maskedRef != null) {
             known.firstOrNull {
@@ -257,6 +265,11 @@ class StatementIdentityResolver(
             SourceKind.MFCENTRAL_CAS, SourceKind.KUVERA -> AccountType.MF_FOLIO
             SourceKind.NSDL_CAS, SourceKind.CDSL_CAS,
             SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX -> AccountType.DEMAT
+            SourceKind.GROWW -> if (assetClass == AssetClass.MUTUAL_FUND) {
+                AccountType.MF_FOLIO
+            } else {
+                AccountType.DEMAT
+            }
             else -> AccountType.OTHER
         }
         val label = buildString {
@@ -289,10 +302,24 @@ class StatementIdentityResolver(
             known.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it }
         }
         val displayName = name ?: ref.symbol ?: ref.isin ?: "Unknown instrument"
+        val isinUpper = ref.isin?.trim()?.uppercase()
+        val isGrowwMf = source == SourceKind.GROWW && (
+            ref.folioMasked != null ||
+                (ref.symbol.isNullOrBlank() && isinUpper?.startsWith("INF") == true) ||
+                (ref.symbol.isNullOrBlank() &&
+                    displayName.contains("FUND", ignoreCase = true) &&
+                    !displayName.contains("ETF", ignoreCase = true))
+            )
+        val isDematMf = source in setOf(SourceKind.NSDL_CAS, SourceKind.CDSL_CAS) &&
+            isinUpper?.startsWith("INF") == true &&
+            (ref.folioMasked != null ||
+                (displayName.contains("FUND", ignoreCase = true) &&
+                    !displayName.contains("ETF", ignoreCase = true)))
         val assetClass = when {
-            displayName.contains("GOLDBOND", ignoreCase = true) ||
+            com.homefolio.tax.SgbTranches.lookup(ref.isin, ref.symbol) != null ||
+                displayName.contains("GOLDBOND", ignoreCase = true) ||
                 displayName.contains("SGB", ignoreCase = true) -> AssetClass.SGB
-            source in MF_SOURCES -> AssetClass.MUTUAL_FUND
+            source in MF_SOURCES || isGrowwMf || isDematMf -> AssetClass.MUTUAL_FUND
             source in EQUITY_SOURCES -> AssetClass.EQUITY
             else -> AssetClass.OTHER
         }
@@ -300,7 +327,7 @@ class StatementIdentityResolver(
             id = deterministicId("instrument:${ref.identityKey()}"),
             assetClass = assetClass,
             name = displayName,
-            isin = ref.isin?.uppercase(),
+            isin = isinUpper,
             symbol = ref.symbol?.trim()?.uppercase(),
         )
         plannedInstruments[instrument.id] = instrument

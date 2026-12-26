@@ -116,6 +116,15 @@ class IngestLedgerMapperTest {
     }
 
     @Test
+    fun `sell where charges exceed sale amount goes to needs review`() {
+        val result = IngestLedgerMapper.map(
+            tx(type = TxType.SELL, amount = "100", charges = "150"),
+            context,
+        )
+        assertTrue(result is MappingResult.NeedsReview)
+    }
+
+    @Test
     fun `missing quantity dividend amount and unmapped type need review`() {
         assertTrue(
             IngestLedgerMapper.map(tx(quantity = null), context)

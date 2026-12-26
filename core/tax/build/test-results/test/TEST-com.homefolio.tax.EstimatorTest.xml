@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.tax.EstimatorTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:34:09.534Z" hostname="devbox" time="0.05">
+  <properties/>
+  <testcase name="debt MF deemed ST gain is slab and makes estimate incomplete()" classname="com.homefolio.tax.EstimatorTest" time="0.011"/>
+  <testcase name="gain within exemption is tax free and leaves headroom()" classname="com.homefolio.tax.EstimatorTest" time="0.013"/>
+  <testcase name="short term loss offsets long term gain, long term loss does not offset short term()" classname="com.homefolio.tax.EstimatorTest" time="0.002"/>
+  <testcase name="exemption by financial year()" classname="com.homefolio.tax.EstimatorTest" time="0.001"/>
+  <testcase name="STCG at 20 percent with no exemption()" classname="com.homefolio.tax.EstimatorTest" time="0.001"/>
+  <testcase name="FY2024-25 one exemption across both rate periods()" classname="com.homefolio.tax.EstimatorTest" time="0.002"/>
+  <testcase name="unused losses carry forward and brought forward losses set off()" classname="com.homefolio.tax.EstimatorTest" time="0.001"/>
+  <testcase name="fiscal year is April to March in IST()" classname="com.homefolio.tax.EstimatorTest" time="0.002"/>
+  <testcase name="unknown cost lot excluded and flagged, not zeroed()" classname="com.homefolio.tax.EstimatorTest" time="0.006"/>
+  <testcase name="surcharge capped at 15 percent on special rate tax()" classname="com.homefolio.tax.EstimatorTest" time="0.002"/>
+  <testcase name="112A exemption split worked example()" classname="com.homefolio.tax.EstimatorTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

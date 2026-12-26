@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.model.PersonTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:17.898Z" hostname="devbox" time="0.009">
+  <properties/>
+  <testcase name="pan scope family includes everyone, person only self()" classname="com.homefolio.model.PersonTest" time="0.003"/>
+  <testcase name="pan masking keeps only first three and last()" classname="com.homefolio.model.PersonTest" time="0.002"/>
+  <testcase name="person rejects raw pan()" classname="com.homefolio.model.PersonTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

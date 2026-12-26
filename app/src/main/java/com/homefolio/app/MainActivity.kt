@@ -1,6 +1,7 @@
 package com.homefolio.app
 
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,11 +21,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -47,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
+import com.homefolio.app.feature.backup.BackupRestoreHost
 import com.homefolio.app.feature.datahealth.DataHealthEntryRow
 import com.homefolio.app.feature.datahealth.DataHealthScreen
 import com.homefolio.app.feature.detail.HoldingDetailScreen
@@ -236,9 +240,30 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                     route = Route.Main(Tab.Summary)
                     routed = true
                 }
-                false -> route = Route.FirstRun
+                false -> {
+                    route = Route.FirstRun
+                    routed = false
+                }
                 null -> Unit
             }
+        }
+        // System Back navigates up the in-app hierarchy instead of
+        // closing the app from Detail, Tax, Privacy, Settings, etc.
+        val backTarget: Route? = when (val current = route) {
+            is Route.Detail -> Route.Main(Tab.Holdings)
+            Route.ImportReview -> Route.Main(Tab.Inbox)
+            Route.Licences -> Route.Settings
+            Route.Tax, Route.Privacy, Route.Settings, Route.DataHealth ->
+                Route.Main(Tab.More)
+            is Route.Main -> if (current.tab != Tab.Summary) {
+                Route.Main(Tab.Summary)
+            } else {
+                null
+            }
+            Route.FirstRun -> null
+        }
+        BackHandler(enabled = backTarget != null) {
+            backTarget?.let { route = it }
         }
         // ---- App lock + FLAG_SECURE ---------------------------------
         val privacy by state.privacy.collectAsState()
@@ -313,27 +338,69 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                 LockScreen(errorMessage = lockError, onUnlockClick = { tryUnlock() })
                 return@Surface
             }
+            lockUnavailable?.let { message ->
+                AlertDialog(
+                    onDismissRequest = { lockUnavailable = null },
+                    containerColor = HfColors.Raised,
+                    shape = RoundedCornerShape(HfShape.CardRadius),
+                    title = {
+                        Text(
+                            text = "App lock unavailable",
+                            style = HfTextStyles.SectionTitle.copy(color = Ivory),
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = message,
+                            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = { lockUnavailable = null },
+                            modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
+                        ) {
+                            Text(
+                                text = "Got it",
+                                style = HfTextStyles.Label.copy(color = Champagne),
+                            )
+                        }
+                    },
+                )
+            }
             when (val r = route) {
-                Route.FirstRun -> StatementImportHost(
+                Route.FirstRun -> BackupRestoreHost(
                     state = state,
-                    onReviewReady = { route = Route.ImportReview },
-                ) { launchPicker ->
-                    FirstRunScreen(
-                        onExploreSample = {
-                            state.exploreSampleData()
-                            route = Route.Main(Tab.Summary)
-                        },
-                        onImportStatement = {
-                            // Import starts from an empty database, then
-                            // the system picker chooses the statement.
-                            state.startImport()
-                            launchPicker()
-                        },
-                        onStartManually = {
-                            state.startManually()
-                            route = Route.Main(Tab.Summary)
-                        },
-                    )
+                    onRestored = {
+                        route = Route.Main(Tab.Summary)
+                        routed = true
+                    },
+                ) { launchRestore, restoreStatus, _ ->
+                    StatementImportHost(
+                        state = state,
+                        onReviewReady = { route = Route.ImportReview },
+                    ) { launchPicker ->
+                        FirstRunScreen(
+                            onExploreSample = {
+                                state.exploreSampleData()
+                                route = Route.Main(Tab.Summary)
+                                routed = true
+                            },
+                            onImportStatement = {
+                                // Import starts from an empty database, then
+                                // the system picker chooses the statement.
+                                state.startImport()
+                                launchPicker()
+                            },
+                            onStartManually = {
+                                state.startManually()
+                                route = Route.Main(Tab.Summary)
+                                routed = true
+                            },
+                            onRestoreBackup = launchRestore,
+                            restoreStatus = restoreStatus,
+                        )
+                    }
                 }
                 is Route.Detail -> HoldingDetailScreen(
                     state = state,

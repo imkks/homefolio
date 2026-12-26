@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.ledger.ReturnsTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:27.697Z" hostname="devbox" time="0.022">
+  <properties/>
+  <testcase name="twr chain links and handles flows()" classname="com.homefolio.ledger.ReturnsTest" time="0.004"/>
+  <testcase name="cash flow extraction skips unknown and reversed()" classname="com.homefolio.ledger.ReturnsTest" time="0.003"/>
+  <testcase name="xirr negative and large returns()" classname="com.homefolio.ledger.ReturnsTest" time="0.006"/>
+  <testcase name="xirr no solution cases()" classname="com.homefolio.ledger.ReturnsTest" time="0.002"/>
+  <testcase name="xirr sip-like series solves and npv is zero()" classname="com.homefolio.ledger.ReturnsTest" time="0.002"/>
+  <testcase name="xirr known case ten percent()" classname="com.homefolio.ledger.ReturnsTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

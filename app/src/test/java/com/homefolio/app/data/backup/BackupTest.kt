@@ -311,6 +311,34 @@ class BackupTest {
         assertEquals(plan.eventsToInsert.lastIndex, reversalIndex)
     }
 
+    @Test
+    fun `tax overrides round trip through backup codec and merge without overwriting local`() {
+        val overrideA = com.homefolio.app.data.mapper.TaxOverride(
+            key = "INF209K01UN8",
+            taxAssetClass = com.homefolio.tax.AssetClass.EQUITY_MF,
+            fmv31Jan2018PerUnit = BigDecimal("42.50"),
+            sttPaidOnTransfer = true,
+        )
+        val overrideB = com.homefolio.app.data.mapper.TaxOverride(
+            key = "IN0020200104",
+            sgbHeldFromOriginalIssue = true,
+            sgbRedeemedAtMaturity = false,
+        )
+        val withOverrides = fixturePayload().copy(taxOverrides = listOf(overrideA, overrideB))
+        val decoded = BackupPayloadCodec.decode(BackupPayloadCodec.encode(withOverrides))
+        assertEquals(listOf(overrideA, overrideB), decoded.taxOverrides)
+
+        val local = fixturePayload().copy(
+            taxOverrides = listOf(
+                overrideA.copy(taxAssetClass = com.homefolio.tax.AssetClass.MF_OTHER),
+            ),
+        )
+        val plan = BackupMergePlanner.plan(existing = local, incoming = withOverrides)
+        // Local overrideA wins; only missing overrideB is added.
+        assertEquals(listOf(overrideB), plan.taxOverridesToSave)
+        assertFalse(plan.isNoOp)
+    }
+
     // ------------------------------------------------------------ fixture
 
     private fun fixturePayload(): BackupPayload {

@@ -83,23 +83,30 @@ fun DataHealthScreen(
     val scopeId by state.scopeId.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
     val loaded by state.loaded.collectAsState()
+    val taxOverrides by state.taxOverrides.collectAsState()
 
-    // Staleness is measured against the real IST date for live data;
-    // sample prices are pinned to the sample as-of date, so they are
-    // measured against that instead of looking stale forever.
-    val today = remember(data.isSample, state.asOf) {
-        if (data.isSample) {
-            state.asOf
-        } else {
-            maxOf(state.asOf, LocalDate.now(ZoneId.of("Asia/Kolkata")))
-        }
+    val effectiveAsOf = remember(data.isSample) { state.effectiveAsOf(data.isSample) }
+    val classifiedMfIds = remember(data.instruments, taxOverrides) {
+        data.instruments
+            .filter { inst ->
+                taxOverrides[com.homefolio.app.data.mapper.TaxOverride.keyFor(inst)]
+                    ?.taxAssetClass != null
+            }
+            .map { it.id }
+            .toSet()
     }
     // Defensive: a health check must never take the app down. The pure
     // logic tolerates missing rows; if anything still fails, say so
     // plainly instead of crashing or showing a false all-clear.
-    val report = remember(data, scope, today) {
+    val report = remember(data, scope, effectiveAsOf, classifiedMfIds) {
         runCatching {
-            DataHealth.compute(data = data, asOf = state.asOf, scope = scope, today = today)
+            DataHealth.compute(
+                data = data,
+                asOf = effectiveAsOf,
+                scope = scope,
+                today = effectiveAsOf,
+                taxClassifiedInstrumentIds = classifiedMfIds,
+            )
         }.getOrNull()
     }
 
@@ -432,16 +439,26 @@ fun DataHealthEntryRow(
 ) {
     val data by state.data.collectAsState()
     val scope by state.scope.collectAsState()
-    val today = remember(data.isSample, state.asOf) {
-        if (data.isSample) {
-            state.asOf
-        } else {
-            maxOf(state.asOf, LocalDate.now(ZoneId.of("Asia/Kolkata")))
-        }
+    val taxOverrides by state.taxOverrides.collectAsState()
+    val effectiveAsOf = remember(data.isSample) { state.effectiveAsOf(data.isSample) }
+    val classifiedMfIds = remember(data.instruments, taxOverrides) {
+        data.instruments
+            .filter { inst ->
+                taxOverrides[com.homefolio.app.data.mapper.TaxOverride.keyFor(inst)]
+                    ?.taxAssetClass != null
+            }
+            .map { it.id }
+            .toSet()
     }
-    val report = remember(data, scope, today) {
+    val report = remember(data, scope, effectiveAsOf, classifiedMfIds) {
         runCatching {
-            DataHealth.compute(data = data, asOf = state.asOf, scope = scope, today = today)
+            DataHealth.compute(
+                data = data,
+                asOf = effectiveAsOf,
+                scope = scope,
+                today = effectiveAsOf,
+                taxClassifiedInstrumentIds = classifiedMfIds,
+            )
         }.getOrNull()
     }
     DataHealthEntryRow(

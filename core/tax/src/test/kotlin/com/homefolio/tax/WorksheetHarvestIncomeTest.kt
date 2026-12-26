@@ -136,4 +136,38 @@ class WorksheetHarvestIncomeTest {
         assertMoney("5000", s.tdsTotal)
         assertMoney("10000", s.totalsByKind[IncomeKind.DIVIDEND_EQUITY])
     }
+
+    @Test fun `harvesting handles exact breakeven long term equity lot without dividing by zero`() {
+        val open = listOf(
+            OpenLot(
+                id = "flat", assetClass = AssetClass.LISTED_EQUITY, name = "Flat Stock",
+                quantity = bd("10"), acquisitionDate = d("2023-01-10"),
+                costTotal = bd("50000"), currentValueTotal = bd("50000"),
+                sttPaidOnAcquisition = true,
+            ),
+        )
+        val report = Harvesting.analyse(open, emptyList(), asOf = d("2026-12-01"))
+        assertTrue(report.gainCandidates.isEmpty())
+        assertTrue(report.lossCandidates.isEmpty())
+    }
+
+    @Test fun `schedule 112A includes allocation-derived equity mutual funds`() {
+        val lot = RealisedLot(
+            id = "derived-eq-mf",
+            assetClass = AssetClass.MF_OTHER,
+            name = "Dynamic Equity Fund",
+            isin = "INF000A01001",
+            quantity = bd("100"),
+            acquisitionDate = d("2023-01-01"),
+            costTotal = bd("10000"),
+            saleDate = d("2025-09-10"),
+            saleConsiderationTotal = bd("15000"),
+            sttPaidOnTransfer = true,
+            fundEquityPct = bd("70"),
+        )
+        val ws = Schedule112A.worksheet(listOf(lot), FiscalYear(2025))
+        assertEquals(1, ws.rows.size)
+        assertMoney("5000", ws.rows.single().balanceGain)
+        assertMoney("5000", ws.totalBalanceGain)
+    }
 }

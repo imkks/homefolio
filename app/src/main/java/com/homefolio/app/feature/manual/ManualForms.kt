@@ -539,7 +539,7 @@ fun AccountFormDialog(
 // ---------------------------------------------------------------- holding
 
 private val balanceClasses = setOf(
-    AssetClass.EPF, AssetClass.PPF, AssetClass.NPS, AssetClass.FIXED_DEPOSIT,
+    AssetClass.EPF, AssetClass.PPF, AssetClass.NPS, AssetClass.FIXED_DEPOSIT, AssetClass.CASH,
 )
 
 @Composable
@@ -663,7 +663,7 @@ fun AddHoldingFormDialog(
             options = listOf(
                 AssetClass.MUTUAL_FUND, AssetClass.EQUITY, AssetClass.SGB,
                 AssetClass.EPF, AssetClass.PPF, AssetClass.NPS,
-                AssetClass.FIXED_DEPOSIT, AssetClass.OTHER,
+                AssetClass.FIXED_DEPOSIT, AssetClass.CASH, AssetClass.OTHER,
             ).map { it to it.label() },
             selected = assetClass,
             onSelect = { assetClass = it },
@@ -676,6 +676,7 @@ fun AddHoldingFormDialog(
                 AssetClass.PPF -> "Name, for example PPF — SBI"
                 AssetClass.NPS -> "Name, for example NPS Tier I"
                 AssetClass.FIXED_DEPOSIT -> "Name, for example HDFC FD"
+                AssetClass.CASH -> "Name, for example HDFC savings"
                 else -> "Holding name"
             },
             errorText = if (name.isBlank()) "Name is required" else null,

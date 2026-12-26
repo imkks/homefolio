@@ -1,6 +1,7 @@
 package com.homefolio.app.data.backup
 
 import androidx.room.withTransaction
+import com.homefolio.app.data.mapper.TaxOverrideStore
 import com.homefolio.app.data.persistence.AppPreferences
 import com.homefolio.database.HomefolioDatabase
 import com.homefolio.database.LedgerEventType
@@ -44,6 +45,7 @@ data class RestoreResult(
 class RoomBackupStore(
     private val db: HomefolioDatabase,
     private val preferences: AppPreferences,
+    private val taxOverrideStore: TaxOverrideStore? = null,
 ) {
 
     /** Whole-ledger snapshot, archived rows included. */
@@ -127,6 +129,10 @@ class RoomBackupStore(
         }
         // Only after the ledger commit: a crash before this leaves the
         // restored ledger with the old display prefs, which is safe.
+        taxOverrideStore?.let { store ->
+            store.clearAll()
+            payload.taxOverrides.forEach { store.save(it) }
+        }
         preferences.setOnboarded(onboarded = true, isSample = false)
         preferences.setAmountsHidden(payload.settings.amountsHidden)
         preferences.setHideAmountsOnOpen(payload.settings.hideAmountsOnOpen)
@@ -164,6 +170,9 @@ class RoomBackupStore(
                 db.settingsDao().incrementLedgerVersion(now)
             }
             plan
+        }
+        taxOverrideStore?.let { store ->
+            plan.taxOverridesToSave.forEach { store.save(it) }
         }
         return RestoreResult(
             mode = RestoreMode.MERGE,
@@ -226,6 +235,8 @@ class RoomBackupStore(
         val settings = db.settingsDao().get()
         val prefs = preferences.prefs.first()
         val people = db.personDao().getAllSnapshot()
+        val taxOverrides = taxOverrideStore?.overrides?.first()
+            ?.values?.sortedBy { it.key }.orEmpty()
         // A stale scope (person since deleted) must not make our own
         // backup unrestorable; fall back to the family scope.
         val scopeId = prefs.scopeId.takeIf { scope ->
@@ -250,6 +261,7 @@ class RoomBackupStore(
                 hideAmountsOnOpen = prefs.hideAmountsOnOpen,
                 scopeId = scopeId,
             ),
+            taxOverrides = taxOverrides,
         )
     }
 }

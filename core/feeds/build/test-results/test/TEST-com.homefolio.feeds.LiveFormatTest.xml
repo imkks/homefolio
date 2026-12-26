@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.feeds.LiveFormatTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:50.299Z" hostname="devbox" time="0.03">
+  <properties/>
+  <testcase name="amfi grouped nav and amc name with parentheses()" classname="com.homefolio.feeds.LiveFormatTest" time="0.016"/>
+  <testcase name="nse udiff live excerpt duplicate symbol series and sgb gb series()" classname="com.homefolio.feeds.LiveFormatTest" time="0.005"/>
+  <testcase name="mfapi latest live payload shape()" classname="com.homefolio.feeds.LiveFormatTest" time="0.001"/>
+  <testcase name="amfi live excerpt 8-field CRLF space-blank lines stale empty plan()" classname="com.homefolio.feeds.LiveFormatTest" time="0.003"/>
+  <testcase name="mfapi empty-string meta fields become null and numeric nav tolerated()" classname="com.homefolio.feeds.LiveFormatTest" time="0.001"/>
+  <testcase name="mfapi latest endpoint builder()" classname="com.homefolio.feeds.LiveFormatTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

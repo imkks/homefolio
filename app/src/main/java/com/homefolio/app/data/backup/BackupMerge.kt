@@ -1,5 +1,6 @@
 package com.homefolio.app.data.backup
 
+import com.homefolio.app.data.mapper.TaxOverride
 import com.homefolio.database.AccountEntity
 import com.homefolio.database.ImportEntity
 import com.homefolio.database.ImportItemEntity
@@ -36,6 +37,7 @@ import java.util.UUID
  *   event dedup.
  * - Prices upsert by (instrument, source, as-of) under the existing
  *   no-regress rule: only a strictly later fetch replaces a row.
+ * - Tax overrides add entries for keys not already set on this phone.
  * - Settings are not merged; the phone's current settings win.
  */
 data class MergePlan(
@@ -50,13 +52,14 @@ data class MergePlan(
     val duplicateEvents: Int,
     /** Incoming people/accounts/instruments already present (by identity). */
     val existingReferenceRows: Int,
+    val taxOverridesToSave: List<TaxOverride> = emptyList(),
 ) {
     val newEvents: Int get() = eventsToInsert.size
     val isNoOp: Boolean
         get() = peopleToInsert.isEmpty() && accountsToInsert.isEmpty() &&
             instrumentsToInsert.isEmpty() && importsToInsert.isEmpty() &&
             eventsToInsert.isEmpty() && importItemsToInsert.isEmpty() &&
-            pricesToUpsert.isEmpty()
+            pricesToUpsert.isEmpty() && taxOverridesToSave.isEmpty()
 }
 
 object BackupMergePlanner {
@@ -186,6 +189,10 @@ object BackupMergePlanner {
                 existingFetch == null || price.fetchedAt > existingFetch
             }
 
+        val existingOverrideKeys = existing.taxOverrides.map { it.key }.toSet()
+        val taxOverridesToSave = incoming.taxOverrides
+            .filter { !it.isEmpty && it.key !in existingOverrideKeys }
+
         return MergePlan(
             peopleToInsert = peopleToInsert,
             accountsToInsert = accountsToInsert,
@@ -196,6 +203,7 @@ object BackupMergePlanner {
             pricesToUpsert = pricesToUpsert,
             duplicateEvents = duplicateEvents,
             existingReferenceRows = existingReferenceRows,
+            taxOverridesToSave = taxOverridesToSave,
         )
     }
 }

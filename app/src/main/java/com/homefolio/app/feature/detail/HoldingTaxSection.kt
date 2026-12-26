@@ -24,17 +24,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,7 +46,6 @@ import com.homefolio.app.data.mapper.LedgerTaxMapper
 import com.homefolio.app.data.mapper.TaxClassSource
 import com.homefolio.app.data.mapper.TaxInstrumentInfo
 import com.homefolio.app.data.mapper.TaxOverride
-import com.homefolio.app.data.mapper.TaxOverrideStore
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfShape
@@ -65,7 +61,6 @@ import com.homefolio.model.Instrument
 import com.homefolio.tax.AssetClass as TaxAssetClass
 import java.math.BigDecimal
 import java.time.LocalDate
-import kotlinx.coroutines.launch
 
 /**
  * Tax facts for one holding: the class gains will be taxed under, the
@@ -79,6 +74,8 @@ fun HoldingTaxSection(
     lots: List<Lot>,
     asOf: LocalDate,
     amountsHidden: Boolean,
+    taxOverrides: Map<String, TaxOverride>,
+    onSaveOverride: (TaxOverride) -> Unit,
 ) {
     if (instrument == null) return
     if (instrument.assetClass !in setOf(
@@ -87,10 +84,7 @@ fun HoldingTaxSection(
     ) {
         return
     }
-    val context = LocalContext.current
-    val store = remember(context) { TaxOverrideStore(context) }
-    val overrides by store.overrides.collectAsState(initial = emptyMap())
-    val override = overrides[TaxOverride.keyFor(instrument)]
+    val override = taxOverrides[TaxOverride.keyFor(instrument)]
     val earliestLot = lots.mapNotNull { it.acquiredDate }.minOrNull()
     val resolved = remember(instrument, override, asOf, earliestLot) {
         LedgerTaxMapper.resolve(
@@ -172,9 +166,10 @@ fun HoldingTaxSection(
             instrument = instrument,
             current = override,
             onDismiss = { editing = false },
-            // The dialog saves through the store; this section and the
-            // Tax screen both observe it, so figures update everywhere.
-            onSave = { editing = false },
+            onSave = { edited ->
+                onSaveOverride(edited)
+                editing = false
+            },
         )
     }
 }
@@ -184,11 +179,8 @@ private fun TaxDetailsDialog(
     instrument: Instrument,
     current: TaxOverride?,
     onDismiss: () -> Unit,
-    onSave: () -> Unit,
+    onSave: (TaxOverride) -> Unit,
 ) {
-    val context = LocalContext.current
-    val store = remember(context) { TaxOverrideStore(context) }
-    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     var taxClass by remember { mutableStateOf(current?.taxAssetClass) }
     var fmvText by remember {
@@ -353,8 +345,7 @@ private fun TaxDetailsDialog(
                         sgbHeldFromOriginalIssue = sgbIssue,
                         sgbRedeemedAtMaturity = sgbMaturity,
                     )
-                    scope.launch { store.save(edited) }
-                    onSave()
+                    onSave(edited)
                 },
                 enabled = !fmvInvalid,
                 modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),

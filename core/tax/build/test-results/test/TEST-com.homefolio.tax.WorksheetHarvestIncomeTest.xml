@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.tax.WorksheetHarvestIncomeTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:34:09.738Z" hostname="devbox" time="0.033">
+  <properties/>
+  <testcase name="harvesting uses remaining headroom only()" classname="com.homefolio.tax.WorksheetHarvestIncomeTest" time="0.012"/>
+  <testcase name="dividends and interest FY summary()" classname="com.homefolio.tax.WorksheetHarvestIncomeTest" time="0.004"/>
+  <testcase name="harvesting handles exact breakeven long term equity lot without dividing by zero()" classname="com.homefolio.tax.WorksheetHarvestIncomeTest" time="0.001"/>
+  <testcase name="no headroom means no gain harvesting candidates()" classname="com.homefolio.tax.WorksheetHarvestIncomeTest" time="0.001"/>
+  <testcase name="schedule 112A includes allocation-derived equity mutual funds()" classname="com.homefolio.tax.WorksheetHarvestIncomeTest" time="0.003"/>
+  <testcase name="schedule 112A excludes short term and flags unknown FMV()" classname="com.homefolio.tax.WorksheetHarvestIncomeTest" time="0.001"/>
+  <testcase name="schedule 112A row and CSV with grandfathering()" classname="com.homefolio.tax.WorksheetHarvestIncomeTest" time="0.002"/>
+  <testcase name="becoming long term soon is surfaced()" classname="com.homefolio.tax.WorksheetHarvestIncomeTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

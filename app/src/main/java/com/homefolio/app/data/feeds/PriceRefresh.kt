@@ -1,6 +1,7 @@
 package com.homefolio.app.data.feeds
 
 import android.content.Context
+import androidx.room.withTransaction
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -28,6 +29,7 @@ import com.homefolio.feeds.RequestLogEntry
 import com.homefolio.feeds.SentIdentifier
 import com.homefolio.model.AssetClass
 import com.homefolio.model.Instrument
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -63,7 +65,21 @@ class HttpFetcher : Fetcher {
             connection.setRequestProperty("Accept", "*/*")
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val body = stream?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_RESPONSE_BYTES) {
+                        throw IOException("Price feed response exceeds size limit")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: ByteArray(0)
             return FetchResponse(
                 httpStatus = status,
                 body = body,
@@ -72,6 +88,10 @@ class HttpFetcher : Fetcher {
         } finally {
             connection.disconnect()
         }
+    }
+
+    private companion object {
+        const val MAX_RESPONSE_BYTES = 50 * 1024 * 1024
     }
 }
 
@@ -132,12 +152,12 @@ class PriceRefresher(
                         val byCode = navs.associateBy { it.schemeCode }
                         val byIsin = HashMap<String, com.homefolio.feeds.AmfiNav>()
                         navs.forEach { nav ->
-                            nav.isinGrowthOrPayout?.let { byIsin[it] = nav }
-                            nav.isinReinvestment?.let { byIsin[it] = nav }
+                            nav.isinGrowthOrPayout?.uppercase()?.let { byIsin[it] = nav }
+                            nav.isinReinvestment?.uppercase()?.let { byIsin[it] = nav }
                         }
                         funds.forEach { instrument ->
                             val nav = instrument.schemeCode?.let { byCode[it] }
-                                ?: instrument.isin?.let { byIsin[it] }
+                                ?: instrument.isin?.uppercase()?.let { byIsin[it] }
                             if (nav != null && nav.nav.signum() > 0) {
                                 prices += PriceEntity(
                                     instrumentId = instrument.id,
@@ -169,17 +189,18 @@ class PriceRefresher(
                         try {
                             val rows = gateway.equityCloses(todayIst().minusDays(daysBack.toLong())).items
                             // Prefer EQ series; SGBs trade in GB series.
+                            fun pickPreferred(rs: List<com.homefolio.feeds.BhavcopyRow>) =
+                                rs.firstOrNull { it.series.equals("EQ", true) }
+                                    ?: rs.firstOrNull { it.series.equals("GB", true) }
+                                    ?: rs.first()
                             val bySymbol = rows.groupBy { it.symbol.uppercase() }
-                                .mapValues { (_, rs) ->
-                                    rs.firstOrNull { it.series.equals("EQ", true) }
-                                        ?: rs.firstOrNull { it.series.equals("GB", true) }
-                                        ?: rs.first()
-                                }
-                            val byIsin = rows.filter { it.isin != null }
-                                .associateBy { it.isin!! }
+                                .mapValues { (_, rs) -> pickPreferred(rs) }
+                            val byIsin = rows.filter { !it.isin.isNullOrBlank() }
+                                .groupBy { it.isin!!.uppercase() }
+                                .mapValues { (_, rs) -> pickPreferred(rs) }
                             equities.forEach { instrument ->
                                 val row = instrument.symbol?.uppercase()?.let { bySymbol[it] }
-                                    ?: instrument.isin?.let { byIsin[it] }
+                                    ?: instrument.isin?.uppercase()?.let { byIsin[it] }
                                 if (row != null && row.close.signum() > 0) {
                                     prices += PriceEntity(
                                         instrumentId = instrument.id,
@@ -210,14 +231,15 @@ class PriceRefresher(
             }
 
             // --- Per-scheme mfapi: explicit opt-in only ----------------
-            val pricedIds = prices.map { it.instrumentId }.toSet()
+            val pricedIds = prices.map { it.instrumentId }.toMutableSet()
             val unpricedFunds = funds.filter {
                 it.id !in pricedIds && !it.schemeCode.isNullOrBlank() &&
                     it.schemeCode!!.all { c -> c.isDigit() }
             }
             if (unpricedFunds.isNotEmpty() && consent.canFetch(FeedSource.MFAPI_HISTORY)) {
                 var anySuccess = false
-                unpricedFunds.take(MAX_MFAPI_LOOKUPS).forEach { instrument ->
+                var rateLimited = false
+                for (instrument in unpricedFunds.take(MAX_MFAPI_LOOKUPS)) {
                     try {
                         val history = gateway.latestNav(instrument.schemeCode!!)
                         val latest = history.navs.maxByOrNull { it.date }
@@ -230,7 +252,13 @@ class PriceRefresher(
                                 fetchedAt = fetchedAt,
                                 feedInstrumentKey = instrument.schemeCode!!,
                             )
+                            pricedIds += instrument.id
                             anySuccess = true
+                        }
+                    } catch (e: FeedHttpException) {
+                        if (e.httpStatus == 429) {
+                            rateLimited = true
+                            break
                         }
                     } catch (e: Exception) {
                         // Per-scheme failure: keep old price, log already recorded.
@@ -238,6 +266,45 @@ class PriceRefresher(
                     delay(300) // polite spacing
                 }
                 if (anySuccess) succeeded += FeedSource.MFAPI_HISTORY
+                if (rateLimited) failed += FeedSource.MFAPI_HISTORY
+            }
+
+            // --- Per-symbol Yahoo fallback: explicit opt-in only -------
+            val unpricedEquities = equities.filter {
+                it.id !in pricedIds && !it.symbol.isNullOrBlank()
+            }
+            if (unpricedEquities.isNotEmpty() && consent.canFetch(FeedSource.YAHOO_CHART)) {
+                var anySuccess = false
+                var rateLimited = false
+                for (instrument in unpricedEquities.take(MAX_YAHOO_LOOKUPS)) {
+                    val symbol = instrument.symbol!!.trim().uppercase()
+                    try {
+                        val chart = gateway.yahooFallback(symbol)
+                        val latest = chart.closes.maxByOrNull { it.date }
+                        if (latest != null && latest.nav.signum() > 0) {
+                            prices += PriceEntity(
+                                instrumentId = instrument.id,
+                                source = FeedSource.YAHOO_CHART.name,
+                                asOf = latest.date,
+                                price = latest.nav,
+                                fetchedAt = fetchedAt,
+                                feedInstrumentKey = chart.symbol.ifBlank { symbol },
+                            )
+                            pricedIds += instrument.id
+                            anySuccess = true
+                        }
+                    } catch (e: FeedHttpException) {
+                        if (e.httpStatus == 429) {
+                            rateLimited = true
+                            break
+                        }
+                    } catch (e: Exception) {
+                        // Per-symbol failure: keep old price, log already recorded.
+                    }
+                    delay(300) // polite spacing
+                }
+                if (anySuccess) succeeded += FeedSource.YAHOO_CHART
+                if (rateLimited) failed += FeedSource.YAHOO_CHART
             }
 
             // --- Benchmark proxy history (fixed public scheme code) ----
@@ -286,8 +353,11 @@ class PriceRefresher(
                     "Price feeds are off. Allow them in Privacy centre — bulk files send nothing about you."
                 succeeded.isNotEmpty() && failed.isEmpty() && updated > 0 ->
                     "Prices updated for $updated holding${if (updated == 1) "" else "s"}."
-                succeeded.isNotEmpty() && failed.isEmpty() ->
+                succeeded.isNotEmpty() && failed.isEmpty() &&
+                    FeedSource.BENCHMARK_NIFTY50 in succeeded ->
                     "Benchmark history updated. Showing last known holding prices."
+                succeeded.isNotEmpty() && failed.isEmpty() ->
+                    "No matching prices found. Showing last known prices."
                 succeeded.isNotEmpty() ->
                     "Some prices updated ($updated holdings). ${failed.joinToString { it.displayName }} could not be reached — older prices kept."
                 failed.isNotEmpty() ->
@@ -307,6 +377,7 @@ class PriceRefresher(
     companion object {
         val IST: ZoneId = ZoneId.of("Asia/Kolkata")
         const val MAX_MFAPI_LOOKUPS = 50
+        const val MAX_YAHOO_LOOKUPS = 50
     }
 }
 
@@ -368,7 +439,11 @@ object PriceRefreshRunner {
         }.getOrNull()
         val refresher = PriceRefresher(
             fetcher = HttpFetcher(),
-            writePrices = { prices -> prices.forEach { db.priceDao().upsert(it) } },
+            writePrices = { prices ->
+                db.withTransaction {
+                    prices.forEach { db.priceDao().upsert(it) }
+                }
+            },
             recordLog = { entry ->
                 db.requestLogDao().insert(entry.toLogEntity())
                 db.requestLogDao().pruneToNewest(500)
@@ -403,8 +478,9 @@ class PriceRefreshWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        var db: HomefolioDatabase? = null
         return try {
-            val db = DatabaseFactory.create(applicationContext)
+            db = DatabaseFactory.create(applicationContext)
             val result = PriceRefreshRunner.run(db)
             if (result.sourcesFailed.isNotEmpty() && result.sourcesSucceeded.isEmpty() &&
                 !result.blockedNoConsent
@@ -415,6 +491,8 @@ class PriceRefreshWorker(
             }
         } catch (e: Exception) {
             Result.retry()
+        } finally {
+            runCatching { db?.close() }
         }
     }
 

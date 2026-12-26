@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.ledger.AnalyticsTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:27.456Z" hostname="devbox" time="0.172">
+  <properties/>
+  <testcase name="missing price and unknown cost stay null()" classname="com.homefolio.ledger.AnalyticsTest" time="0.162"/>
+  <testcase name="valuation unrealised gain and day change()" classname="com.homefolio.ledger.AnalyticsTest" time="0.002"/>
+  <testcase name="day change amount and percent()" classname="com.homefolio.ledger.AnalyticsTest" time="0.001"/>
+  <testcase name="asset mix shares sum to hundred()" classname="com.homefolio.ledger.AnalyticsTest" time="0.005"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

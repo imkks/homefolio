@@ -70,6 +70,7 @@ object ZipXmlXlsxReader : SpreadsheetReader {
     private fun unzip(bytes: ByteArray): Map<String, ByteArray> {
         val entries = mutableMapOf<String, ByteArray>()
         var total = 0L
+        val buffer = ByteArray(8192)
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             var entry = zip.nextEntry
             var count = 0
@@ -77,19 +78,27 @@ object ZipXmlXlsxReader : SpreadsheetReader {
                 count++
                 if (count > MAX_ENTRIES) throw XlsxException("XLSX has too many entries (limit $MAX_ENTRIES)")
                 if (!entry.isDirectory) {
-                    val data = zip.readBytes()
-                    if (data.size > MAX_ENTRY_BYTES) {
-                        throw XlsxException("XLSX entry ${entry.name} too large (${data.size} bytes)")
-                    }
-                    total += data.size
-                    if (total > MAX_TOTAL_BYTES) throw XlsxException("XLSX uncompressed size exceeds limit")
-                    // Only parts we need; skip media/embeddings entirely.
                     val name = entry.name.trimStart('/')
-                    if (name == "xl/workbook.xml" || name == "xl/_rels/workbook.xml.rels" ||
+                    val keep = name == "xl/workbook.xml" || name == "xl/_rels/workbook.xml.rels" ||
                         name == "xl/sharedStrings.xml" || name == "xl/styles.xml" ||
                         (name.startsWith("xl/worksheets/") && name.endsWith(".xml"))
-                    ) {
-                        entries[name] = data
+                    val out = if (keep) java.io.ByteArrayOutputStream() else null
+                    var entryBytes = 0L
+                    while (true) {
+                        val n = zip.read(buffer)
+                        if (n <= 0) break
+                        entryBytes += n
+                        if (entryBytes > MAX_ENTRY_BYTES) {
+                            throw XlsxException("XLSX entry ${entry.name} too large (limit $MAX_ENTRY_BYTES bytes)")
+                        }
+                        total += n
+                        if (total > MAX_TOTAL_BYTES) {
+                            throw XlsxException("XLSX uncompressed size exceeds limit")
+                        }
+                        out?.write(buffer, 0, n)
+                    }
+                    if (out != null) {
+                        entries[name] = out.toByteArray()
                     }
                 }
                 entry = zip.nextEntry
@@ -99,15 +108,35 @@ object ZipXmlXlsxReader : SpreadsheetReader {
     }
 
     private fun parseXml(bytes: ByteArray): Document {
+        // Explicit DOCTYPE / ENTITY check so XXE is blocked even on Android's
+        // Harmony XML parser, which does not support Xerces' disallow-doctype-decl.
+        val charset = when {
+            bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> Charsets.UTF_16BE
+            bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> Charsets.UTF_16LE
+            else -> Charsets.UTF_8
+        }
+        val text = String(bytes, charset)
+        if (text.contains("<!DOCTYPE", ignoreCase = true) ||
+            text.contains("<!ENTITY", ignoreCase = true)
+        ) {
+            throw XlsxException("XML DOCTYPE/ENTITY declarations are not allowed inside XLSX")
+        }
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
-            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-            setFeature("http://xml.org/sax/features/external-general-entities", false)
-            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { isXIncludeAware = false }
             isExpandEntityReferences = false
         }
         return try {
-            factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
+            val builder = factory.newDocumentBuilder()
+            builder.setEntityResolver { _, _ ->
+                throw org.xml.sax.SAXException("External entities are not allowed")
+            }
+            builder.parse(ByteArrayInputStream(bytes))
+        } catch (e: XlsxException) {
+            throw e
         } catch (e: Exception) {
             throw XlsxException("Malformed XML inside XLSX: ${e.message}")
         }
@@ -189,7 +218,8 @@ object ZipXmlXlsxReader : SpreadsheetReader {
             val cells = mutableMapOf<Int, String>()
             var maxColumn = -1
             for (cell in rowElement.children("c")) {
-                val column = columnIndex(cell.getAttribute("r"))
+                val ref = cell.getAttribute("r")
+                val column = if (ref.isNullOrBlank()) maxColumn + 1 else columnIndex(ref)
                 if (column < 0) continue
                 maxColumn = maxOf(maxColumn, column)
                 cells[column] = cellValue(cell, sharedStrings, dateStyleIndexes, warnings)

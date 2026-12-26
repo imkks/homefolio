@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.privacy.PrivacyTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:52.973Z" hostname="devbox" time="0.235">
+  <properties/>
+  <testcase name="pan redacted inside free text, other text untouched()" classname="com.homefolio.privacy.PrivacyTest" time="0.123"/>
+  <testcase name="amount masking and indian grouping()" classname="com.homefolio.privacy.PrivacyTest" time="0.058"/>
+  <testcase name="pan masking keeps first two and last one, length preserved()" classname="com.homefolio.privacy.PrivacyTest" time="0.004"/>
+  <testcase name="app lock policy cold start, timeout and off()" classname="com.homefolio.privacy.PrivacyTest" time="0.009"/>
+  <testcase name="account masking keeps tail only()" classname="com.homefolio.privacy.PrivacyTest" time="0.002"/>
+  <testcase name="disclosure states sources, never-sent list and log()" classname="com.homefolio.privacy.PrivacyTest" time="0.015"/>
+  <testcase name="delete plan expands holdings deletion to cache and log, identity first()" classname="com.homefolio.privacy.PrivacyTest" time="0.017"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

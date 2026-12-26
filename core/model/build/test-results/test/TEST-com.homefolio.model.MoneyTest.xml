@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.model.MoneyTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:17.862Z" hostname="devbox" time="0.032">
+  <properties/>
+  <testcase name="paisa rounding half up()" classname="com.homefolio.model.MoneyTest" time="0.003"/>
+  <testcase name="indian grouping lakh crore()" classname="com.homefolio.model.MoneyTest" time="0.005"/>
+  <testcase name="currency mismatch rejected()" classname="com.homefolio.model.MoneyTest" time="0.008"/>
+  <testcase name="compact indian format()" classname="com.homefolio.model.MoneyTest" time="0.011"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

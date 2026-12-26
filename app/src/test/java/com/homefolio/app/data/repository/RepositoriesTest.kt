@@ -137,4 +137,62 @@ class RepositoriesTest {
         assertTrue(appended is com.homefolio.ledger.AppendResult.Appended)
         assertEquals(UUID::class.java, event.id.javaClass)
     }
+
+    @Test
+    fun `snapshot gainPercent divides by priced holdings invested only`() {
+        val person = com.homefolio.model.Person(displayName = "Asha")
+        val account = com.homefolio.model.Account(
+            personId = person.id,
+            type = com.homefolio.model.AccountType.DEMAT,
+            label = "Demat",
+        )
+        val pricedInst = com.homefolio.model.Instrument(
+            assetClass = com.homefolio.model.AssetClass.EQUITY,
+            name = "Priced Co",
+        )
+        val unpricedInst = com.homefolio.model.Instrument(
+            assetClass = com.homefolio.model.AssetClass.EQUITY,
+            name = "Unpriced Co",
+        )
+        val date = LocalDate.of(2026, 1, 1)
+        val buyPriced = com.homefolio.model.Buy(
+            meta = com.homefolio.model.EventMeta(
+                accountId = account.id,
+                instrumentId = pricedInst.id,
+                personId = person.id,
+                businessDate = date,
+            ),
+            quantity = BigDecimal("10"),
+            totalCost = com.homefolio.model.Money(BigDecimal("1000")),
+        )
+        val buyUnpriced = com.homefolio.model.Buy(
+            meta = com.homefolio.model.EventMeta(
+                accountId = account.id,
+                instrumentId = unpricedInst.id,
+                personId = person.id,
+                businessDate = date,
+            ),
+            quantity = BigDecimal("10"),
+            totalCost = com.homefolio.model.Money(BigDecimal("9000")),
+        )
+        val data = com.homefolio.app.data.model.PortfolioData(
+            people = listOf(person),
+            accounts = listOf(account),
+            instruments = listOf(pricedInst, unpricedInst),
+            events = listOf(buyPriced, buyUnpriced),
+            prices = mapOf(
+                pricedInst.id to com.homefolio.ledger.PriceQuote(
+                    instrumentId = pricedInst.id,
+                    pricePerUnit = BigDecimal("150"),
+                    asOfDate = LocalDate.of(2026, 12, 25),
+                ),
+            ),
+        )
+        val snap = com.homefolio.app.data.model.PortfolioSnapshotBuilder.build(
+            data, asOf = LocalDate.of(2026, 12, 25),
+        )
+        // Gain is 500 on priced invested 1000 -> +50.00%, NOT 500/10000 = +5.00%.
+        assertEquals(0, BigDecimal("500").compareTo(snap.gain))
+        assertEquals(0, BigDecimal("50.00").compareTo(snap.gainPercent))
+    }
 }

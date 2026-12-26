@@ -200,4 +200,18 @@ class PipelineTest {
         ) { "c-force" }
         assertEquals(1, forced.entries.size)
     }
+
+    @Test
+    fun `near match treats buy and purchase as equivalent types for conflict detection`() {
+        val existing = existingFrom(buy(externalId = null)).copy(
+            type = TxType.PURCHASE,
+            fingerprint = "0".repeat(64),
+        )
+        val correctedBrokerBuy = buy(externalId = null, price = "2400.00", amount = "24000.00")
+        val preview = previewOf(listOf(correctedBrokerBuy), existing = listOf(existing))
+        assertEquals(1, preview.conflictCount)
+        val conflict = preview.transactions.single().classification as Classification.Conflict
+        assertFalse("type" in conflict.differingFields)
+        assertTrue("amount" in conflict.differingFields)
+    }
 }

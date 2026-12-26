@@ -113,8 +113,16 @@ object SummaryAnalyticsBuilder {
             // All: from the first dated event in scope. Undated opening
             // lots are pre-existing; with no dated events at all, fall
             // back to a year so the chart still has a window.
+            val reversedIds = data.events
+                .filterIsInstance<com.homefolio.model.Reversal>()
+                .map { it.reversesEventId }
+                .toSet()
             val first = data.events
-                .filter { scope.includes(it.meta.personId) }
+                .filter {
+                    it !is com.homefolio.model.Reversal &&
+                        it.id !in reversedIds &&
+                        scope.includes(it.meta.personId)
+                }
                 .mapNotNull { it.meta.businessDate }
                 .minOrNull()
             when {

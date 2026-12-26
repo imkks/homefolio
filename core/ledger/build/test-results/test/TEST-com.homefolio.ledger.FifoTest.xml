@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.ledger.FifoTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:27.676Z" hostname="devbox" time="0.008">
+  <properties/>
+  <testcase name="income and fees do not change lots()" classname="com.homefolio.ledger.FifoTest" time="0.002"/>
+  <testcase name="oversell excess is unknown cost and gain is null()" classname="com.homefolio.ledger.FifoTest" time="0.001"/>
+  <testcase name="proceeds allocation sums exactly with paisa residual()" classname="com.homefolio.ledger.FifoTest" time="0.001"/>
+  <testcase name="fifo partial sell consumes oldest first()" classname="com.homefolio.ledger.FifoTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

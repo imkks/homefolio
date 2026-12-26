@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.ledger.CorporateActionFifoTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:27.658Z" hostname="devbox" time="0.007">
+  <properties/>
+  <testcase name="reverse split and fractional bonus preserve total cost()" classname="com.homefolio.ledger.CorporateActionFifoTest" time="0.001"/>
+  <testcase name="split then bonus preserves each lot cost and fifo order()" classname="com.homefolio.ledger.CorporateActionFifoTest" time="0.002"/>
+  <testcase name="bonus on unknown cost lot stays unknown not zero()" classname="com.homefolio.ledger.CorporateActionFifoTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

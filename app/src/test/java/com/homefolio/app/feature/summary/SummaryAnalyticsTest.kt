@@ -106,4 +106,33 @@ class SummaryAnalyticsTest {
         assertNull(analytics.benchmark.rate)
         assertTrue(analytics.valuePoints.all { it.knownValue == null })
     }
+
+    @Test
+    fun `all range ignores reversed events when choosing start date`() {
+        val reversedOldBuy = Buy(
+            meta = EventMeta(
+                accountId = account,
+                instrumentId = fund,
+                personId = null,
+                businessDate = LocalDate.parse("2020-01-01"),
+                recordedAt = Instant.parse("2025-12-25T00:00:00Z"),
+            ),
+            quantity = BigDecimal("5"),
+            pricePerUnit = BigDecimal("100"),
+        )
+        val reversal = com.homefolio.model.Reversal(
+            meta = EventMeta(
+                accountId = account,
+                instrumentId = fund,
+                personId = null,
+                businessDate = LocalDate.parse("2025-12-25"),
+                recordedAt = Instant.parse("2025-12-25T00:01:00Z"),
+            ),
+            reversesEventId = reversedOldBuy.id,
+        )
+        val base = data(emptyList())
+        val withReversed = base.copy(events = base.events + listOf(reversedOldBuy, reversal))
+        val analytics = SummaryAnalyticsBuilder.build(withReversed, PanScope.Family, "All", asOf)
+        assertEquals(LocalDate.parse("2025-12-25"), analytics.from)
+    }
 }

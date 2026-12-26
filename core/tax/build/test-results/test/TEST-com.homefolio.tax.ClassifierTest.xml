@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.tax.ClassifierTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:34:09.379Z" hostname="devbox" time="0.148">
+  <properties/>
+  <testcase name="fund kind thresholds()" classname="com.homefolio.tax.ClassifierTest" time="0.077"/>
+  <testcase name="pre Budget 2024 rates are 15 and 10 percent()" classname="com.homefolio.tax.ClassifierTest" time="0.016"/>
+  <testcase name="grandfathered lot gain uses FMV cost()" classname="com.homefolio.tax.ClassifierTest" time="0.004"/>
+  <testcase name="exactly 12 months is short, one day more is long()" classname="com.homefolio.tax.ClassifierTest" time="0.002"/>
+  <testcase name="debt MF bought after 1 Apr 2023 is deemed short term at slab()" classname="com.homefolio.tax.ClassifierTest" time="0.001"/>
+  <testcase name="grandfathering higher-of formula three scenarios()" classname="com.homefolio.tax.ClassifierTest" time="0.001"/>
+  <testcase name="pre-2018 lot without FMV has unknown gain, never zero()" classname="com.homefolio.tax.ClassifierTest" time="0.003"/>
+  <testcase name="STT not paid removes equity special rates()" classname="com.homefolio.tax.ClassifierTest" time="0.002"/>
+  <testcase name="unlisted shares and property are 24 months, listed bonds 12()" classname="com.homefolio.tax.ClassifierTest" time="0.001"/>
+  <testcase name="specified MF definition change rescues residual funds from FY2025-26()" classname="com.homefolio.tax.ClassifierTest" time="0.018"/>
+  <testcase name="SGB maturity redemption from original issue is exempt, secondary sale is not()" classname="com.homefolio.tax.ClassifierTest" time="0.001"/>
+  <testcase name="debt MF bought before 1 Apr 2023 can be long term after 24 months()" classname="com.homefolio.tax.ClassifierTest" time="0.002"/>
+  <testcase name="unknown cost or date is unknown, never zero()" classname="com.homefolio.tax.ClassifierTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

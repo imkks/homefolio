@@ -97,9 +97,11 @@ fun HoldingDetailScreen(
     val data by state.data.collectAsState()
     val familySnapshot by state.familySnapshot.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
+    val taxOverrides by state.taxOverrides.collectAsState()
     val haptics = LocalHapticFeedback.current
     var range by remember { mutableStateOf("1Y") }
     var showAddTransaction by remember { mutableStateOf(false) }
+    var showAllEvents by remember(holdingId) { mutableStateOf(false) }
     var editingEvent by remember { mutableStateOf<LedgerEvent?>(null) }
     var deletingEvent by remember { mutableStateOf<LedgerEvent?>(null) }
     var showSource by remember { mutableStateOf(false) }
@@ -133,6 +135,15 @@ fun HoldingDetailScreen(
         val row = detail.row
         val closed = detail.closed
         val realisedGain = closed?.realisedGain
+        val effectiveAsOf = state.effectiveAsOf(data.isSample)
+        val valueSeries = remember(data, range, row.instrumentId, row.accountId) {
+            state.holdingValueSeries(
+                data = data,
+                instrumentId = row.instrumentId,
+                accountId = row.accountId,
+                range = range,
+            )
+        }
         val series = remember(data, range, row.instrumentId, row.accountId) {
             state.investedSeries(
                 data = data,
@@ -141,6 +152,17 @@ fun HoldingDetailScreen(
                 instrumentId = row.instrumentId,
                 accountId = row.accountId,
             )
+        }
+        val resolvedTaxClass = remember(detail.instrument, taxOverrides, effectiveAsOf) {
+            detail.instrument?.let { inst ->
+                com.homefolio.app.data.mapper.LedgerTaxMapper.resolve(
+                    com.homefolio.app.data.mapper.TaxInstrumentInfo.from(
+                        inst,
+                        override = taxOverrides[com.homefolio.app.data.mapper.TaxOverride.keyFor(inst)],
+                    ),
+                    saleDate = effectiveAsOf,
+                ).taxAssetClass
+            }
         }
 
         BackHeader(title = row.name, onBack = onBack)
@@ -229,17 +251,35 @@ fun HoldingDetailScreen(
                     )
                 }
                 Spacer(Modifier.height(16.dp))
-                LineChart(
-                    points = series,
-                    contentDescription = "${row.name} invested over $range",
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Invested over time",
-                    color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 12.sp,
-                )
+                if (valueSeries.isNotEmpty()) {
+                    val hasGaps = valueSeries.any { it.knownValue == null }
+                    com.homefolio.app.feature.summary.ValueChart(
+                        points = valueSeries,
+                        benchmark = emptyList(),
+                        contentDescription = "${row.name} value over $range" +
+                            if (hasGaps) ". Gaps where no price was stored." else "",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Value from stored prices" +
+                            if (hasGaps) " · gaps where no price was stored" else "",
+                        color = HfColors.MutedSlate,
+                        fontFamily = HfType.Body,
+                        fontSize = 12.sp,
+                    )
+                } else {
+                    LineChart(
+                        points = series,
+                        contentDescription = "${row.name} invested over $range",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Invested over time · value history builds as prices are stored",
+                        color = HfColors.MutedSlate,
+                        fontFamily = HfType.Body,
+                        fontSize = 12.sp,
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Hairline()
                 RangeSelector(
@@ -269,7 +309,8 @@ fun HoldingDetailScreen(
                     label = if (row.assetClass == AssetClass.MUTUAL_FUND) "NAV" else "Price",
                     value = row.currentPrice.moneyText(hidden = amountsHidden, decimals = 2),
                     valueNote = if (row.currentPrice != null && !amountsHidden) {
-                        "as of ${familySnapshot.asOf.dateShortText()}"
+                        val priceDate = data.prices[row.instrumentId]?.asOfDate ?: familySnapshot.asOf
+                        "as of ${priceDate.dateShortText()}"
                     } else {
                         null
                     },
@@ -346,8 +387,10 @@ fun HoldingDetailScreen(
             HoldingTaxSection(
                 instrument = detail.instrument,
                 lots = detail.lots,
-                asOf = state.asOf,
+                asOf = effectiveAsOf,
                 amountsHidden = amountsHidden,
+                taxOverrides = taxOverrides,
+                onSaveOverride = { state.saveTaxOverride(it) },
             )
 
             if (detail.lots.isNotEmpty()) {
@@ -363,6 +406,7 @@ fun HoldingDetailScreen(
                         },
                     )
                     detail.lots.forEach { lot ->
+                        val term = termLabel(lot.acquiredDate, effectiveAsOf, resolvedTaxClass)
                         Hairline()
                         LotRow(
                             acquiredText = lot.acquiredDate.dateText(),
@@ -374,16 +418,14 @@ fun HoldingDetailScreen(
                             costText = lot.totalCostRemaining.moneyText(
                                 hidden = amountsHidden,
                             ),
-                            termText = termLabel(lot.acquiredDate, state.asOf),
+                            termText = term,
                             spoken = if (amountsHidden) {
                                 "Lot bought ${lot.acquiredDate.dateText()}, " +
-                                    "amounts hidden, " +
-                                    termLabel(lot.acquiredDate, state.asOf)
+                                    "amounts hidden, $term"
                             } else {
                                 "Lot bought ${lot.acquiredDate.dateText()}, " +
                                     "${lot.quantityRemaining.quantityText()} units, " +
-                                    "cost ${lot.totalCostRemaining.moneyText()}, " +
-                                    termLabel(lot.acquiredDate, state.asOf)
+                                    "cost ${lot.totalCostRemaining.moneyText()}, $term"
                             },
                         )
                     }
@@ -391,11 +433,12 @@ fun HoldingDetailScreen(
             }
 
             if (detail.events.isNotEmpty()) {
-                SectionTitle("Recent events")
+                SectionTitle(if (showAllEvents) "All events" else "Recent events")
                 SectionCard(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                 ) {
-                    detail.events.take(10).forEachIndexed { index, event ->
+                    val displayed = if (showAllEvents) detail.events else detail.events.take(10)
+                    displayed.forEachIndexed { index, event ->
                         if (index > 0) Hairline()
                         EventRow(
                             label = eventLabel(event),
@@ -422,6 +465,27 @@ fun HoldingDetailScreen(
                             onEdit = { editingEvent = event },
                             onRemove = { deletingEvent = event },
                         )
+                    }
+                    if (detail.events.size > 10) {
+                        Hairline()
+                        TextButton(
+                            onClick = { showAllEvents = !showAllEvents },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = HfShape.MinTouchTarget),
+                        ) {
+                            Text(
+                                text = if (showAllEvents) {
+                                    "Show fewer events"
+                                } else {
+                                    "Show all ${detail.events.size} events"
+                                },
+                                color = HfColors.Champagne,
+                                fontFamily = HfType.Body,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                            )
+                        }
                     }
                 }
             }
@@ -482,7 +546,7 @@ fun HoldingDetailScreen(
                 title = "Add transaction",
                 holdingName = row.name,
                 heldQuantity = row.quantity,
-                initialDate = state.asOf.toString(),
+                initialDate = effectiveAsOf.toString(),
                 allowCorporateAction = true,
                 onDismiss = { showAddTransaction = false },
                 onConfirm = { type, quantity, amount, date ->
@@ -528,10 +592,15 @@ fun HoldingDetailScreen(
                     null,
                 )
             }
+            val editHeldQuantity = if (event is Sell) {
+                row.quantity + event.quantity
+            } else {
+                row.quantity
+            }
             TransactionFormDialog(
                 title = "Edit transaction",
                 holdingName = row.name,
-                heldQuantity = row.quantity,
+                heldQuantity = editHeldQuantity,
                 initialType = initialType,
                 initialQuantity = initialQty.stripTrailingZeros().toPlainString(),
                 initialAmount = initialAmount?.stripTrailingZeros()?.toPlainString() ?: "",
@@ -929,9 +998,24 @@ private fun EventRow(
 }
 
 
-private fun termLabel(acquiredDate: LocalDate?, asOf: LocalDate): String {
+internal fun termLabel(
+    acquiredDate: LocalDate?,
+    asOf: LocalDate,
+    taxClass: com.homefolio.tax.AssetClass?,
+): String {
     if (acquiredDate == null) return "date unknown"
-    return if (!acquiredDate.plusYears(1).isAfter(asOf)) "long-term" else "short-term"
+    if (taxClass == null) return "—"
+    if (taxClass == com.homefolio.tax.AssetClass.DEBT_MF_SPECIFIED &&
+        !acquiredDate.isBefore(com.homefolio.tax.TaxRulesCatalog.SPECIFIED_MF_DEEMED_ST_ACQUIRED_FROM)
+    ) {
+        return "short-term"
+    }
+    val threshold = com.homefolio.tax.TaxRulesCatalog.forTransferDate(asOf).thresholdMonths(taxClass)
+    return if (com.homefolio.tax.GainsClassifier.isLongTerm(acquiredDate, asOf, threshold)) {
+        "long-term"
+    } else {
+        "short-term"
+    }
 }
 
 private fun eventLabel(event: LedgerEvent): String = when (event) {

@@ -84,22 +84,44 @@ data class Schedule112AWorksheet(
     }
 
     private fun csv(s: String): String =
-        if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+        if (s.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
 
     private fun num(v: BigDecimal?): String =
         v?.setScale(2, RoundingMode.HALF_UP)?.toPlainString() ?: ""
 }
 
 object Schedule112A {
+    private val MF_CLASSES = setOf(
+        AssetClass.EQUITY_MF, AssetClass.DEBT_MF_SPECIFIED, AssetClass.MF_OTHER,
+    )
+    private val EQUITY_112A_CLASSES = setOf(
+        AssetClass.LISTED_EQUITY, AssetClass.EQUITY_MF, AssetClass.BUSINESS_TRUST_LISTED,
+    )
+
     fun worksheet(lots: List<RealisedLot>, fy: FiscalYear): Schedule112AWorksheet {
         val rows = mutableListOf<Schedule112ARow>()
         val excluded = mutableListOf<Pair<String, String>>()
 
         for (lot in lots.filter { it.saleDate in fy }) {
             val c = GainsClassifier.classify(lot)
-            val equityClass = lot.assetClass in setOf(
-                AssetClass.LISTED_EQUITY, AssetClass.EQUITY_MF, AssetClass.BUSINESS_TRUST_LISTED,
-            )
+            val effectiveClass = if (lot.assetClass in MF_CLASSES &&
+                (lot.fundEquityPct != null || lot.fundDebtMoneyMarketPct != null ||
+                    lot.fundOfFundsIntoSpecifiedPct != null)
+            ) {
+                val rules = TaxRulesCatalog.forTransferDate(lot.saleDate)
+                when (GainsClassifier.fundTaxKind(
+                    rules, lot.fundEquityPct, lot.fundDebtMoneyMarketPct,
+                    lot.fundOfFundsIntoSpecifiedPct,
+                )) {
+                    FundTaxKind.EQUITY_ORIENTED -> AssetClass.EQUITY_MF
+                    FundTaxKind.SPECIFIED -> AssetClass.DEBT_MF_SPECIFIED
+                    FundTaxKind.RESIDUAL -> AssetClass.MF_OTHER
+                    FundTaxKind.UNKNOWN -> lot.assetClass
+                }
+            } else {
+                lot.assetClass
+            }
+            val equityClass = c.eligible112A || effectiveClass in EQUITY_112A_CLASSES
             if (!equityClass || c.term != Term.LONG) continue
             if (!c.eligible112A) {
                 excluded += lot.id to (c.warnings.firstOrNull()

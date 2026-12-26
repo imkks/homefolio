@@ -361,7 +361,7 @@ class RoomImportRepository(
             )
         }
 
-        mutex.withLock { pending[batchId] = entry.copy(batch = committedBatch) }
+        mutex.withLock { pending.remove(batchId) }
         return ImportCommitResult(
             batch = committedBatch,
             inserted = insertedIds.size,

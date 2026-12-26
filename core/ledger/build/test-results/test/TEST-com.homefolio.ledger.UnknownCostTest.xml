@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.ledger.UnknownCostTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:27.736Z" hostname="devbox" time="0.005">
+  <properties/>
+  <testcase name="unknown cost excluded from invested, never zero()" classname="com.homefolio.ledger.UnknownCostTest" time="0.001"/>
+  <testcase name="unknown proceeds gain is null()" classname="com.homefolio.ledger.UnknownCostTest" time="0.001"/>
+  <testcase name="sell of unknown-cost lot has null gain()" classname="com.homefolio.ledger.UnknownCostTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -324,6 +324,122 @@ fun BackupSection(state: HomefolioStateHolder) {
     }
 }
 
+/**
+ * Reusable encrypted-backup restore host (SAF picker -> password ->
+ * preview -> replace/merge). Used on FirstRunScreen so a user moving
+ * to a new phone can restore directly without creating an empty ledger
+ * first.
+ */
+@Composable
+fun BackupRestoreHost(
+    state: HomefolioStateHolder,
+    onRestored: () -> Unit = {},
+    content: @Composable (launchRestore: () -> Unit, status: String?, busy: Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember(state) { state.backupStore() }
+    val data by state.data.collectAsState()
+
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var pickedBackup by remember { mutableStateOf<ByteArray?>(null) }
+    var restorePreview by remember { mutableStateOf<RestorePreview?>(null) }
+
+    val openLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        status = null
+        scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { readPickedBackup(context, uri) }
+                if (bytes == null || !BackupFormat.looksLikeBackup(bytes)) {
+                    status = "That is not a Homefolio backup file. Pick the " +
+                        ".hfbackup file you saved from Homefolio."
+                } else {
+                    pickedBackup = bytes
+                }
+            } catch (e: BackupException) {
+                status = e.message
+            } catch (e: Exception) {
+                status = "That file could not be read. Nothing on this phone was changed."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    content(
+        { if (!busy) openLauncher.launch(arrayOf("*/*")) },
+        status,
+        busy,
+    )
+
+    pickedBackup?.let { bytes ->
+        RestorePasswordDialog(
+            busy = busy,
+            onDismiss = { if (!busy) pickedBackup = null },
+            onSubmit = { password, reportError ->
+                busy = true
+                scope.launch {
+                    try {
+                        val payload = withContext(Dispatchers.Default) {
+                            store.decryptPayload(bytes, password)
+                        }
+                        val plan = withContext(Dispatchers.IO) {
+                            store.previewMerge(payload)
+                        }
+                        pickedBackup = null
+                        restorePreview = RestorePreview(payload, plan)
+                    } catch (e: BackupException) {
+                        reportError(e.message ?: "That backup could not be opened.")
+                    } catch (e: Exception) {
+                        reportError(
+                            "That backup could not be opened. Nothing on " +
+                                "this phone was changed.",
+                        )
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+        )
+    }
+
+    restorePreview?.let { preview ->
+        RestorePreviewDialog(
+            preview = preview,
+            currentPeople = data.people.size,
+            currentAccounts = data.accounts.size,
+            currentEvents = data.events.size,
+            isSample = data.isSample,
+            busy = busy,
+            onDismiss = { if (!busy) restorePreview = null },
+            onRestore = { mode ->
+                busy = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            store.restore(preview.payload, mode)
+                        }
+                        restorePreview = null
+                        onRestored()
+                    } catch (e: BackupException) {
+                        status = e.message
+                    } catch (e: Exception) {
+                        status = "Restore failed, so nothing was changed. " +
+                            "Your ledger is as it was."
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+        )
+    }
+}
+
 private data class RestorePreview(
     val payload: BackupPayload,
     val mergePlan: MergePlan,

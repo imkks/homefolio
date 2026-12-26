@@ -281,6 +281,16 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 )
                 Hairline()
                 SwitchRow(
+                    label = "Nifty 50 benchmark history",
+                    subtitle = FeedSource.BENCHMARK_NIFTY50.identifiersSent
+                        .replaceFirstChar { it.uppercase() },
+                    checked = consent.canFetch(FeedSource.BENCHMARK_NIFTY50),
+                    onCheckedChange = {
+                        state.setFeedEnabled(FeedSource.BENCHMARK_NIFTY50, it)
+                    },
+                )
+                Hairline()
+                SwitchRow(
                     label = "Per-holding lookups",
                     subtitle = "Off keeps requests generic. On sends scheme codes " +
                         "and stock symbols only.",

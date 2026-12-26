@@ -125,9 +125,12 @@ private fun classify(
     // 3/4. Near matches -> conflict.
     val identity = tx.instrument.identityKey()
     if (identity != null && tx.tradeDate != null && tx.type != null) {
+        val canonicalType = tx.type.canonicalForMatch()
         for (candidate in pool) {
             if (candidate.instrument.identityKey() != identity) continue
-            if (candidate.tradeDate != tx.tradeDate || candidate.type != tx.type) continue
+            if (candidate.tradeDate != tx.tradeDate ||
+                candidate.type?.canonicalForMatch() != canonicalType
+            ) continue
             val sameQuantity = tx.quantity.equalsWithin(candidate.quantity, config.quantityTolerance)
             val sameAmount = tx.amount.equalsWithin(candidate.amount, config.moneyTolerance)
             val priceDiffers = tx.price.differsFrom(candidate.price, config.moneyTolerance)
@@ -150,6 +153,12 @@ private fun classify(
     return Classification.New
 }
 
+private fun TxType.canonicalForMatch(): TxType = when (this) {
+    TxType.PURCHASE -> TxType.BUY
+    TxType.REDEMPTION -> TxType.SELL
+    else -> this
+}
+
 private fun differingFields(
     tx: ParsedTransaction,
     existing: ExistingTransaction,
@@ -157,7 +166,7 @@ private fun differingFields(
 ): List<String> {
     val differing = mutableListOf<String>()
     if (tx.instrument.identityKey() != existing.instrument.identityKey()) differing += "instrument"
-    if (tx.type != existing.type) differing += "type"
+    if (tx.type?.canonicalForMatch() != existing.type?.canonicalForMatch()) differing += "type"
     if (tx.tradeDate != existing.tradeDate) differing += "tradeDate"
     if (tx.quantity.differsFrom(existing.quantity, config.quantityTolerance)) differing += "quantity"
     if (tx.price.differsFrom(existing.price, config.moneyTolerance)) differing += "price"

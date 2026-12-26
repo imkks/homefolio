@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.ledger.ValueHistoryTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:27.744Z" hostname="devbox" time="0.031">
+  <properties/>
+  <testcase name="stored price wins over trade-implied price on the same date()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.006"/>
+  <testcase name="unpriced holding is excluded and counted, never valued at cost()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.001"/>
+  <testcase name="twr starts at first contribution when portfolio was empty()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.003"/>
+  <testcase name="benchmark unavailable when stale or not downloaded()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.002"/>
+  <testcase name="twr excludes never-priced holding consistently and discloses it()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.001"/>
+  <testcase name="twr adds back dividends and sale proceeds as withdrawals()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.002"/>
+  <testcase name="value series gaps before first price and carries last price forward()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.002"/>
+  <testcase name="benchmark start after window start within tolerance is disclosed()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.001"/>
+  <testcase name="twr chain-links around a mid-period contribution()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.001"/>
+  <testcase name="twr unavailable when a flow amount is unknown()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.003"/>
+  <testcase name="twr unavailable when holding priced only after period start()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.001"/>
+  <testcase name="benchmark aligns to last trading day on or before each bound()" classname="com.homefolio.ledger.ValueHistoryTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

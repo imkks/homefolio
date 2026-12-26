@@ -168,12 +168,13 @@ fun TaxScreen(state: HomefolioStateHolder) {
                             Spacer(Modifier.width(8.dp))
                             ChevronDownIcon()
                         }
+                        val years = remember(data) { state.availableFinancialYears(data) }
                         DropdownMenu(
                             expanded = yearMenuOpen,
                             onDismissRequest = { yearMenuOpen = false },
                             modifier = Modifier.background(HfColors.Higher),
                         ) {
-                            state.availableFinancialYears.forEach { year ->
+                            years.forEach { year ->
                                 val selected = year == financialYear
                                 DropdownMenuItem(
                                     text = {
@@ -211,8 +212,13 @@ fun TaxScreen(state: HomefolioStateHolder) {
                             }
                         }
                     }
+                    val pricesAsOf = state.pricesAsOf(data)
                     Text(
-                        text = "Prices as of ${state.asOf.dateText()}",
+                        text = if (pricesAsOf != null) {
+                            "Prices as of ${pricesAsOf.dateText()}"
+                        } else {
+                            "Prices as of ${state.effectiveAsOf(data.isSample).dateText()}"
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .padding(start = 12.dp),
@@ -393,6 +399,65 @@ private fun RealisedLedger(tax: TaxUiState, amountsHidden: Boolean) {
             value = tax.dividendsAndInterest.moneyText(hidden = amountsHidden),
             valueColor = HfColors.Ivory,
         )
+        if (tax.exemptIncome.signum() > 0 || tax.conditionalIncome.signum() > 0) {
+            if (tax.slabTaxableIncome.signum() > 0) {
+                Hairline()
+                LedgerRow(
+                    label = "  Taxable at slab",
+                    value = tax.slabTaxableIncome.moneyText(hidden = amountsHidden),
+                    valueColor = HfColors.Secondary,
+                )
+            }
+            if (tax.exemptIncome.signum() > 0) {
+                Hairline()
+                LedgerRow(
+                    label = "  Exempt (PPF)",
+                    value = tax.exemptIncome.moneyText(hidden = amountsHidden),
+                    valueColor = HfColors.Champagne,
+                )
+            }
+            if (tax.conditionalIncome.signum() > 0) {
+                Hairline()
+                LedgerRow(
+                    label = "  Conditional (EPF / NPS)",
+                    value = tax.conditionalIncome.moneyText(hidden = amountsHidden),
+                    valueColor = HfColors.Secondary,
+                )
+            }
+        }
+        if (tax.estimatedKnownTax.signum() > 0) {
+            Hairline()
+            LedgerRow(
+                label = "Estimated special-rate tax",
+                value = tax.estimatedKnownTax.moneyText(hidden = amountsHidden),
+                valueColor = HfColors.Ivory,
+            )
+            Text(
+                text = "Includes 4% cess on special-rate capital gains only; excludes surcharge and slab-rate tax.",
+                modifier = Modifier.padding(bottom = 12.dp),
+                color = HfColors.MutedSlate,
+                style = HfFigureStyles.Sans.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                ),
+            )
+        }
+        if (tax.carryForwardShortTermLoss.signum() > 0) {
+            Hairline()
+            LedgerRow(
+                label = "Carry-forward short-term loss",
+                value = tax.carryForwardShortTermLoss.moneyText(hidden = amountsHidden),
+                valueColor = HfColors.LossRose,
+            )
+        }
+        if (tax.carryForwardLongTermLoss.signum() > 0) {
+            Hairline()
+            LedgerRow(
+                label = "Carry-forward long-term loss",
+                value = tax.carryForwardLongTermLoss.moneyText(hidden = amountsHidden),
+                valueColor = HfColors.LossRose,
+            )
+        }
         if (tax.unknownGainCount > 0) {
             Hairline()
             Text(
@@ -637,7 +702,7 @@ private fun HarvestingLedger(tax: TaxUiState, amountsHidden: Boolean) {
             EmptyNote(
                 title = "Worked out for the current year",
                 body = "Harvesting is a today decision, so it is only shown for " +
-                    "FY ${FiscalYear.of(tax.rulesCheckedDate).label.replace("-", "–")}. " +
+                    "FY ${tax.currentFinancialYear.label.replace("-", "–")}. " +
                     "Pick that year above to see candidates.",
             )
             Hairline()

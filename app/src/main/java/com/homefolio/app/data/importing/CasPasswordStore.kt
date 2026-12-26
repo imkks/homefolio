@@ -86,8 +86,9 @@ class CasPasswordStore(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 return generateKey(strongBox = true)
-            } catch (e: StrongBoxUnavailableException) {
-                // Fall through to the regular hardware-backed keystore.
+            } catch (e: Exception) {
+                // StrongBox unavailable or rejected by OEM keystore: fall
+                // through to the regular hardware-backed keystore.
             }
         }
         return generateKey(strongBox = false)

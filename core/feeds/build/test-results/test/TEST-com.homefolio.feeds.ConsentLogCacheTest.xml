@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.feeds.ConsentLogCacheTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:50.241Z" hostname="devbox" time="0.03">
+  <properties/>
+  <testcase name="no fetch before consent, yahoo opt-in even after consent()" classname="com.homefolio.feeds.ConsentLogCacheTest" time="0.001"/>
+  <testcase name="pan-shaped or non-digit identifiers cannot be represented()" classname="com.homefolio.feeds.ConsentLogCacheTest" time="0.003"/>
+  <testcase name="toggling alone never grants consent()" classname="com.homefolio.feeds.ConsentLogCacheTest" time="0.0"/>
+  <testcase name="cache never regresses to an older as-of date()" classname="com.homefolio.feeds.ConsentLogCacheTest" time="0.005"/>
+  <testcase name="staleness classification()" classname="com.homefolio.feeds.ConsentLogCacheTest" time="0.002"/>
+  <testcase name="request log describes what left the phone, bulk means nothing()" classname="com.homefolio.feeds.ConsentLogCacheTest" time="0.011"/>
+  <testcase name="rate limit spacing, backoff cap and retry-after()" classname="com.homefolio.feeds.ConsentLogCacheTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,5 +1,6 @@
 package com.homefolio.app.data.backup
 
+import com.homefolio.app.data.mapper.TaxOverride
 import com.homefolio.database.AccountEntity
 import com.homefolio.database.ImportEntity
 import com.homefolio.database.ImportItemEntity
@@ -16,6 +17,7 @@ import com.homefolio.model.AssetClass
 import com.homefolio.model.EventSource
 import com.homefolio.model.QualityReason
 import com.homefolio.model.QualityState
+import com.homefolio.tax.AssetClass as TaxAssetClass
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -24,7 +26,8 @@ import java.util.UUID
 /**
  * The plaintext inside an encrypted backup: one JSON document holding
  * the whole ledger — people, accounts, instruments, events, price
- * observations, import provenance and display/lock settings.
+ * observations, import provenance, user tax overrides, and display/lock
+ * settings.
  *
  * Deliberately NOT in here, ever:
  * - saved CAS/statement passwords or any other secret (they stay in
@@ -58,6 +61,7 @@ data class BackupPayload(
     val imports: List<ImportEntity>,
     val importItems: List<ImportItemEntity>,
     val settings: BackupSettings,
+    val taxOverrides: List<TaxOverride> = emptyList(),
 ) {
     val counts: BackupCounts
         get() = BackupCounts(
@@ -137,6 +141,9 @@ object BackupPayloadCodec {
         out.arrayField("prices", payload.prices) { price(it) }
         out.arrayField("imports", payload.imports) { importBatch(it) }
         out.arrayField("importItems", payload.importItems) { importItem(it) }
+        if (payload.taxOverrides.isNotEmpty()) {
+            out.arrayField("taxOverrides", payload.taxOverrides) { taxOverride(it) }
+        }
         out.append(",\"settings\":").append(settings(payload.settings))
         out.append('}')
         return out.toString().toByteArray(Charsets.UTF_8)
@@ -162,6 +169,17 @@ object BackupPayloadCodec {
             )
         }
         val payload = try {
+            val overridesRaw = map["taxOverrides"]
+            val taxOverrides = if (overridesRaw == null) {
+                emptyList()
+            } else {
+                val list = overridesRaw as? List<*>
+                    ?: invalid("This backup's contents are not readable.")
+                if (list.size > MAX_INSTRUMENTS) {
+                    invalid("This backup is larger than Homefolio can safely restore.")
+                }
+                list.map { decodeTaxOverride(it.obj()) }
+            }
             BackupPayload(
                 exportedAt = map.reqInstant("exportedAt"),
                 people = map.reqArray("people", MAX_PEOPLE).map { decodePerson(it.obj()) },
@@ -177,6 +195,7 @@ object BackupPayloadCodec {
                     @Suppress("UNCHECKED_CAST")
                     decodeSettings(it as Map<String, Any?>)
                 } ?: BackupSettings(),
+                taxOverrides = taxOverrides,
             )
         } catch (e: BackupException) {
             throw e
@@ -206,6 +225,17 @@ object BackupPayloadCodec {
         uniqueIds(payload.events, { it.id }, "ledger entries")
         uniqueIds(payload.imports, { it.id }, "imports")
         uniqueIds(payload.importItems, { it.id }, "import rows")
+
+        val overrideKeys = payload.taxOverrides.map { it.key }
+        if (overrideKeys.any { it.isBlank() } || overrideKeys.toSet().size != overrideKeys.size) {
+            invalid("This backup contains invalid tax details, so it cannot be restored safely.")
+        }
+        if (payload.taxOverrides.any {
+                it.fmv31Jan2018PerUnit != null && it.fmv31Jan2018PerUnit.signum() <= 0
+            }
+        ) {
+            invalid("This backup contains invalid tax details, so it cannot be restored safely.")
+        }
 
         val isins = payload.instruments.mapNotNull { it.isin }
         if (isins.toSet().size != isins.size) {
@@ -431,6 +461,16 @@ object BackupPayloadCodec {
         field("occurrenceIndex", i.occurrenceIndex?.toString(), raw = true)
     }
 
+    private fun taxOverride(o: TaxOverride): String = obj {
+        field("key", o.key)
+        field("taxAssetClass", o.taxAssetClass?.name)
+        field("fmv31Jan2018PerUnit", o.fmv31Jan2018PerUnit?.toPlainString())
+        field("sttPaidOnAcquisition", o.sttPaidOnAcquisition?.toString(), raw = true)
+        field("sttPaidOnTransfer", o.sttPaidOnTransfer?.toString(), raw = true)
+        field("sgbHeldFromOriginalIssue", o.sgbHeldFromOriginalIssue?.toString(), raw = true)
+        field("sgbRedeemedAtMaturity", o.sgbRedeemedAtMaturity?.toString(), raw = true)
+    }
+
     private fun settings(s: BackupSettings): String = obj {
         field("appLockMethod", s.appLockMethod)
         field("autoLockSeconds", s.autoLockSeconds.toString(), raw = true)
@@ -576,6 +616,16 @@ object BackupPayloadCodec {
         externalId = m.optString("externalId"),
         dedupKey = m.optString("dedupKey"),
         occurrenceIndex = m.optInt("occurrenceIndex"),
+    )
+
+    private fun decodeTaxOverride(m: Map<String, Any?>): TaxOverride = TaxOverride(
+        key = m.reqString("key"),
+        taxAssetClass = m.optEnum<TaxAssetClass>("taxAssetClass"),
+        fmv31Jan2018PerUnit = m.optDecimal("fmv31Jan2018PerUnit"),
+        sttPaidOnAcquisition = m.optBoolean("sttPaidOnAcquisition"),
+        sttPaidOnTransfer = m.optBoolean("sttPaidOnTransfer"),
+        sgbHeldFromOriginalIssue = m.optBoolean("sgbHeldFromOriginalIssue"),
+        sgbRedeemedAtMaturity = m.optBoolean("sgbRedeemedAtMaturity"),
     )
 
     private fun decodeSettings(m: Map<String, Any?>): BackupSettings {

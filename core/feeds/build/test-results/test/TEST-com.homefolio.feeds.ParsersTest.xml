@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.feeds.ParsersTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:21:50.331Z" hostname="devbox" time="0.036">
+  <properties/>
+  <testcase name="nse udiff bhavcopy()" classname="com.homefolio.feeds.ParsersTest" time="0.002"/>
+  <testcase name="mfapi history meta, string navs, dd-MM-yyyy dates, zero nav dropped()" classname="com.homefolio.feeds.ParsersTest" time="0.001"/>
+  <testcase name="mfapi non-success status is an error()" classname="com.homefolio.feeds.ParsersTest" time="0.001"/>
+  <testcase name="mini json preserves number precision and escapes()" classname="com.homefolio.feeds.ParsersTest" time="0.0"/>
+  <testcase name="nse legacy bhavcopy()" classname="com.homefolio.feeds.ParsersTest" time="0.003"/>
+  <testcase name="nse bhavcopy zip is unzipped in memory()" classname="com.homefolio.feeds.ParsersTest" time="0.009"/>
+  <testcase name="amfi legacy 6-field layout()" classname="com.homefolio.feeds.ParsersTest" time="0.002"/>
+  <testcase name="yahoo error payload throws()" classname="com.homefolio.feeds.ParsersTest" time="0.002"/>
+  <testcase name="yahoo chart closes, null holiday dropped, exchange timezone dates()" classname="com.homefolio.feeds.ParsersTest" time="0.005"/>
+  <testcase name="nse full bhavdata layout()" classname="com.homefolio.feeds.ParsersTest" time="0.001"/>
+  <testcase name="amfi 8-field layout with headings, dash ISIN and missing NAV()" classname="com.homefolio.feeds.ParsersTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

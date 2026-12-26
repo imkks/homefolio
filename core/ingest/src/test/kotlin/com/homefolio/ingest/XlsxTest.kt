@@ -47,4 +47,61 @@ class XlsxTest {
         assertEquals(LocalDate.of(1900, 3, 1), ZipXmlXlsxReader.excelSerialToDate(61.0))
         assertEquals(LocalDate.of(2024, 4, 1), ZipXmlXlsxReader.excelSerialToDate(45383.0))
     }
+
+    @Test
+    fun `doctype declaration inside xlsx xml is rejected`() {
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("xl/workbook.xml"))
+            zip.write(
+                """<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><workbook/>"""
+                    .toByteArray(),
+            )
+            zip.closeEntry()
+        }
+        assertThrows(XlsxException::class.java) {
+            ZipXmlXlsxReader.read(out.toByteArray())
+        }
+    }
+
+    @Test
+    fun `cells omitting optional r attribute are read in order`() {
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("xl/workbook.xml"))
+            zip.write(
+                """<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                    <sheets><sheet name="Trades" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>""".toByteArray(),
+            )
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("xl/_rels/workbook.xml.rels"))
+            zip.write(
+                """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                    <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+                </Relationships>""".toByteArray(),
+            )
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("xl/worksheets/sheet1.xml"))
+            zip.write(
+                """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                    <sheetData>
+                        <row r="1">
+                            <c t="inlineStr"><is><t>Symbol</t></is></c>
+                            <c t="inlineStr"><is><t>Qty</t></is></c>
+                        </row>
+                        <row r="2">
+                            <c t="inlineStr"><is><t>TCS</t></is></c>
+                            <c><v>5</v></c>
+                        </row>
+                    </sheetData>
+                </worksheet>""".toByteArray(),
+            )
+            zip.closeEntry()
+        }
+        val sheet = ZipXmlXlsxReader.read(out.toByteArray()).sheets.single()
+        assertEquals(listOf("Symbol", "Qty"), sheet.rows[0])
+        assertEquals(listOf("TCS", "5"), sheet.rows[1])
+    }
 }

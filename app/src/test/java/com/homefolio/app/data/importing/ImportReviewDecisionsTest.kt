@@ -409,6 +409,48 @@ class ImportReviewDecisionsTest {
         assertAmount("200", quantities[instrumentId])
     }
 
+    @Test
+    fun `ledger quantities apply splits per account and order undated opening lots before splits`() {
+        val accountA = UUID.randomUUID()
+        val accountB = UUID.randomUUID()
+        val instrumentId = UUID.randomUUID()
+        val opening = com.homefolio.model.OpeningLot(
+            meta = EventMeta(
+                accountId = accountA,
+                instrumentId = instrumentId,
+                businessDate = null,
+                recordedAt = Instant.parse("2026-12-01T00:00:00Z"),
+                source = EventSource.MANUAL,
+            ),
+            quantity = BigDecimal("10"),
+        )
+        val buyOtherAccount = Buy(
+            meta = EventMeta(
+                accountId = accountB,
+                instrumentId = instrumentId,
+                businessDate = LocalDate.of(2025, 1, 1),
+                recordedAt = Instant.parse("2026-12-01T00:00:00Z"),
+                source = EventSource.MANUAL,
+            ),
+            quantity = BigDecimal("5"),
+            totalCost = Money(BigDecimal("500")),
+        )
+        val splitAccountA = Split(
+            meta = EventMeta(
+                accountId = accountA,
+                instrumentId = instrumentId,
+                businessDate = LocalDate.of(2026, 4, 1),
+                recordedAt = Instant.parse("2026-12-01T00:00:00Z"),
+                source = EventSource.MANUAL,
+            ),
+            ratioNumerator = 2,
+            ratioDenominator = 1,
+        )
+        // Account A: 10 * 2 = 20; Account B: 5 (split does not scale B) -> total 25.
+        val quantities = ledgerQuantities(listOf(opening, buyOtherAccount, splitAccountA))
+        assertAmount("25", quantities[instrumentId])
+    }
+
     // ------------------------------------------------- commit integration
 
     @Test

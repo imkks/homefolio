@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.tax.FundClassificationTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:34:09.662Z" hostname="devbox" time="0.063">
+  <properties/>
+  <testcase name="unsettled names get the class with more tax, labelled a guess()" classname="com.homefolio.tax.FundClassificationTest" time="0.014"/>
+  <testcase name="thematic category with overseas name is not domestic equity()" classname="com.homefolio.tax.FundClassificationTest" time="0.005"/>
+  <testcase name="amfi equity and debt categories settle the class()" classname="com.homefolio.tax.FundClassificationTest" time="0.004"/>
+  <testcase name="domestic equity fund of funds is not equity oriented()" classname="com.homefolio.tax.FundClassificationTest" time="0.007"/>
+  <testcase name="scheme name heuristics without a category()" classname="com.homefolio.tax.FundClassificationTest" time="0.014"/>
+  <testcase name="gold and overseas flip at 1 Apr 2025()" classname="com.homefolio.tax.FundClassificationTest" time="0.003"/>
+  <testcase name="ratio index funds split by the named ratio()" classname="com.homefolio.tax.FundClassificationTest" time="0.004"/>
+  <testcase name="banking sector equity is not banking and psu debt()" classname="com.homefolio.tax.FundClassificationTest" time="0.004"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

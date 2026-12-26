@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.homefolio.tax.SgbTranchesTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-26T09:34:09.727Z" hostname="devbox" time="0.008">
+  <properties/>
+  <testcase name="original issue and maturity flags()" classname="com.homefolio.tax.SgbTranchesTest" time="0.006"/>
+  <testcase name="lookup by isin and symbol()" classname="com.homefolio.tax.SgbTranchesTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
