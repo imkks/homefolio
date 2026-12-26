@@ -1,8 +1,10 @@
 package com.homefolio.app.feature.settings
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,7 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -24,10 +29,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.homefolio.app.BuildConfig
@@ -37,12 +52,12 @@ import com.homefolio.app.feature.manual.label
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfFigureStyles
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfType
 import com.homefolio.app.ui.components.HomefolioSwitch
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.SecondaryButton
-import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.dateText
@@ -55,6 +70,10 @@ import com.homefolio.tax.TaxRulesCatalog
  * Settings: people & accounts management, display preferences, links to
  * Privacy centre (app lock, auto-lock, feed consent live there), licences,
  * about, and the tax-estimate disclaimer with its rules-checked date.
+ *
+ * Unslop direction: hairline ledger groups on the background, no card
+ * monotony. Edit is champagne text, Archive is quiet rose text, both are
+ * real 48dp targets; nothing is a filled red button.
  */
 @Composable
 fun SettingsScreen(
@@ -84,60 +103,61 @@ fun SettingsScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
-            SectionTitle("People")
-            if (data.people.isEmpty()) {
-                SectionCard {
-                    BodyText(
-                        "No people yet. Add the first family member — PAN is " +
-                            "optional and stored masked only.",
+            Column {
+                SectionTitle("People")
+                Spacer(Modifier.height(12.dp))
+                Hairline()
+                if (data.people.isEmpty()) {
+                    EmptyGroup(
+                        title = "No people yet",
+                        body = "Add the first family member. PAN is optional " +
+                            "and stored masked only.",
                     )
-                }
-            } else {
-                SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    horizontal = 20.dp, vertical = 6.dp,
-                )) {
+                } else {
                     data.people.forEachIndexed { index, person ->
                         if (index > 0) Hairline()
-                        SettingsRow(
+                        ManageRow(
                             title = person.displayName,
                             subtitle = listOfNotNull(
                                 person.relationship,
                                 person.panMasked?.let { "PAN $it" } ?: "PAN not added",
                             ).joinToString(" · "),
-                            actionLabel = "Edit",
-                            onClick = { personForm = PersonFormRequest(person) },
-                            secondaryLabel = "Archive",
-                            onSecondaryClick = {
+                            onEdit = { personForm = PersonFormRequest(person) },
+                            onArchive = {
                                 if (!state.archivePerson(person.id)) {
-                                    archiveMessage = "${person.displayName} has accounts " +
-                                        "in the ledger, so they cannot be archived. " +
-                                        "Their history stays intact."
+                                    archiveMessage = "${person.displayName} has " +
+                                        "accounts in the ledger, so they cannot " +
+                                        "be archived. Their history stays intact."
                                 }
                             },
                         )
                     }
                 }
+                Hairline()
+                Spacer(Modifier.height(16.dp))
+                PrimaryButton(
+                    text = "Add person",
+                    onClick = { personForm = PersonFormRequest(null) },
+                )
             }
-            PrimaryButton(text = "Add person", onClick = { personForm = PersonFormRequest(null) })
 
-            SectionTitle("Accounts")
-            if (data.accounts.isEmpty()) {
-                SectionCard {
-                    BodyText(
-                        "No accounts yet. Add a demat, MF folio, EPF, PPF, NPS " +
-                            "or bank account — only masked identifiers are stored.",
+            Column {
+                SectionTitle("Accounts")
+                Spacer(Modifier.height(12.dp))
+                Hairline()
+                if (data.accounts.isEmpty()) {
+                    EmptyGroup(
+                        title = "No accounts yet",
+                        body = "Add a demat, MF folio, EPF, PPF, NPS or bank " +
+                            "account. Only masked identifiers are stored.",
                     )
-                }
-            } else {
-                SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    horizontal = 20.dp, vertical = 6.dp,
-                )) {
+                } else {
                     data.accounts.forEachIndexed { index, account ->
                         if (index > 0) Hairline()
                         val owner = data.peopleById[account.personId]?.displayName
-                        SettingsRow(
+                        ManageRow(
                             title = account.label,
                             subtitle = listOfNotNull(
                                 owner,
@@ -145,10 +165,8 @@ fun SettingsScreen(
                                 account.institution,
                                 account.identifierMasked,
                             ).joinToString(" · "),
-                            actionLabel = "Edit",
-                            onClick = { accountForm = AccountFormRequest(account) },
-                            secondaryLabel = "Archive",
-                            onSecondaryClick = {
+                            onEdit = { accountForm = AccountFormRequest(account) },
+                            onArchive = {
                                 if (!state.archiveAccount(account.id)) {
                                     archiveMessage = "“${account.label}” has ledger " +
                                         "entries, so it cannot be archived. " +
@@ -158,16 +176,18 @@ fun SettingsScreen(
                         )
                     }
                 }
+                Hairline()
+                Spacer(Modifier.height(16.dp))
+                SecondaryButton(
+                    text = "Add account",
+                    onClick = { accountForm = AccountFormRequest(null) },
+                )
             }
-            SecondaryButton(
-                text = "Add account",
-                onClick = { accountForm = AccountFormRequest(null) },
-            )
 
-            SectionTitle("Display")
-            SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 20.dp, vertical = 6.dp,
-            )) {
+            Column {
+                SectionTitle("Display")
+                Spacer(Modifier.height(12.dp))
+                Hairline()
                 SwitchRow(
                     title = "Hide amounts on open",
                     subtitle = "Start with amounts masked every time the app opens",
@@ -181,13 +201,14 @@ fun SettingsScreen(
                     checked = amountsHidden,
                     onCheckedChange = { state.setAmountsHidden(it) },
                 )
+                Hairline()
             }
 
-            SectionTitle("Protection and price feeds")
-            SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 20.dp, vertical = 6.dp,
-            )) {
-                SettingsRow(
+            Column {
+                SectionTitle("Protection and price feeds")
+                Spacer(Modifier.height(12.dp))
+                Hairline()
+                NavRow(
                     title = "App lock and auto-lock",
                     subtitle = if (privacy.appLockPolicy.isEnabled) {
                         "On — auto-locks after " +
@@ -195,53 +216,75 @@ fun SettingsScreen(
                     } else {
                         "Off — turn on in Privacy centre"
                     },
-                    actionLabel = "Open",
                     onClick = onOpenPrivacy,
                 )
                 Hairline()
-                SettingsRow(
+                NavRow(
                     title = "Price feed consent and sources",
-                    subtitle = "Bulk public files only by default; every request is logged",
-                    actionLabel = "Open",
+                    subtitle = "Bulk public files only by default; every request " +
+                        "is logged",
                     onClick = onOpenPrivacy,
                 )
                 Hairline()
-                SettingsRow(
+                NavRow(
                     title = "Privacy centre",
                     subtitle = "What left this phone, delete data, statement password",
-                    actionLabel = "Open",
                     onClick = onOpenPrivacy,
                 )
+                Hairline()
             }
 
-            SectionTitle("About")
-            SectionCard {
-                BodyText("Homefolio — private family portfolio ledger.")
-                Spacer(Modifier.height(8.dp))
-                BodyText(
-                    "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). " +
-                        "Offline-first: no account, no server, no analytics. " +
-                        "Your ledger lives on this phone; backup is coming later, " +
-                        "so keep your original statements.",
-                )
+            Column {
+                SectionTitle("About")
                 Spacer(Modifier.height(12.dp))
                 Hairline()
-                SettingsRow(
+                Column(modifier = Modifier.padding(vertical = 16.dp)) {
+                    Text(
+                        text = "Homefolio — a private family portfolio ledger",
+                        color = HfColors.Ivory,
+                        fontFamily = HfType.Display,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp,
+                        lineHeight = 24.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    BodyText(
+                        "Offline-first: no account, no server, no analytics. " +
+                            "Your ledger lives on this phone. Backup is coming " +
+                            "later, so keep your original statements.",
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "Version ${BuildConfig.VERSION_NAME} " +
+                            "(${BuildConfig.VERSION_CODE})",
+                        color = HfColors.MutedSlate,
+                        style = HfFigureStyles.Mono.copy(fontSize = 12.sp),
+                    )
+                }
+                Hairline()
+                NavRow(
                     title = "Licences and attribution",
                     subtitle = "Fonts and open-source libraries used by Homefolio",
-                    actionLabel = "Open",
                     onClick = onOpenLicences,
                 )
+                Hairline()
             }
 
-            SectionTitle("Tax estimates")
-            SectionCard {
-                BodyText(TaxDisclaimer.ESTIMATE_ONLY)
-                Spacer(Modifier.height(8.dp))
-                BodyText(
-                    "Tax rules checked on " +
-                        "${TaxRulesCatalog.RULES_CHECKED_DATE.dateText()}.",
-                )
+            Column {
+                SectionTitle("Tax estimates")
+                Spacer(Modifier.height(12.dp))
+                Hairline()
+                Column(modifier = Modifier.padding(vertical = 16.dp)) {
+                    BodyText(TaxDisclaimer.ESTIMATE_ONLY)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Tax rules checked on " +
+                            "${TaxRulesCatalog.RULES_CHECKED_DATE.dateText()}",
+                        color = HfColors.MutedSlate,
+                        style = HfFigureStyles.Sans.copy(fontSize = 13.sp),
+                    )
+                }
+                Hairline()
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -268,12 +311,16 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { archiveMessage = null },
             containerColor = HfColors.Raised,
+            shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
                     text = "Cannot archive yet",
+                    modifier = Modifier.semantics { heading() },
                     color = HfColors.Ivory,
                     fontFamily = HfType.Display,
                     fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
                 )
             },
             text = { BodyText(archiveMessage!!) },
@@ -282,7 +329,13 @@ fun SettingsScreen(
                     onClick = { archiveMessage = null },
                     modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
                 ) {
-                    Text("OK", color = HfColors.Champagne)
+                    Text(
+                        "Close",
+                        color = HfColors.Champagne,
+                        fontFamily = HfType.Body,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                    )
                 }
             },
         )
@@ -304,23 +357,53 @@ private fun BodyText(text: String) {
 }
 
 @Composable
-private fun SettingsRow(
+private fun EmptyGroup(title: String, body: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        DoubleArchMark(modifier = Modifier.size(width = 36.dp, height = 44.dp))
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = title,
+            color = HfColors.Ivory,
+            fontFamily = HfType.Display,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 17.sp,
+            lineHeight = 24.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = body,
+            color = HfColors.Secondary,
+            fontFamily = HfType.Body,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * A person or account row. The row itself is not clickable — Edit and
+ * Archive are separate, labelled 48dp actions, so TalkBack never has to
+ * guess which nested target a tap meant.
+ */
+@Composable
+private fun ManageRow(
     title: String,
     subtitle: String,
-    actionLabel: String,
-    onClick: () -> Unit,
-    secondaryLabel: String? = null,
-    onSecondaryClick: (() -> Unit)? = null,
+    onEdit: () -> Unit,
+    onArchive: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clickable(role = Role.Button) { onClick() }
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$title. $subtitle. $actionLabel"
-            }
-            .padding(vertical = 14.dp),
+            .heightIn(min = 64.dp)
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -329,39 +412,94 @@ private fun SettingsRow(
                 color = HfColors.Ivory,
                 fontFamily = HfType.Body,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                lineHeight = 21.sp,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                color = HfColors.MutedSlate,
+                style = HfFigureStyles.Sans.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                ),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        RowAction(
+            label = "Archive",
+            color = HfColors.LossRose,
+            contentDescription = "Archive $title",
+            onClick = onArchive,
+        )
+        RowAction(
+            label = "Edit",
+            color = HfColors.Champagne,
+            contentDescription = "Edit $title",
+            onClick = onEdit,
+        )
+    }
+}
+
+@Composable
+private fun RowAction(
+    label: String,
+    color: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = HfShape.MinTouchTarget)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button) { onClick() }
+            .semantics { this.contentDescription = contentDescription }
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = color,
+            fontFamily = HfType.Body,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+        )
+    }
+}
+
+@Composable
+private fun NavRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button) { onClick() }
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$title. $subtitle"
+            }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = HfColors.Ivory,
+                fontFamily = HfType.Body,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+            )
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = subtitle,
                 color = HfColors.MutedSlate,
                 fontFamily = HfType.Body,
                 fontSize = 13.sp,
-                lineHeight = 18.sp,
+                lineHeight = 20.sp,
             )
         }
-        if (secondaryLabel != null && onSecondaryClick != null) {
-            Text(
-                text = secondaryLabel,
-                modifier = Modifier
-                    .heightIn(min = HfShape.MinTouchTarget)
-                    .clickable(role = Role.Button) { onSecondaryClick() }
-                    .semantics { contentDescription = "$secondaryLabel $title" }
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
-                color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-            )
-        }
-        Text(
-            text = actionLabel,
-            modifier = Modifier.padding(start = 16.dp),
-            color = HfColors.Champagne,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
-        )
+        Spacer(Modifier.width(12.dp))
+        ChevronRightIcon()
     }
 }
 
@@ -372,10 +510,11 @@ private fun SwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 64.dp)
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -384,22 +523,25 @@ private fun SwitchRow(
                 text = title,
                 color = HfColors.Ivory,
                 fontFamily = HfType.Body,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                lineHeight = 21.sp,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = subtitle,
                 color = HfColors.MutedSlate,
                 fontFamily = HfType.Body,
                 fontSize = 13.sp,
-                lineHeight = 18.sp,
+                lineHeight = 20.sp,
             )
         }
+        Spacer(Modifier.width(16.dp))
         HomefolioSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = { value ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(value)
+            },
             contentDescription = title,
         )
     }
@@ -465,7 +607,6 @@ fun LicencesScreen(onBack: () -> Unit) {
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             BodyText(
                 "Homefolio is built with these open-source fonts and libraries. " +
@@ -473,47 +614,93 @@ fun LicencesScreen(onBack: () -> Unit) {
                     "subsetted for size with names adjusted where the OFL " +
                     "reserved-name terms require it.",
             )
-            SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 20.dp, vertical = 6.dp,
-            )) {
-                licenceEntries.forEachIndexed { index, entry ->
-                    if (index > 0) Hairline()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 14.dp)
-                            .semantics(mergeDescendants = true) {
-                                contentDescription =
-                                    "${entry.name}. ${entry.usedFor}. ${entry.licence}"
-                            },
-                    ) {
-                        Text(
-                            text = entry.name,
-                            color = HfColors.Ivory,
-                            fontFamily = HfType.Body,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 16.sp,
-                            lineHeight = 21.sp,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = entry.usedFor,
-                            color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                        )
-                        Text(
-                            text = entry.licence,
-                            color = HfColors.Champagne,
-                            fontFamily = HfType.Body,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                        )
-                    }
+            Spacer(Modifier.height(20.dp))
+            Hairline()
+            licenceEntries.forEachIndexed { index, entry ->
+                if (index > 0) Hairline()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription =
+                                "${entry.name}. ${entry.usedFor}. ${entry.licence}"
+                        },
+                ) {
+                    Text(
+                        text = entry.name,
+                        color = HfColors.Ivory,
+                        fontFamily = HfType.Body,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = entry.usedFor,
+                        color = HfColors.Secondary,
+                        fontFamily = HfType.Body,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = entry.licence,
+                        color = HfColors.MutedSlate,
+                        style = HfFigureStyles.Mono.copy(fontSize = 12.sp),
+                    )
                 }
             }
+            Hairline()
             Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+// ------------------------------------------------- local thin-line marks
+
+/** Signature double arch with a champagne lamp dot, drawn locally. */
+@Composable
+private fun DoubleArchMark(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = 2.dp.toPx()
+        fun arch(inset: Float, color: Color) {
+            val path = Path().apply {
+                moveTo(inset, size.height - stroke)
+                lineTo(inset, size.height * 0.44f)
+                quadraticTo(inset, inset, size.width / 2f, inset)
+                quadraticTo(size.width - inset, inset, size.width - inset, size.height * 0.44f)
+                lineTo(size.width - inset, size.height - stroke)
+            }
+            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
+        }
+        arch(stroke, HfColors.Champagne)
+        arch(size.width * 0.18f, HfColors.Hairline)
+        drawCircle(
+            color = HfColors.Champagne,
+            radius = 3.dp.toPx(),
+            center = Offset(size.width / 2f, size.height * 0.60f),
+        )
+    }
+}
+
+@Composable
+private fun ChevronRightIcon() {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val stroke = 1.5.dp.toPx()
+        drawLine(
+            color = HfColors.MutedSlate,
+            start = Offset(size.width * 0.36f, size.height * 0.20f),
+            end = Offset(size.width * 0.64f, size.height * 0.50f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = HfColors.MutedSlate,
+            start = Offset(size.width * 0.64f, size.height * 0.50f),
+            end = Offset(size.width * 0.36f, size.height * 0.80f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
     }
 }

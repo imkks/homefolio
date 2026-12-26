@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "homefolio_prefs")
@@ -26,10 +27,20 @@ data class AppPrefs(
     val hideAmountsOnOpen: Boolean = false,
 )
 
-class AppPreferences(context: Context) {
+class AppPreferences(
+    context: Context,
+    /** DataStore failures surface here (startup error screen). */
+    private val onError: (Throwable) -> Unit = {},
+) {
     private val store = context.applicationContext.dataStore
 
-    val prefs: Flow<AppPrefs> = store.data.map { p ->
+    val prefs: Flow<AppPrefs> = store.data.catch { error ->
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        // Empty prefs would look like a fresh install (first-run over
+        // existing data), so the failure must be surfaced, not masked.
+        onError(error)
+        emit(androidx.datastore.preferences.core.emptyPreferences())
+    }.map { p ->
         AppPrefs(
             onboarded = p[ONBOARDED] ?: false,
             isSample = p[IS_SAMPLE] ?: false,

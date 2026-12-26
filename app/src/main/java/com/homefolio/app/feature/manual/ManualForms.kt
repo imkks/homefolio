@@ -1,17 +1,23 @@
 package com.homefolio.app.feature.manual
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,17 +33,31 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfFigureStyles
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfType
 import com.homefolio.app.ui.state.HomefolioStateHolder
@@ -55,6 +75,12 @@ import java.util.UUID
  * TalkBack, every target is at least 48dp, errors are words (never colour
  * alone), and unknown cost/date is allowed and stays unknown (—), never ₹0.
  * Raw PAN / folio numbers are masked before storage and never persisted.
+ *
+ * Unslop craft: labels sit above fields (never floating), helper and error
+ * text sits directly under its field, and a required-field error only
+ * appears after the person has touched the field — a fresh form is calm,
+ * not already scolding. Choice chips are quiet ledger tiles, not filled
+ * champagne pills.
  */
 
 // ---------------------------------------------------------------- fields
@@ -68,43 +94,93 @@ fun FormField(
     keyboardType: KeyboardType = KeyboardType.Text,
     supportingText: String? = null,
     errorText: String? = null,
+    placeholder: String? = null,
 ) {
+    var touched by remember(label) { mutableStateOf(false) }
+    // A blank required field is not an error until it has been touched;
+    // a non-blank invalid value is wrong as soon as it is typed.
+    val showError = errorText != null && (touched || value.isNotBlank())
+    val numeric = keyboardType == KeyboardType.Decimal ||
+        keyboardType == KeyboardType.Number
     Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            color = HfColors.Ivory,
+            fontFamily = HfType.Body,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+        )
+        Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = value,
-            onValueChange = onValueChange,
-            label = { Text(label, color = HfColors.Secondary) },
+            onValueChange = { newValue ->
+                touched = true
+                onValueChange(newValue)
+            },
+            placeholder = placeholder?.let { hint ->
+                {
+                    Text(
+                        text = hint,
+                        color = HfColors.MutedSlate,
+                        style = if (numeric) {
+                            HfFigureStyles.Sans.copy(fontSize = 16.sp)
+                        } else {
+                            TextStyle(fontFamily = HfType.Body, fontSize = 16.sp)
+                        },
+                    )
+                }
+            },
             singleLine = true,
-            isError = errorText != null,
+            isError = showError,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            textStyle = if (numeric) {
+                HfFigureStyles.Sans.copy(fontSize = 16.sp, color = HfColors.Ivory)
+            } else {
+                TextStyle(
+                    fontFamily = HfType.Body,
+                    fontSize = 16.sp,
+                    color = HfColors.Ivory,
+                )
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
                 .semantics {
                     contentDescription = label +
-                        if (errorText != null) ". Error: $errorText" else ""
+                        if (showError) ". Error: $errorText" else ""
                 },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = HfColors.Background,
                 unfocusedContainerColor = HfColors.Background,
+                errorContainerColor = HfColors.Background,
                 focusedBorderColor = HfColors.Champagne,
                 unfocusedBorderColor = HfColors.Hairline,
                 errorBorderColor = HfColors.LossRose,
                 focusedTextColor = HfColors.Ivory,
                 unfocusedTextColor = HfColors.Ivory,
+                errorTextColor = HfColors.Ivory,
                 cursorColor = HfColors.Champagne,
+                errorCursorColor = HfColors.LossRose,
+                focusedPlaceholderColor = HfColors.MutedSlate,
+                unfocusedPlaceholderColor = HfColors.MutedSlate,
             ),
         )
-        val note = errorText ?: supportingText
+        val note = if (showError) errorText else supportingText
         if (note != null) {
             Text(
                 text = note,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
-                color = if (errorText != null) HfColors.LossRose else HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .semantics {
+                        if (showError) liveRegion = LiveRegionMode.Assertive
+                    },
+                color = if (showError) HfColors.LossRose else HfColors.MutedSlate,
+                style = HfFigureStyles.Sans.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                ),
             )
         }
     }
@@ -118,42 +194,73 @@ fun <T> ChoiceChips(
     selected: T?,
     onSelect: (T) -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = label,
-            color = HfColors.Secondary,
+            color = HfColors.Ivory,
             fontFamily = HfType.Body,
             fontSize = 14.sp,
+            lineHeight = 20.sp,
             fontWeight = FontWeight.SemiBold,
         )
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             options.forEach { (value, text) ->
                 val isSelected = value == selected
-                val shape = RoundedCornerShape(50)
-                Text(
-                    text = text,
+                val shape = RoundedCornerShape(12.dp)
+                Row(
                     modifier = Modifier
                         .heightIn(min = HfShape.MinTouchTarget)
                         .clip(shape)
-                        .background(if (isSelected) HfColors.Champagne else HfColors.Background)
+                        .background(
+                            if (isSelected) HfColors.ChampagneTint
+                            else HfColors.Background,
+                        )
                         .border(
                             width = 1.dp,
-                            color = if (isSelected) HfColors.Champagne else HfColors.Hairline,
+                            color = if (isSelected) {
+                                HfColors.Champagne
+                            } else {
+                                HfColors.Hairline
+                            },
                             shape = shape,
                         )
                         .selectable(selected = isSelected, role = Role.RadioButton) {
+                            haptics.performHapticFeedback(
+                                HapticFeedbackType.TextHandleMove,
+                            )
                             onSelect(value)
                         }
-                        .semantics { contentDescription = "$label: $text" }
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                    color = if (isSelected) HfColors.OnChampagne else HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    fontSize = 14.sp,
-                )
+                        .semantics {
+                            contentDescription = "$label: $text" +
+                                if (isSelected) ", selected" else ""
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isSelected) {
+                        CheckIcon()
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = text,
+                        color = if (isSelected) {
+                            HfColors.Champagne
+                        } else {
+                            HfColors.Secondary
+                        },
+                        fontFamily = HfType.Body,
+                        fontWeight = if (isSelected) {
+                            FontWeight.SemiBold
+                        } else {
+                            FontWeight.Normal
+                        },
+                        fontSize = 14.sp,
+                    )
+                }
             }
         }
     }
@@ -168,34 +275,51 @@ private fun FormDialog(
     onConfirm: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = HfColors.Raised,
+        shape = RoundedCornerShape(24.dp),
         title = {
-            Text(
-                text = title,
-                color = HfColors.Ivory,
-                fontFamily = HfType.Display,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 22.sp,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DoubleArchMark(modifier = Modifier.size(width = 24.dp, height = 28.dp))
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = title,
+                    modifier = Modifier.semantics { heading() },
+                    color = HfColors.Ivory,
+                    fontFamily = HfType.Display,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                )
+            }
         },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) { content() }
         },
         confirmButton = {
             TextButton(
-                onClick = onConfirm,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onConfirm()
+                },
                 enabled = confirmEnabled,
                 modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
             ) {
                 Text(
                     confirmText,
-                    color = if (confirmEnabled) HfColors.Champagne else HfColors.MutedSlate,
+                    color = if (confirmEnabled) {
+                        HfColors.Champagne
+                    } else {
+                        HfColors.MutedSlate
+                    },
+                    fontFamily = HfType.Body,
                     fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
                 )
             }
         },
@@ -204,7 +328,12 @@ private fun FormDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
             ) {
-                Text("Cancel", color = HfColors.Secondary)
+                Text(
+                    "Cancel",
+                    color = HfColors.Secondary,
+                    fontFamily = HfType.Body,
+                    fontSize = 15.sp,
+                )
             }
         },
     )
@@ -212,13 +341,46 @@ private fun FormDialog(
 
 @Composable
 private fun FormNote(text: String) {
-    Text(
-        text = text,
-        color = HfColors.Secondary,
-        fontFamily = HfType.Body,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(4.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(2.dp))
+                .background(HfColors.Champagne),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = text,
+            modifier = Modifier.weight(1f),
+            color = HfColors.Secondary,
+            fontFamily = HfType.Body,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+        )
+    }
+}
+
+/** A quiet ledger group heading inside a long form. */
+@Composable
+private fun FormSection(title: String) {
+    Column {
+        Text(
+            text = title,
+            modifier = Modifier.semantics { heading() },
+            color = HfColors.Ivory,
+            fontFamily = HfType.Display,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 17.sp,
+            lineHeight = 24.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        Hairline()
+    }
 }
 
 fun AccountType.label(): String = when (this) {
@@ -284,6 +446,7 @@ fun PersonFormDialog(
                 "PAN (optional)"
             },
             supportingText = "Entered once, stored masked only",
+            placeholder = "AAAAA9999A",
             errorText = if (!panValid) {
                 "That does not look like a PAN (5 letters, 4 digits, 1 letter)"
             } else {
@@ -330,6 +493,7 @@ fun AccountFormDialog(
             }
         },
     ) {
+        FormSection("Who and what kind")
         if (data.people.isEmpty()) {
             FormNote("Add a person first, then add their accounts.")
         } else {
@@ -346,6 +510,7 @@ fun AccountFormDialog(
             selected = type,
             onSelect = { type = it },
         )
+        FormSection("Details")
         FormField(
             value = label,
             onValueChange = { label = it },
@@ -459,6 +624,7 @@ fun AddHoldingFormDialog(
             "Unknown stays unknown: leave cost or date blank and it shows " +
                 "as —, never ₹0. No price is guessed.",
         )
+        FormSection("Who and where")
         if (data.people.isNotEmpty()) {
             ChoiceChips(
                 label = "Person",
@@ -491,6 +657,7 @@ fun AddHoldingFormDialog(
                 supportingText = "Blank uses a manual account for this person",
             )
         }
+        FormSection("Holding")
         ChoiceChips(
             label = "Type",
             options = listOf(
@@ -513,6 +680,7 @@ fun AddHoldingFormDialog(
             },
             errorText = if (name.isBlank()) "Name is required" else null,
         )
+        FormSection("Amounts and dates")
         if (isBalance) {
             FormField(
                 value = balanceText,
@@ -528,8 +696,9 @@ fun AddHoldingFormDialog(
             FormField(
                 value = balanceDateText,
                 onValueChange = { balanceDateText = it },
-                label = "Balance as of (yyyy-MM-dd)",
-                supportingText = "The date this balance is from",
+                label = "Balance as of",
+                supportingText = "The date this balance is from, as yyyy-MM-dd",
+                placeholder = "yyyy-MM-dd",
                 errorText = if (parseOptionalDate(balanceDateText) == null) {
                     "Enter the date as yyyy-MM-dd"
                 } else {
@@ -593,8 +762,9 @@ fun AddHoldingFormDialog(
             FormField(
                 value = dateText,
                 onValueChange = { dateText = it },
-                label = "Purchase date (optional, yyyy-MM-dd)",
-                supportingText = "Blank means unknown date",
+                label = "Purchase date (optional)",
+                supportingText = "Blank means unknown date. Format yyyy-MM-dd",
+                placeholder = "yyyy-MM-dd",
                 errorText = if (!isValidOptionalDate(dateText)) {
                     "Enter the date as yyyy-MM-dd or leave blank"
                 } else {
@@ -679,9 +849,10 @@ fun TransactionFormDialog(
         Text(
             text = holdingName,
             color = HfColors.Ivory,
-            fontFamily = HfType.Body,
+            fontFamily = HfType.Display,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp,
+            fontSize = 20.sp,
+            lineHeight = 24.sp,
         )
         ChoiceChips(
             label = "Transaction type",
@@ -698,7 +869,8 @@ fun TransactionFormDialog(
             onValueChange = { quantityText = it },
             label = "Quantity / units",
             keyboardType = KeyboardType.Decimal,
-            supportingText = "Currently held: ${heldQuantity.stripTrailingZeros().toPlainString()}",
+            supportingText = "Currently held: " +
+                heldQuantity.stripTrailingZeros().toPlainString(),
             errorText = when {
                 quantityText.isBlank() -> "Quantity is required"
                 quantity == null -> "Enter a quantity above zero"
@@ -724,8 +896,9 @@ fun TransactionFormDialog(
         FormField(
             value = dateText,
             onValueChange = { dateText = it },
-            label = "Date (optional, yyyy-MM-dd)",
-            supportingText = "Blank means unknown date",
+            label = "Date (optional)",
+            supportingText = "Blank means unknown date. Format yyyy-MM-dd",
+            placeholder = "yyyy-MM-dd",
             errorText = if (!isValidOptionalDate(dateText)) {
                 "Enter the date as yyyy-MM-dd or leave blank"
             } else {
@@ -735,13 +908,62 @@ fun TransactionFormDialog(
         if (submitError != null) {
             Text(
                 text = submitError!!,
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Assertive
+                },
                 color = HfColors.LossRose,
                 fontFamily = HfType.Body,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
             )
         }
-        Spacer(Modifier.height(2.dp))
-        Row { }
+    }
+}
+
+// ------------------------------------------------- local thin-line marks
+
+/** Signature double arch with a champagne lamp dot, drawn locally. */
+@Composable
+private fun DoubleArchMark(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = 2.dp.toPx()
+        fun arch(inset: Float, color: Color) {
+            val path = Path().apply {
+                moveTo(inset, size.height - stroke)
+                lineTo(inset, size.height * 0.44f)
+                quadraticTo(inset, inset, size.width / 2f, inset)
+                quadraticTo(size.width - inset, inset, size.width - inset, size.height * 0.44f)
+                lineTo(size.width - inset, size.height - stroke)
+            }
+            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
+        }
+        arch(stroke, HfColors.Champagne)
+        arch(size.width * 0.18f, HfColors.Hairline)
+        drawCircle(
+            color = HfColors.Champagne,
+            radius = 3.dp.toPx(),
+            center = Offset(size.width / 2f, size.height * 0.60f),
+        )
+    }
+}
+
+@Composable
+private fun CheckIcon() {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val stroke = 1.5.dp.toPx()
+        drawLine(
+            color = HfColors.Champagne,
+            start = Offset(size.width * 0.16f, size.height * 0.54f),
+            end = Offset(size.width * 0.42f, size.height * 0.78f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = HfColors.Champagne,
+            start = Offset(size.width * 0.42f, size.height * 0.78f),
+            end = Offset(size.width * 0.84f, size.height * 0.24f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
     }
 }

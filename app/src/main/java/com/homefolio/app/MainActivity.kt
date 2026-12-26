@@ -16,13 +16,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,11 +36,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +58,16 @@ import com.homefolio.app.feature.settings.LicencesScreen
 import com.homefolio.app.feature.settings.SettingsScreen
 import com.homefolio.app.feature.summary.SummaryScreen
 import com.homefolio.app.feature.tax.TaxScreen
+import com.homefolio.app.ui.components.ArchMark
+import com.homefolio.app.ui.components.Hairline
+import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIcons
+import com.homefolio.app.ui.components.HfShape
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTextStyles
+import com.homefolio.app.ui.components.PrimaryButton
+import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.security.LockScreen
 import com.homefolio.app.security.authenticate
@@ -64,36 +79,118 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.Instant
 
-// Midnight Champagne tokens — no green shades anywhere.
-val InkNavy = Color(0xFF0B1020)
-val RaisedNavy = Color(0xFF141A2E)
-val Champagne = Color(0xFFC9A86A)
-val Ivory = Color(0xFFF4EFE6)
-val MutedSlate = Color(0xFF9AA3B8)
-val Hairline = Color(0xFF262E47)
-val MutedRose = Color(0xFFC47A7A)
+// Midnight Champagne tokens — no green shades anywhere. Values live in
+// the design system (ui/components/Tokens.kt); these names stay for the shell.
+val InkNavy = HfColors.Background
+val RaisedNavy = HfColors.Raised
+val Champagne = HfColors.Champagne
+val Ivory = HfColors.Ivory
+val MutedSlate = HfColors.MutedSlate
+val Hairline = HfColors.Hairline
+val MutedRose = HfColors.LossRose
 
 private val HomefolioColors = darkColorScheme(
-    primary = Champagne, onPrimary = InkNavy,
+    primary = Champagne, onPrimary = HfColors.OnChampagne,
+    secondary = Champagne, onSecondary = HfColors.OnChampagne,
+    secondaryContainer = HfColors.ChampagneTint, onSecondaryContainer = Ivory,
+    tertiary = HfColors.Secondary, onTertiary = InkNavy,
     background = InkNavy, onBackground = Ivory,
     surface = RaisedNavy, onSurface = Ivory,
-    surfaceVariant = RaisedNavy, onSurfaceVariant = MutedSlate,
-    outline = Hairline, error = MutedRose,
+    surfaceVariant = RaisedNavy, onSurfaceVariant = HfColors.Secondary,
+    surfaceContainer = RaisedNavy,
+    surfaceContainerHigh = HfColors.Higher,
+    surfaceContainerHighest = HfColors.Higher,
+    outline = Hairline, outlineVariant = Hairline, error = MutedRose,
+)
+
+// Material defaults (dialogs, menus, fields in every stream) speak the
+// same type scale as the design system instead of Roboto defaults.
+private val HomefolioTypography = Typography(
+    displayLarge = HfTextStyles.DisplayFigure.copy(color = Ivory),
+    headlineMedium = HfTextStyles.ScreenTitle.copy(color = Ivory),
+    titleLarge = HfTextStyles.SectionTitle.copy(color = Ivory),
+    titleMedium = HfTextStyles.CardTitle.copy(color = Ivory),
+    bodyLarge = HfTextStyles.Body.copy(color = Ivory, fontSize = 16.sp, lineHeight = 24.sp),
+    bodyMedium = HfTextStyles.Body.copy(color = Ivory),
+    bodySmall = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+    labelLarge = HfTextStyles.Label.copy(color = Ivory, fontWeight = FontWeight.SemiBold),
+    labelMedium = HfTextStyles.Label.copy(color = Ivory),
+    labelSmall = HfTextStyles.Caption.copy(color = HfColors.Secondary),
 )
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // One state holder for the whole app: repositories, shared scope
-        // and hide-amounts. ViewModel-scoped, so it survives rotation.
-        val state = ViewModelProvider(this)[HomefolioStateHolder::class.java]
-        setContent { HomefolioApp(state) }
+        // Read previous launch's checkpoint BEFORE overwriting it: if the
+        // last launch died (even natively) before the first screen, show
+        // exactly where it stopped and wait for Continue.
+        val previousCheckpoint = StartupCheckpoint.readPrevious(this)
+        val previousCrash = runCatching { CrashLog.readAndClear(this) }.getOrNull()
+        StartupCheckpoint.write(this, "activity_oncreate")
+        // Gate on a previous crash report too: a crash after the first
+        // screen still leaves a report, and creating the ViewModel
+        // before it is dismissed would re-crash before it is ever seen.
+        val stoppedEarly = previousCrash != null ||
+            (previousCheckpoint != null &&
+                previousCheckpoint != StartupCheckpoint.FIRST_SCREEN)
+        setContent {
+            var gateDismissed by remember { mutableStateOf(!stoppedEarly) }
+            var state by remember { mutableStateOf<HomefolioStateHolder?>(null) }
+            var startupError by remember { mutableStateOf<Throwable?>(null) }
+            val liveCheckpoint by StartupCheckpoint.current.collectAsState()
+            LaunchedEffect(gateDismissed) {
+                if (!gateDismissed || state != null || startupError != null) {
+                    return@LaunchedEffect
+                }
+                androidx.compose.runtime.withFrameNanos { }
+                StartupCheckpoint.write(this@MainActivity, "loading_shown")
+                // All DB/Keystore/native init on IO, catching Throwable
+                // (UnsatisfiedLinkError etc. are Errors, not Exceptions).
+                val result = kotlinx.coroutines.withContext(
+                    kotlinx.coroutines.Dispatchers.IO,
+                ) {
+                    try {
+                        val holder = ViewModelProvider(this@MainActivity)[
+                            HomefolioStateHolder::class.java]
+                        StartupCheckpoint.write(this@MainActivity, "collectors_started")
+                        Result.success(holder)
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        Result.failure(t)
+                    }
+                }
+                result.onSuccess { state = it }.onFailure { error ->
+                    CrashLog.record(this@MainActivity, error)
+                    startupError = error
+                }
+            }
+            val error = startupError
+            val readyState = state
+            when {
+                !gateDismissed -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
+                    LastLaunchStoppedScreen(
+                        checkpoint = previousCheckpoint ?: "unknown",
+                        crashReport = previousCrash,
+                    ) { gateDismissed = true }
+                }
+                error != null -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
+                    StartupErrorScreen(error, liveCheckpoint)
+                }
+                readyState != null -> HomefolioApp(readyState)
+                else -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
+                    LoadingScreen(liveCheckpoint)
+                }
+            }
+        }
     }
 }
 
-private enum class Tab(val label: String) {
-    Summary("Summary"), Holdings("Holdings"), Inbox("Inbox"), More("More")
+private enum class Tab(val label: String, val icon: ImageVector) {
+    Summary("Summary", HfIcons.summary),
+    Holdings("Holdings", HfIcons.holdings),
+    Inbox("Inbox", HfIcons.inbox),
+    More("More", HfIcons.more),
 }
 
 private sealed interface Route {
@@ -109,7 +206,22 @@ private sealed interface Route {
 
 @Composable
 fun HomefolioApp(state: HomefolioStateHolder) {
-    MaterialTheme(colorScheme = HomefolioColors) {
+    val appContext = LocalContext.current
+    // Async startup failures (Room/SQLCipher/DataStore collectors)
+    // land here; show the error screen instead of crashing or
+    // presenting empty/default data as if it were real.
+    val asyncStartupError by state.startupError.collectAsState()
+    val liveCheckpoint by StartupCheckpoint.current.collectAsState()
+    if (asyncStartupError != null) {
+        MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
+            StartupErrorScreen(asyncStartupError!!, liveCheckpoint)
+        }
+        return
+    }
+    LaunchedEffect(Unit) {
+        StartupCheckpoint.write(appContext, StartupCheckpoint.FIRST_SCREEN)
+    }
+    MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
         var route by remember { mutableStateOf<Route>(Route.FirstRun) }
         var routed by remember { mutableStateOf(false) }
         val onboarded by state.onboarded.collectAsState()
@@ -133,21 +245,27 @@ fun HomefolioApp(state: HomefolioStateHolder) {
         var backgroundedAt by remember { mutableStateOf<Instant?>(null) }
         var lockError by remember { mutableStateOf<String?>(null) }
         var lockUnavailable by remember { mutableStateOf<String?>(null) }
-        // Cold start: lock if enabled. Policy loads from Room async;
-        // until first emission the default policy (enabled) applies,
-        // so content is never shown before the lock decision.
-        LaunchedEffect(privacy.loaded, policy.isEnabled) {
-            if (!privacy.loaded) return@LaunchedEffect
-            if (locked == null) locked = policy.isEnabled
-            if (!policy.isEnabled) locked = false
+        // Cold start: lock only for onboarded users with the policy
+        // enabled — a fresh install goes straight to first-run, never
+        // a biometric prompt. Until prefs/policy load, locked stays
+        // null and the lock screen shows, so content never flashes.
+        LaunchedEffect(privacy.loaded, policy.isEnabled, onboarded) {
+            val decision = com.homefolio.app.security.initialLockState(
+                onboarded = onboarded,
+                privacyLoaded = privacy.loaded,
+                policyEnabled = policy.isEnabled,
+            ) ?: return@LaunchedEffect
+            if (locked == null || !decision) locked = decision
         }
         val lifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(lifecycleOwner, policy) {
+        DisposableEffect(lifecycleOwner, policy, onboarded) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_STOP -> backgroundedAt = Instant.now()
                     Lifecycle.Event.ON_START -> {
-                        if (policy.shouldLock(backgroundedAt, Instant.now())) {
+                        if (onboarded == true &&
+                            policy.shouldLock(backgroundedAt, Instant.now())
+                        ) {
                             locked = true
                         }
                         backgroundedAt = null
@@ -168,6 +286,8 @@ fun HomefolioApp(state: HomefolioStateHolder) {
             }
         }
         fun tryUnlock() {
+            // Never prompt before onboarding is known/complete.
+            if (onboarded != true) return
             val act = activity ?: return
             authenticate(
                 activity = act,
@@ -267,6 +387,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
 
 @Composable
 private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
+    val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) { content() }
         HorizontalDivider(color = Hairline)
@@ -278,27 +399,33 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
         ) {
             Tab.entries.forEach { t ->
                 val selected = t == tab
+                val tint = if (selected) Champagne else MutedSlate
                 Column(
                     Modifier
                         .weight(1f)
                         .heightIn(min = 56.dp)
-                        .clickable(role = Role.Tab) { onTab(t) }
+                        .clickable(role = Role.Tab) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTab(t)
+                        }
                         .semantics {
                             contentDescription = t.label + if (selected) ", selected" else ""
                         }
-                        .padding(vertical = 10.dp),
+                        .padding(vertical = HfSpace.Sm),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        if (selected) "●" else "○",
-                        color = if (selected) Champagne else MutedSlate,
-                        fontSize = 12.sp,
-                    )
+                    HfIcon(icon = t.icon, contentDescription = null, tint = tint)
+                    Spacer(Modifier.height(HfSpace.Xs))
                     Text(
                         t.label,
-                        color = if (selected) Champagne else MutedSlate,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        fontSize = 13.sp,
+                        style = HfTextStyles.Caption.copy(
+                            color = tint,
+                            fontWeight = if (selected) {
+                                FontWeight.SemiBold
+                            } else {
+                                FontWeight.Normal
+                            },
+                        ),
                     )
                 }
             }
@@ -316,32 +443,236 @@ private fun MorePlaceholder(
     Column(
         Modifier
             .fillMaxSize()
-            .padding(24.dp)
             .statusBarsPadding(),
     ) {
-        Text("More", color = Ivory, fontFamily = FontFamily.Serif, fontSize = 28.sp)
-        Spacer(Modifier.height(24.dp))
-        MoreRow("Settings", "People, accounts, display, licences, about", onSettings)
-        MoreRow("Tax", "Realised gains, 112A headroom, harvesting", onTax)
-        MoreRow("Privacy centre", "What left this phone, app lock, delete data", onPrivacy)
-        MoreRow("Start over", "Sample data, import, or start manually", onStartOver)
+        ScreenHeader(title = "More", showArchMark = true)
+        Hairline()
+        Column(Modifier.padding(horizontal = HfShape.PageMargin)) {
+            MoreRow(
+                HfIcons.settings,
+                "Settings",
+                "People, accounts, display, licences, about",
+                onSettings,
+            )
+            MoreRow(
+                HfIcons.doc,
+                "Tax",
+                "Realised gains, 112A headroom, harvesting",
+                onTax,
+            )
+            MoreRow(
+                HfIcons.shield,
+                "Privacy centre",
+                "What left this phone, app lock, delete data",
+                onPrivacy,
+            )
+            MoreRow(
+                HfIcons.refresh,
+                "Start over",
+                "Sample data, import, or start manually",
+                onStartOver,
+            )
+        }
     }
 }
 
 @Composable
-private fun MoreRow(title: String, sub: String, onClick: () -> Unit) {
-    Column(
+private fun MoreRow(icon: ImageVector, title: String, sub: String, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clickable(role = Role.Button) { onClick() }
+            .heightIn(min = 64.dp)
+            .clickable(role = Role.Button) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $sub"
             }
-            .padding(vertical = 16.dp),
+            .padding(vertical = HfSpace.Lg),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = Ivory, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Text(sub, color = MutedSlate, fontSize = 14.sp)
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(HfShape.ControlRadius))
+                .background(HfColors.Higher),
+            contentAlignment = Alignment.Center,
+        ) {
+            HfIcon(icon = icon, contentDescription = null, tint = HfColors.Secondary)
+        }
+        Spacer(Modifier.width(HfSpace.Lg))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = HfTextStyles.CardTitle.copy(color = Ivory, fontSize = 17.sp),
+            )
+            Spacer(Modifier.height(HfSpace.Xs))
+            Text(
+                sub,
+                style = HfTextStyles.BodySmall.copy(color = MutedSlate),
+            )
+        }
+        Spacer(Modifier.width(HfSpace.Md))
+        HfIcon(icon = HfIcons.chevron, contentDescription = null, tint = MutedSlate)
     }
-    HorizontalDivider(color = Hairline)
+    Hairline()
+}
+
+@Composable
+private fun LoadingScreen(checkpoint: String = "") {
+    Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                ArchMark(modifier = Modifier.size(48.dp))
+                Spacer(Modifier.height(HfSpace.Xxl))
+                Text(
+                    "Homefolio",
+                    style = HfTextStyles.ScreenTitle.copy(color = Ivory, fontSize = 32.sp),
+                )
+                Spacer(Modifier.height(HfSpace.Sm))
+                Text(
+                    "Opening your ledger",
+                    style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+                )
+                Spacer(Modifier.height(HfSpace.Xxl))
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .width(128.dp)
+                        .height(HfSpace.Xs)
+                        .clip(RoundedCornerShape(HfSpace.Xs)),
+                    color = Champagne,
+                    trackColor = Hairline,
+                )
+                Spacer(Modifier.height(HfSpace.Lg))
+                Text(
+                    "v" + BuildConfig.VERSION_NAME,
+                    style = HfTextStyles.MonoCaption.copy(color = Champagne),
+                )
+                Spacer(Modifier.height(HfSpace.Sm))
+                Text(
+                    "Step: " + checkpoint,
+                    style = HfTextStyles.Caption.copy(color = MutedSlate),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartupErrorScreen(error: Throwable, checkpoint: String = "") {
+    Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
+        Column(
+            Modifier
+                .padding(HfShape.PageMargin)
+                .statusBarsPadding()
+        ) {
+            ArchMark()
+            Spacer(Modifier.height(HfSpace.Lg))
+            Text(
+                "Homefolio could not start",
+                style = HfTextStyles.SectionTitle.copy(color = Ivory, fontSize = 24.sp),
+            )
+            Spacer(Modifier.height(HfSpace.Md))
+            Text(
+                "Your data has not been deleted. Please screenshot this screen.\n\n" +
+                    "Stopped at step: " + checkpoint + "\n\n" +
+                    error.javaClass.simpleName + ": " + (error.message ?: ""),
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CrashReportScreen(report: String, onDismiss: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
+        Column(
+            Modifier
+                .padding(HfShape.PageMargin)
+                .statusBarsPadding()
+        ) {
+            ArchMark()
+            Spacer(Modifier.height(HfSpace.Lg))
+            Text(
+                "Homefolio crashed last time",
+                style = HfTextStyles.SectionTitle.copy(color = Ivory, fontSize = 24.sp),
+            )
+            Spacer(Modifier.height(HfSpace.Md))
+            Text(
+                report.take(2000),
+                style = HfTextStyles.MonoCaption.copy(
+                    color = HfColors.Secondary,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                ),
+            )
+            Spacer(Modifier.height(HfSpace.Xl))
+            PrimaryButton(text = "Continue", onClick = onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun LastLaunchStoppedScreen(
+    checkpoint: String,
+    crashReport: String?,
+    onContinue: () -> Unit,
+) {
+    Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
+        Column(
+            Modifier
+                .padding(HfShape.PageMargin)
+                .statusBarsPadding()
+        ) {
+            ArchMark()
+            Spacer(Modifier.height(HfSpace.Lg))
+            Text(
+                if (checkpoint == StartupCheckpoint.FIRST_SCREEN) {
+                    "Homefolio crashed last time"
+                } else {
+                    "Homefolio stopped last launch"
+                },
+                style = HfTextStyles.SectionTitle.copy(color = Ivory, fontSize = 24.sp),
+            )
+            Spacer(Modifier.height(HfSpace.Lg))
+            Text(
+                "Last launch stopped at:",
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+            )
+            Spacer(Modifier.height(HfSpace.Sm))
+            Text(
+                checkpoint,
+                style = HfTextStyles.Figure.copy(
+                    color = Champagne,
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
+                ),
+            )
+            Spacer(Modifier.height(HfSpace.Md))
+            Text(
+                "Please screenshot this screen, then tap Continue.",
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+            )
+            if (!crashReport.isNullOrBlank()) {
+                Spacer(Modifier.height(HfSpace.Lg))
+                Text(
+                    crashReport.take(1500),
+                    style = HfTextStyles.MonoCaption.copy(
+                        color = HfColors.Secondary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    ),
+                )
+            }
+            Spacer(Modifier.height(HfSpace.Xxl))
+            PrimaryButton(text = "Continue", onClick = onContinue)
+            Spacer(Modifier.height(HfSpace.Md))
+            Text(
+                "v" + BuildConfig.VERSION_NAME,
+                style = HfTextStyles.MonoCaption.copy(color = Champagne),
+            )
+        }
+    }
 }

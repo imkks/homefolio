@@ -18,6 +18,7 @@ import com.homefolio.privacy.DataCategory
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +44,8 @@ class RoomPortfolioDataSource(
     private val db: HomefolioDatabase,
     isSample: Flow<Boolean>,
     scope: CoroutineScope,
+    /** Async DB failures surface here (startup error screen), never silently. */
+    private val onError: (Throwable) -> Unit = {},
 ) : PortfolioDataSource {
 
     private val _current = MutableStateFlow<PortfolioData?>(null)
@@ -88,7 +91,14 @@ class RoomPortfolioDataSource(
     }.distinctUntilChanged()
 
     init {
-        scope.launch { observed.collect { _current.value = it } }
+        scope.launch {
+            observed
+                .catch { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    onError(error)
+                }
+                .collect { _current.value = it }
+        }
     }
 
     override fun observe(): Flow<PortfolioData> = observed

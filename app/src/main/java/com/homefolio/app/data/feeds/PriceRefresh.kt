@@ -349,17 +349,17 @@ class PriceRefreshWorker(
                 )
                 .setInitialDelay(1, TimeUnit.HOURS)
                 .build()
-            WorkManager.getInstance(context.applicationContext)
+            runCatching { WorkManager.getInstance(context.applicationContext)
                 .enqueueUniquePeriodicWork(
                     UNIQUE_NAME,
                     ExistingPeriodicWorkPolicy.KEEP,
                     request,
-                )
+                ) }
         }
 
         fun cancel(context: Context) {
-            WorkManager.getInstance(context.applicationContext)
-                .cancelUniqueWork(UNIQUE_NAME)
+            runCatching { WorkManager.getInstance(context.applicationContext)
+                .cancelUniqueWork(UNIQUE_NAME) }
         }
     }
 }

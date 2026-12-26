@@ -4,6 +4,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.homefolio.app.R
 
 /**
@@ -78,6 +79,105 @@ object HfFigureStyles {
     /** Codes and labels with digits (ISINs, folio numbers, dates). */
     val Mono: TextStyle = TextStyle(
         fontFamily = HomefolioMono,
+        fontFeatureSettings = HfTabularFigures,
+    )
+}
+
+/**
+ * The type scale: seven steps, two weights in practice (400/500, 600 only
+ * for figures and titles), hierarchy from size and colour. Sentence case
+ * everywhere; no uppercase tracked labels, no italic, no negative tracking
+ * below display size. Figures are serif and tabular — the ledger voice.
+ * Colour is left to the call site via [TextStyle.copy].
+ */
+object HfTextStyles {
+    /** The one big figure on a screen, e.g. net worth. */
+    val DisplayFigure: TextStyle = TextStyle(
+        fontFamily = HomefolioSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 40.sp,
+        lineHeight = 44.sp,
+        letterSpacing = (-0.5).sp,
+        fontFeatureSettings = HfTabularFigures,
+    )
+
+    /** Serif screen title. */
+    val ScreenTitle: TextStyle = TextStyle(
+        fontFamily = HomefolioSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 28.sp,
+        lineHeight = 32.sp,
+    )
+
+    /** Serif section heading inside a card. */
+    val SectionTitle: TextStyle = TextStyle(
+        fontFamily = HomefolioSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 24.sp,
+    )
+
+    /** Row and card titles in the interface voice. */
+    val CardTitle: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+    )
+
+    val Body: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+    )
+
+    val BodySmall: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    )
+
+    /** Labels, buttons, selected states. */
+    val Label: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    )
+
+    val Caption: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+    )
+
+    /** Ledger figure in a row: serif, tabular, right-aligned by callers. */
+    val Figure: TextStyle = TextStyle(
+        fontFamily = HomefolioSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        fontFeatureSettings = HfTabularFigures,
+    )
+
+    /** Inline figure in body text: sans, tabular. */
+    val FigureSmall: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        fontFeatureSettings = HfTabularFigures,
+    )
+
+    /** Codes and masked identifiers. */
+    val MonoCaption: TextStyle = TextStyle(
+        fontFamily = HomefolioMono,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
         fontFeatureSettings = HfTabularFigures,
     )
 }

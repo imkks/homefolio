@@ -82,8 +82,15 @@ class DatabaseKeyManager(context: Context) {
      */
     fun getOrCreatePassphrase(databaseFileExists: Boolean): ByteArray {
         val wrapped = wrappedKeyFile
-        if (wrapped.isFile) {
+        if (wrapped.isFile && databaseFileExists) {
             return unwrap(wrapped.readBytes())
+        }
+        if (wrapped.isFile && !databaseFileExists) {
+            // Wrapped key but no database: a previous launch died before
+            // creating/opening the DB, so no user data exists yet. Discard
+            // the orphaned key and mint a fresh hex passphrase (below)
+            // instead of reusing a possibly raw-byte passphrase.
+            destroyKeyMaterial()
         }
         if (databaseFileExists) {
             throw DatabaseKeyUnavailableException(
@@ -91,7 +98,13 @@ class DatabaseKeyManager(context: Context) {
                     "generate a new key over existing data.",
             )
         }
-        val passphrase = ByteArray(PASSPHRASE_BYTES).also { SecureRandom().nextBytes(it) }
+        // Hex-encoded (64 ASCII chars), never raw random bytes: a raw
+        // passphrase can contain 0x00 bytes, which native key handling
+        // may treat as a C-string terminator.
+        val raw = ByteArray(PASSPHRASE_BYTES).also { SecureRandom().nextBytes(it) }
+        val passphrase = raw.joinToString("") { "%02x".format(it) }
+            .toByteArray(Charsets.US_ASCII)
+        raw.fill(0)
         try {
             writeAtomically(wrapped, wrap(passphrase))
         } catch (e: Exception) {
@@ -172,7 +185,9 @@ class DatabaseKeyManager(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 return generateWrapKey(strongBox = true)
-            } catch (e: StrongBoxUnavailableException) {
+            } catch (e: Exception) {
+                // StrongBoxUnavailableException, plus OEM ProviderException /
+                // GeneralSecurityException variants on devices without StrongBox.
                 // Fall through to the regular hardware-backed keystore.
             }
         }

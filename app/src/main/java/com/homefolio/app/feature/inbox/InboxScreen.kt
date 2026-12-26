@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,23 +37,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.repository.ImportBatch
 import com.homefolio.app.data.repository.ImportBatchStatus
+import com.homefolio.app.ui.components.ArchMark
 import com.homefolio.app.ui.components.Hairline
+import com.homefolio.app.ui.components.hfEntrance
+import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfFigureStyles
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfType
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.ScreenHeader
+import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
 import com.homefolio.app.ui.state.HomefolioStateHolder
@@ -81,6 +93,7 @@ fun StatementImportHost(
 ) {
     val importState by state.importState.collectAsState()
     val prompt by state.passwordPrompt.collectAsState()
+    val haptics = LocalHapticFeedback.current
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -97,16 +110,19 @@ fun StatementImportHost(
         AlertDialog(
             onDismissRequest = { state.cancelPasswordPrompt() },
             containerColor = HfColors.Raised,
+            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = "Statement password",
                     color = HfColors.Ivory,
                     fontFamily = HfType.Display,
                     fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text(
                         text = "${current.fileName} is password-protected. " +
                             "The password is used on this phone only and " +
@@ -119,11 +135,22 @@ fun StatementImportHost(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("PDF password") },
+                        label = {
+                            Text(
+                                text = "PDF password",
+                                fontFamily = HfType.Body,
+                                fontSize = 14.sp,
+                            )
+                        },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                        ),
                         colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = HfColors.Background,
+                            unfocusedContainerColor = HfColors.Background,
                             focusedTextColor = HfColors.Ivory,
                             unfocusedTextColor = HfColors.Ivory,
                             focusedBorderColor = HfColors.Champagne,
@@ -132,20 +159,24 @@ fun StatementImportHost(
                             unfocusedLabelColor = HfColors.MutedSlate,
                             cursorColor = HfColors.Champagne,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp),
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = HfShape.MinTouchTarget)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(role = Role.Checkbox) {
                                 rememberPassword = !rememberPassword
                             }
                             .semantics {
                                 contentDescription =
                                     "Remember password on this phone, encrypted"
-                            },
+                            }
+                            .padding(end = 8.dp),
                     ) {
                         Checkbox(
                             checked = rememberPassword,
@@ -158,11 +189,12 @@ fun StatementImportHost(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Remember on this phone (encrypted, deletable in Privacy)",
+                            text = "Remember on this phone (encrypted, " +
+                                "deletable in Privacy)",
                             color = HfColors.Secondary,
                             fontFamily = HfType.Body,
                             fontSize = 14.sp,
-                            lineHeight = 19.sp,
+                            lineHeight = 20.sp,
                         )
                     }
                     if (current.error != null) {
@@ -179,6 +211,7 @@ fun StatementImportHost(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         state.submitImportPassword(
                             password.toCharArray(),
                             rememberPassword,
@@ -189,8 +222,11 @@ fun StatementImportHost(
                     modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
                 ) {
                     Text(
-                        if (current.busy) "Opening…" else "Open statement",
+                        text = if (current.busy) "Opening…" else "Open statement",
                         color = HfColors.Champagne,
+                        fontFamily = HfType.Body,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp,
                     )
                 }
             },
@@ -199,7 +235,12 @@ fun StatementImportHost(
                     onClick = { state.cancelPasswordPrompt() },
                     modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
                 ) {
-                    Text("Cancel", color = HfColors.Secondary)
+                    Text(
+                        text = "Cancel",
+                        color = HfColors.Secondary,
+                        fontFamily = HfType.Body,
+                        fontSize = 14.sp,
+                    )
                 }
             },
         )
@@ -210,6 +251,9 @@ fun StatementImportHost(
  * Inbox: pick a real statement, review before anything is added, and
  * see every past import with its undo. History is persisted in Room,
  * so it survives restart.
+ *
+ * Unslop direction: the arch-topped import hero is the bright moment;
+ * history below is a quiet ledger under a summary figure.
  */
 @Composable
 fun InboxScreen(
@@ -218,6 +262,9 @@ fun InboxScreen(
 ) {
     val importState by state.importState.collectAsState()
     val batches by state.importBatches.collectAsState()
+    val haptics = LocalHapticFeedback.current
+    val committed = batches.filter { it.status == ImportBatchStatus.COMMITTED }
+    val addedTotal = committed.sumOf { it.insertedCount }
 
     StatementImportHost(state = state, onReviewReady = onReviewReady) { launchPicker ->
         Column(
@@ -231,18 +278,22 @@ fun InboxScreen(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
+                    .hfEntrance()
                     .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                SectionCard {
+                HeroCard(contentPadding = PaddingValues(20.dp)) {
+                    ArchMark(modifier = Modifier.size(36.dp))
+                    Spacer(Modifier.height(16.dp))
                     Text(
                         text = "Import a statement",
                         color = HfColors.Ivory,
                         fontFamily = HfType.Display,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 22.sp,
+                        fontSize = 24.sp,
+                        lineHeight = 28.sp,
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = "CAMS, KFintech or MFCentral CAS, NSDL/CDSL CAS, " +
                             "or a Zerodha, Groww, Kuvera or Upstox export " +
@@ -250,12 +301,16 @@ fun InboxScreen(
                             "review every row before anything is added.",
                         color = HfColors.Secondary,
                         fontFamily = HfType.Body,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
                     )
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton(
-                        text = if (importState.busy) "Reading statement…" else "Choose statement file",
+                        text = if (importState.busy) {
+                            "Reading statement…"
+                        } else {
+                            "Choose statement file"
+                        },
                         onClick = launchPicker,
                         enabled = !importState.busy,
                     )
@@ -269,34 +324,107 @@ fun InboxScreen(
                             text = importState.message!!,
                             color = HfColors.Secondary,
                             fontFamily = HfType.Body,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
                         )
                     }
                 }
 
                 SectionTitle("Import history")
                 if (batches.isEmpty()) {
-                    SectionCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        ArchMark(modifier = Modifier.size(44.dp))
+                        Spacer(Modifier.height(16.dp))
                         Text(
-                            text = "No imports yet. Statements you commit will " +
-                                "appear here, and each one can be undone.",
+                            text = "No imports yet",
+                            color = HfColors.Ivory,
+                            fontFamily = HfType.Display,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 20.sp,
+                            lineHeight = 24.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Statements you commit will appear here, " +
+                                "and each one can be undone.",
                             color = HfColors.Secondary,
                             fontFamily = HfType.Body,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        SecondaryButton(
+                            text = "Choose statement file",
+                            onClick = launchPicker,
+                            enabled = !importState.busy,
                         )
                     }
                 } else {
                     SectionCard(
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(
+                            horizontal = 20.dp,
+                            vertical = 4.dp,
+                        ),
                     ) {
-                        batches.forEachIndexed { index, batch ->
-                            if (index > 0) Hairline()
+                        // Summary figure: what imports have added so far.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription =
+                                        "$addedTotal transactions added from " +
+                                        "${committed.size} committed imports"
+                                },
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Transactions added",
+                                    color = HfColors.MutedSlate,
+                                    fontFamily = HfType.Body,
+                                    fontSize = 14.sp,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "$addedTotal",
+                                    style = HfFigureStyles.Serif.copy(
+                                        color = HfColors.Ivory,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 32.sp,
+                                        lineHeight = 36.sp,
+                                    ),
+                                )
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            Text(
+                                text = "from ${committed.size} committed " +
+                                    if (committed.size == 1) "import" else "imports",
+                                color = HfColors.Secondary,
+                                fontFamily = HfType.Body,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                textAlign = TextAlign.End,
+                            )
+                        }
+                        batches.forEach { batch ->
+                            Hairline()
                             ImportHistoryRow(
                                 batch = batch,
                                 busy = importState.busy,
-                                onUndo = { state.undoImportBatch(batch.id) },
+                                onUndo = {
+                                    haptics.performHapticFeedback(
+                                        HapticFeedbackType.LongPress,
+                                    )
+                                    state.undoImportBatch(batch.id)
+                                },
                             )
                         }
                     }
@@ -307,6 +435,7 @@ fun InboxScreen(
     }
 }
 
+/** One past import as a ledger row; status is quiet text, never a pill. */
 @Composable
 private fun ImportHistoryRow(
     batch: ImportBatch,
@@ -319,71 +448,93 @@ private fun ImportHistoryRow(
         ImportBatchStatus.UNDONE -> "Undone"
         ImportBatchStatus.PREVIEW -> "In review"
     }
-    Column(
+    val statusColor = when (batch.status) {
+        ImportBatchStatus.COMMITTED -> HfColors.Champagne
+        ImportBatchStatus.UNDONE -> HfColors.MutedSlate
+        ImportBatchStatus.PREVIEW -> HfColors.Ivory
+    }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 16.dp)
-            .semantics {
-                contentDescription = "$sourceLabel import, $statusText, " +
-                    "${batch.insertedCount} transactions added"
-            },
+            .padding(vertical = 16.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = batch.fileName ?: "$sourceLabel statement",
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = buildString {
-                        append(sourceLabel)
-                        batch.panMasked?.let { append(" · ").append(it) }
-                        append(" · ").append(batch.createdAt.instantText())
-                    },
-                    color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "${batch.insertedCount} added · " +
-                        "${batch.duplicateCount} duplicate · " +
-                        "${batch.conflictCount} conflict · $statusText",
-                    color = if (batch.status == ImportBatchStatus.UNDONE) {
-                        HfColors.MutedSlate
-                    } else {
-                        HfColors.Champagne
-                    },
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                )
-            }
-            if (batch.status == ImportBatchStatus.COMMITTED) {
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = "Undo",
-                    modifier = Modifier
-                        .heightIn(min = HfShape.MinTouchTarget)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(role = Role.Button, enabled = !busy) { onUndo() }
-                        .semantics {
-                            contentDescription =
-                                "Undo ${batch.fileName ?: sourceLabel} import"
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .semantics {
+                    contentDescription = "$sourceLabel import, $statusText, " +
+                        "${batch.insertedCount} transactions added"
+                },
+        ) {
+            Text(
+                text = batch.fileName ?: "$sourceLabel statement",
+                color = HfColors.Ivory,
+                fontFamily = HfType.Body,
+                fontWeight = FontWeight.Medium,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = buildAnnotatedString {
+                    append(sourceLabel)
+                    if (batch.panMasked != null) {
+                        append(" · ")
+                        withStyle(
+                            SpanStyle(fontFamily = HfType.Mono, fontSize = 12.sp),
+                        ) {
+                            append(batch.panMasked)
                         }
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
-                    color = if (busy) HfColors.MutedSlate else HfColors.LossRose,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                )
-            }
+                    }
+                    append(" · ${batch.createdAt.instantText()}")
+                },
+                style = HfFigureStyles.Sans.copy(
+                    color = HfColors.MutedSlate,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                ),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(
+                        SpanStyle(color = statusColor, fontWeight = FontWeight.Medium),
+                    ) {
+                        append(statusText)
+                    }
+                    append(
+                        " · ${batch.insertedCount} added · " +
+                            "${batch.duplicateCount} duplicate · " +
+                            "${batch.conflictCount} conflict",
+                    )
+                },
+                style = HfFigureStyles.Sans.copy(
+                    color = HfColors.Secondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                ),
+            )
+        }
+        if (batch.status == ImportBatchStatus.COMMITTED) {
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = "Undo",
+                modifier = Modifier
+                    .heightIn(min = HfShape.MinTouchTarget)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, enabled = !busy) { onUndo() }
+                    .semantics {
+                        contentDescription =
+                            "Undo ${batch.fileName ?: sourceLabel} import"
+                    }
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                color = if (busy) HfColors.MutedSlate else HfColors.LossRose,
+                fontFamily = HfType.Body,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp,
+            )
         }
     }
 }
+

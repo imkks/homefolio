@@ -1,5 +1,9 @@
 package com.homefolio.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -23,26 +27,36 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,9 +64,43 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+/**
+ * The Homefolio design system. Quiet chrome, one accent, richness only in
+ * the moments: the serif figure and the crafted chart. Signature detail is
+ * the double arch (from the app icon) with ledger hairlines and serif
+ * tabular figures. Everything sits on the 4dp grid; cards 16, controls 12,
+ * chips pill and only chips. Copy is sentence case, plain, no exclamation.
+ */
 
 // ---------------------------------------------------------------------------
-// Signature arch mark: courtyard doorway outline with a champagne lamp dot.
+// Motion: one entrance, fade and rise 8dp, FastOutSlowIn, once per screen.
+// ---------------------------------------------------------------------------
+
+@Composable
+fun Modifier.hfEntrance(delayMillis: Int = 0): Modifier {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (delayMillis > 0) delay(delayMillis.toLong())
+        shown = true
+    }
+    val progress by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(HfMotion.EntranceMs, easing = HfMotion.Easing),
+        label = "hfEntrance",
+    )
+    val risePx = with(LocalDensity.current) { 8.dp.toPx() }
+    return this.then(
+        Modifier.graphicsLayer {
+            alpha = progress
+            translationY = (1f - progress) * risePx
+        }
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Signature double-arch mark, from the app icon.
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -62,36 +110,39 @@ fun ArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champagne) {
             .size(28.dp)
             .semantics { contentDescription = "Homefolio" }
     ) {
-        val stroke = 2.dp.toPx()
+        val stroke = 1.5.dp.toPx()
         val w = size.width
         val h = size.height
-        val path = Path().apply {
-            moveTo(stroke, h - stroke)
-            lineTo(stroke, h * 0.42f)
-            quadraticTo(stroke, stroke, w / 2f, stroke)
-            quadraticTo(w - stroke, stroke, w - stroke, h * 0.42f)
-            lineTo(w - stroke, h - stroke)
+        fun arch(inset: Float, top: Float): Path = Path().apply {
+            moveTo(inset, h - stroke)
+            lineTo(inset, h * 0.46f)
+            cubicTo(inset, top + h * 0.10f, w * 0.30f, top, w / 2f, top)
+            cubicTo(w * 0.70f, top, w - inset, top + h * 0.10f, w - inset, h * 0.46f)
+            lineTo(w - inset, h - stroke)
         }
-        drawPath(path, color = tint, style = Stroke(width = stroke))
-        drawCircle(color = tint, radius = 2.6.dp.toPx(), center = Offset(w / 2f, h * 0.58f))
+        val line = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawPath(arch(stroke, stroke), color = tint, style = line)
+        drawPath(arch(w * 0.24f, h * 0.20f), color = tint, style = line)
+        drawCircle(color = tint, radius = 2.dp.toPx(), center = Offset(w / 2f, h * 0.62f))
         drawLine(
             color = tint,
-            start = Offset(w * 0.30f, h - stroke),
-            end = Offset(w * 0.70f, h - stroke),
-            strokeWidth = stroke
+            start = Offset(0f, h - stroke),
+            end = Offset(w, h - stroke),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
         )
     }
 }
 
 // ---------------------------------------------------------------------------
-// Cards
+// Cards and hairlines
 // ---------------------------------------------------------------------------
 
-/** Standard raised section card, 22dp radius, hairline border, no shadow. */
+/** Standard raised section card, 16dp radius, hairline border, no shadow. */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(20.dp),
+    contentPadding: PaddingValues = PaddingValues(HfSpace.CardPadding),
     onClick: (() -> Unit)? = null,
     contentDescription: String? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -128,11 +179,11 @@ fun SectionCard(
     }
 }
 
-/** Hero card with the subtle arch curve on its top corners. */
+/** Hero card: the double-arch curve carried into its top corners. */
 @Composable
 fun HeroCard(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(24.dp),
+    contentPadding: PaddingValues = PaddingValues(HfSpace.Xxl),
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
@@ -150,10 +201,14 @@ fun HeroCard(
     }
 }
 
+/** Ledger hairline: the rule between entries in the book. */
 @Composable
 fun Hairline(modifier: Modifier = Modifier) {
     HorizontalDivider(modifier = modifier, thickness = 1.dp, color = HfColors.Hairline)
 }
+
+@Composable
+fun HairlineDivider(modifier: Modifier = Modifier) = Hairline(modifier)
 
 /** Serif section heading, sentence case. */
 @Composable
@@ -161,12 +216,32 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         modifier = modifier,
-        color = HfColors.Ivory,
-        fontFamily = HfType.Display,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp
+        style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
     )
 }
+
+/** Section heading with an optional quiet action on the same baseline. */
+@Composable
+fun SectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    actionText: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionTitle(title, modifier = Modifier.weight(1f))
+        if (actionText != null && onAction != null) {
+            QuietAction(text = actionText, onClick = onAction)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ledger rows and stat blocks: label left, tabular figure right, one column.
+// ---------------------------------------------------------------------------
 
 /** Label left (wraps, never clipped), value right-aligned. */
 @Composable
@@ -180,30 +255,116 @@ fun KeyValueRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 14.dp),
+            .padding(vertical = HfSpace.Md),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             modifier = Modifier.weight(1f),
-            color = HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontSize = 15.sp
+            style = HfTextStyles.Body.copy(color = HfColors.Secondary),
         )
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = value,
-            color = valueColor,
-            fontFamily = if (valueSerif) HfType.Display else HfType.Body,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp,
+            style = (if (valueSerif) HfTextStyles.Figure else HfTextStyles.FigureSmall)
+                .copy(color = valueColor),
             textAlign = TextAlign.End
         )
     }
 }
 
+/**
+ * A ledger entry: title and optional supporting line left, figure right,
+ * chevron only when the row goes somewhere. 48dp minimum touch target.
+ */
+@Composable
+fun LedgerRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    supporting: String? = null,
+    valueColor: Color = HfColors.Ivory,
+    onClick: (() -> Unit)? = null,
+) {
+    val haptics = LocalHapticFeedback.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = HfShape.MinTouchTarget)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .padding(vertical = HfSpace.Md),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+            )
+            if (supporting != null) {
+                Text(
+                    text = supporting,
+                    style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                )
+            }
+        }
+        Spacer(Modifier.width(HfSpace.Lg))
+        Text(
+            text = value,
+            style = HfTextStyles.Figure.copy(color = valueColor),
+            textAlign = TextAlign.End
+        )
+        if (onClick != null) {
+            Spacer(Modifier.width(HfSpace.Sm))
+            HfIcon(HfIcons.chevron, contentDescription = null, tint = HfColors.MutedSlate)
+        }
+    }
+}
+
+/** A stat is a label, a figure, and at most one supporting line. Nothing else. */
+@Composable
+fun StatBlock(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = HfColors.Ivory,
+    supporting: String? = null,
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+        )
+        Spacer(Modifier.height(HfSpace.Xs))
+        Text(
+            text = value,
+            style = HfTextStyles.Figure.copy(
+                color = valueColor,
+                fontSize = 20.sp,
+                lineHeight = 24.sp,
+            ),
+        )
+        if (supporting != null) {
+            Spacer(Modifier.height(HfSpace.Xs))
+            Text(
+                text = supporting,
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+            )
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Scope chips (Family / person + masked PAN), horizontally scrollable
+// Scope chips (Family / person + masked PAN), horizontally scrollable.
+// Chips are the only pill in the system.
 // ---------------------------------------------------------------------------
 
 data class ScopeOption(val id: String, val name: String, val maskedPan: String? = null)
@@ -215,25 +376,34 @@ fun ScopeChips(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     LazyRow(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
         contentPadding = PaddingValues(horizontal = HfShape.PageMargin)
     ) {
         items(options, key = { it.id }) { option ->
             val selected = option.id == selectedId
-            val shape = RoundedCornerShape(50)
+            val shape = RoundedCornerShape(percent = 50)
+            val container by animateColorAsState(
+                targetValue = if (selected) HfColors.Champagne else HfColors.Raised,
+                animationSpec = tween(HfMotion.DurationMs, easing = HfMotion.Easing),
+                label = "scopeChip",
+            )
             Row(
                 modifier = Modifier
                     .heightIn(min = HfShape.MinTouchTarget)
                     .clip(shape)
-                    .background(if (selected) HfColors.Champagne else HfColors.Raised)
+                    .background(container)
                     .border(
                         width = 1.dp,
                         color = if (selected) HfColors.Champagne else HfColors.Hairline,
                         shape = shape
                     )
-                    .selectable(selected = selected, role = Role.Tab) { onSelect(option.id) }
+                    .selectable(selected = selected, role = Role.Tab) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect(option.id)
+                    }
                     .semantics {
                         contentDescription =
                             if (option.maskedPan != null) {
@@ -242,23 +412,23 @@ fun ScopeChips(
                                 "Scope ${option.name}"
                             }
                     }
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = option.name,
-                    color = if (selected) HfColors.OnChampagne else HfColors.Ivory,
-                    fontFamily = HfType.Body,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    fontSize = 15.sp
+                    style = HfTextStyles.Body.copy(
+                        color = if (selected) HfColors.OnChampagne else HfColors.Ivory,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
                 )
                 if (option.maskedPan != null) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(HfSpace.Sm))
                     Text(
                         text = option.maskedPan,
-                        color = if (selected) HfColors.OnChampagne else HfColors.MutedSlate,
-                        fontFamily = HfType.Mono,
-                        fontSize = 12.sp
+                        style = HfTextStyles.MonoCaption.copy(
+                            color = if (selected) HfColors.OnChampagne else HfColors.MutedSlate,
+                        ),
                     )
                 }
             }
@@ -283,18 +453,28 @@ fun QualityBadge(state: QualityState, modifier: Modifier = Modifier) {
         QualityState.Estimated -> HfColors.Secondary
         QualityState.Incomplete -> HfColors.LossRose
     }
-    Box(
+    val shape = RoundedCornerShape(percent = 50)
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .border(1.dp, HfColors.Hairline, RoundedCornerShape(8.dp))
+            .clip(shape)
+            .border(1.dp, HfColors.Hairline, shape)
             .semantics { contentDescription = "Data quality: ${state.label}" }
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = HfSpace.Sm, vertical = HfSpace.Xs),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .size(4.dp)
+                .clip(CircleShape)
+                .background(accent)
+        )
+        Spacer(Modifier.width(HfSpace.Xs))
         Text(
             text = state.label,
-            color = accent,
-            fontFamily = HfType.Body,
-            fontSize = 12.sp
+            style = HfTextStyles.Caption.copy(
+                color = accent,
+                fontWeight = FontWeight.Medium,
+            ),
         )
     }
 }
@@ -327,6 +507,7 @@ fun HomefolioSwitch(
 
 // ---------------------------------------------------------------------------
 // Gain / loss text. Colour is never the only signal: ▲/▼ plus sign always.
+// Gains champagne, losses muted rose, never green.
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -358,37 +539,85 @@ fun DeltaText(
     Text(
         text = "$arrow $body$suffix",
         modifier = modifier.semantics { contentDescription = spoken },
-        color = if (isGain) HfColors.Champagne else HfColors.LossRose,
-        fontFamily = HfType.Body,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = fontSize.sp
+        style = HfTextStyles.FigureSmall.copy(
+            color = if (isGain) HfColors.Champagne else HfColors.LossRose,
+            fontSize = fontSize.sp,
+            lineHeight = (fontSize + 8).sp,
+        ),
     )
 }
 
 // ---------------------------------------------------------------------------
-// Headers and hide-amounts control
+// Headers, hide-amounts control, quiet text actions
 // ---------------------------------------------------------------------------
 
 @Composable
 fun HideAmountsButton(hidden: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .heightIn(min = HfShape.MinTouchTarget)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button) { onToggle() }
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .clickable(role = Role.Button) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggle()
+            }
             .semantics {
                 contentDescription = if (hidden) "Show amounts" else "Hide amounts"
             }
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = HfSpace.Sm, vertical = HfSpace.Md),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        EyeIcon(slashed = !hidden, tint = HfColors.Secondary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
+        HfIcon(
+            icon = if (hidden) HfIcons.eye else HfIcons.eyeOff,
+            contentDescription = null,
+            tint = HfColors.Secondary,
+        )
+        Spacer(Modifier.width(HfSpace.Sm))
         Text(
             text = if (hidden) "Show amounts" else "Hide amounts",
-            color = HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp
+            style = HfTextStyles.Label.copy(color = HfColors.Secondary),
+        )
+    }
+}
+
+/** Quiet champagne text action, 48dp target, optional leading icon. */
+@Composable
+fun QuietAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    contentDescription: String = text,
+) {
+    val haptics = LocalHapticFeedback.current
+    Row(
+        modifier = modifier
+            .heightIn(min = HfShape.MinTouchTarget)
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .clickable(role = Role.Button, enabled = enabled) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .semantics { this.contentDescription = contentDescription }
+            .padding(horizontal = HfSpace.Md, vertical = HfSpace.Md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            HfIcon(
+                icon = icon,
+                contentDescription = null,
+                tint = if (enabled) HfColors.Champagne else HfColors.MutedSlate,
+            )
+            Spacer(Modifier.width(HfSpace.Sm))
+        }
+        Text(
+            text = text,
+            style = HfTextStyles.Label.copy(
+                color = if (enabled) HfColors.Champagne else HfColors.MutedSlate,
+                fontWeight = FontWeight.SemiBold,
+            ),
         )
     }
 }
@@ -404,20 +633,17 @@ fun ScreenHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = HfShape.PageMargin, vertical = 8.dp),
+            .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showArchMark) {
             ArchMark()
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(HfSpace.Md))
         }
         Text(
             text = title,
             modifier = Modifier.weight(1f),
-            color = HfColors.Ivory,
-            fontFamily = HfType.Display,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 28.sp
+            style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
         )
         trailing?.invoke()
     }
@@ -432,54 +658,59 @@ fun BackHeader(
     subtitle: String? = null,
     trailingText: String? = null
 ) {
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = HfShape.PageMargin, top = 8.dp, bottom = 8.dp),
+            .padding(start = HfSpace.Sm, end = HfShape.PageMargin, top = HfSpace.Sm, bottom = HfSpace.Sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
-            IconButton(onClick = onBack, modifier = Modifier.size(HfShape.MinTouchTarget)) {
-                Icon(
-                    imageVector = Icons.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = HfColors.Ivory
-                )
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onBack()
+                },
+                modifier = Modifier.size(HfShape.MinTouchTarget),
+            ) {
+                HfIcon(HfIcons.back, contentDescription = "Back", tint = HfColors.Ivory)
             }
         } else {
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(HfSpace.Md))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = HfColors.Ivory,
-                fontFamily = HfType.Display,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 26.sp
+                style = HfTextStyles.ScreenTitle.copy(
+                    color = HfColors.Ivory,
+                    fontSize = 24.sp,
+                    lineHeight = 28.sp,
+                ),
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
-                    color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                 )
             }
         }
         if (trailingText != null) {
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(HfSpace.Md))
             Text(
                 text = trailingText,
-                color = HfColors.Secondary,
-                fontFamily = HfType.Body,
-                fontSize = 13.sp
+                style = HfTextStyles.Caption.copy(
+                    color = HfColors.Secondary,
+                    fontSize = 13.sp,
+                    lineHeight = 16.sp,
+                ),
             )
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Buttons: champagne primary (dark text), raised secondary (hairline)
+// Buttons: champagne primary (dark text), raised secondary (hairline).
+// Control radius 12, one height, haptic on the primary action.
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -489,13 +720,18 @@ fun PrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
+    val haptics = LocalHapticFeedback.current
     Button(
-        onClick = onClick,
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        },
         enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(HfShape.ControlRadius),
+        contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Md),
         colors = ButtonDefaults.buttonColors(
             containerColor = HfColors.Champagne,
             contentColor = HfColors.OnChampagne,
@@ -505,9 +741,9 @@ fun PrimaryButton(
     ) {
         Text(
             text = text,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp
+            style = HfTextStyles.CardTitle.copy(
+                color = if (enabled) HfColors.OnChampagne else HfColors.MutedSlate,
+            ),
         )
     }
 }
@@ -525,7 +761,8 @@ fun SecondaryButton(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(HfShape.ControlRadius),
+        contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Md),
         colors = ButtonDefaults.buttonColors(
             containerColor = HfColors.Raised,
             contentColor = HfColors.Ivory,
@@ -536,9 +773,80 @@ fun SecondaryButton(
     ) {
         Text(
             text = text,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp
+            style = HfTextStyles.CardTitle.copy(
+                color = if (enabled) HfColors.Ivory else HfColors.MutedSlate,
+            ),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Empty and loading states: the arch, a plain sentence, one way forward.
+// ---------------------------------------------------------------------------
+
+@Composable
+fun EmptyState(
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = HfSpace.Xxl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ArchMark(modifier = Modifier.size(40.dp))
+        Spacer(Modifier.height(HfSpace.Lg))
+        Text(
+            text = title,
+            style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(HfSpace.Sm))
+        Text(
+            text = body,
+            modifier = Modifier.padding(horizontal = HfSpace.Xxl),
+            style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+            textAlign = TextAlign.Center,
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(HfSpace.Xl))
+            PrimaryButton(
+                text = actionLabel,
+                onClick = onAction,
+                modifier = Modifier.padding(horizontal = HfSpace.Xxl),
+            )
+        }
+    }
+}
+
+@Composable
+fun LedgerLoadingState(message: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = HfSpace.Xxxl)
+            .semantics { contentDescription = message },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ArchMark(modifier = Modifier.size(40.dp))
+        Spacer(Modifier.height(HfSpace.Lg))
+        Text(
+            text = message,
+            style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(HfSpace.Lg))
+        LinearProgressIndicator(
+            modifier = Modifier
+                .width(128.dp)
+                .height(HfSpace.Xs)
+                .clip(RoundedCornerShape(HfSpace.Xs)),
+            color = HfColors.Champagne,
+            trackColor = HfColors.Hairline,
         )
     }
 }
@@ -554,28 +862,38 @@ fun RangeSelector(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
         options.forEach { option ->
             val isSelected = option == selected
+            val container by animateColorAsState(
+                targetValue = if (isSelected) HfColors.Higher else Color.Transparent,
+                animationSpec = tween(HfMotion.DurationMs, easing = HfMotion.Easing),
+                label = "rangeSelector",
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = HfShape.MinTouchTarget)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isSelected) HfColors.Higher else Color.Transparent)
-                    .selectable(selected = isSelected, role = Role.Tab) { onSelect(option) }
+                    .clip(RoundedCornerShape(HfShape.ControlRadius))
+                    .background(container)
+                    .selectable(selected = isSelected, role = Role.Tab) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect(option)
+                    }
                     .semantics { contentDescription = "Range $option" },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = option,
-                    color = if (isSelected) HfColors.Champagne else HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    fontSize = 14.sp
+                    style = HfTextStyles.Label.copy(
+                        color = if (isSelected) HfColors.Champagne else HfColors.MutedSlate,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontFeatureSettings = HfTabularFigures,
+                    ),
                 )
             }
         }
@@ -583,7 +901,9 @@ fun RangeSelector(
 }
 
 /**
- * Flat champagne line over a dashed baseline, end dot, no fill, no gradient.
+ * The crafted chart: one champagne line over a muted ledger grid, a very
+ * subtle neutral wash beneath it, an ivory-ringed end dot, no glow and no
+ * gradient. Draws itself in once, left to right, when the series changes.
  * [points] are normalised 0f..1f values, oldest first.
  */
 @Composable
@@ -592,6 +912,14 @@ fun LineChart(
     contentDescription: String,
     modifier: Modifier = Modifier
 ) {
+    val reveal = remember { Animatable(0f) }
+    LaunchedEffect(points) {
+        reveal.snapTo(0f)
+        reveal.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(300, easing = HfMotion.Easing),
+        )
+    }
     Canvas(
         modifier = modifier
             .fillMaxWidth()
@@ -599,23 +927,34 @@ fun LineChart(
             .semantics { this.contentDescription = contentDescription }
     ) {
         if (points.size < 2) return@Canvas
-        val topPad = 10.dp.toPx()
-        val bottomPad = 14.dp.toPx()
+        val topPad = 12.dp.toPx()
+        val bottomPad = 12.dp.toPx()
+        val sidePad = 4.dp.toPx()
         val usableHeight = size.height - topPad - bottomPad
-        val stepX = size.width / (points.size - 1)
+        val usableWidth = size.width - sidePad * 2
+        val stepX = usableWidth / (points.size - 1)
         fun pointAt(index: Int): Offset {
             val clamped = points[index].coerceIn(0f, 1f)
-            return Offset(stepX * index, topPad + (1f - clamped) * usableHeight)
+            return Offset(sidePad + stepX * index, topPad + (1f - clamped) * usableHeight)
         }
-        // Dashed baseline.
+        // Muted ledger grid: three rules and the baseline.
+        listOf(0.25f, 0.5f, 0.75f).forEach { fraction ->
+            val y = topPad + fraction * usableHeight
+            drawLine(
+                color = HfColors.Hairline.copy(alpha = 0.55f),
+                start = Offset(0f, y),
+                end = Offset(size.width, y),
+                strokeWidth = 1.dp.toPx(),
+            )
+        }
+        val baselineY = size.height - bottomPad / 2f
         drawLine(
             color = HfColors.Hairline,
-            start = Offset(0f, size.height - bottomPad / 2f),
-            end = Offset(size.width, size.height - bottomPad / 2f),
+            start = Offset(0f, baselineY),
+            end = Offset(size.width, baselineY),
             strokeWidth = 1.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()))
         )
-        val path = Path().apply {
+        val line = Path().apply {
             val first = pointAt(0)
             moveTo(first.x, first.y)
             for (i in 1 until points.size) {
@@ -625,12 +964,45 @@ fun LineChart(
                 cubicTo(midX, previous.y, midX, current.y, current.x, current.y)
             }
         }
-        drawPath(path, color = HfColors.Champagne, style = Stroke(width = 2.dp.toPx()))
+        val wash = Path().apply {
+            addPath(line)
+            lineTo(pointAt(points.lastIndex).x, baselineY)
+            lineTo(pointAt(0).x, baselineY)
+            close()
+        }
+        clipRect(right = size.width * reveal.value) {
+            drawPath(wash, color = HfColors.Ivory.copy(alpha = 0.04f))
+            drawPath(
+                line,
+                color = HfColors.Champagne,
+                style = Stroke(
+                    width = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                ),
+            )
+        }
+        // Start point, quiet; end point, the one bright detail.
         drawCircle(
-            color = HfColors.Champagne,
-            radius = 4.dp.toPx(),
-            center = pointAt(points.lastIndex)
+            color = HfColors.MutedSlate,
+            radius = 2.dp.toPx(),
+            center = pointAt(0),
         )
+        if (reveal.value > 0.9f) {
+            val end = pointAt(points.lastIndex)
+            drawCircle(color = HfColors.Raised, radius = 6.dp.toPx(), center = end)
+            drawCircle(
+                color = HfColors.Champagne,
+                radius = 4.dp.toPx(),
+                center = end,
+            )
+            drawCircle(
+                color = HfColors.Ivory,
+                radius = 6.dp.toPx(),
+                center = end,
+                style = Stroke(width = 1.dp.toPx()),
+            )
+        }
     }
 }
 
@@ -639,33 +1011,19 @@ fun LineChart(
 fun LegendDot(color: Color, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .size(10.dp)
+            .size(8.dp)
             .clip(CircleShape)
             .background(color)
     )
 }
 
-/** Eye / eye-with-slash drawn directly, so no extended-icons dependency. */
+/** Eye / eye-with-slash from the Homefolio set, kept for existing callers. */
 @Composable
 fun EyeIcon(slashed: Boolean, tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val stroke = 1.8.dp.toPx()
-        val w = size.width
-        val h = size.height
-        val outline = Path().apply {
-            moveTo(0f, h / 2f)
-            quadraticTo(w / 2f, -h * 0.15f, w, h / 2f)
-            quadraticTo(w / 2f, h * 1.15f, 0f, h / 2f)
-        }
-        drawPath(outline, color = tint, style = Stroke(width = stroke))
-        drawCircle(color = tint, radius = h * 0.16f, center = Offset(w / 2f, h / 2f))
-        if (slashed) {
-            drawLine(
-                color = tint,
-                start = Offset(w * 0.12f, h * 0.92f),
-                end = Offset(w * 0.88f, h * 0.08f),
-                strokeWidth = stroke
-            )
-        }
-    }
+    HfIcon(
+        icon = if (slashed) HfIcons.eyeOff else HfIcons.eye,
+        contentDescription = null,
+        modifier = modifier,
+        tint = tint,
+    )
 }

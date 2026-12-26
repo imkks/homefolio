@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -41,6 +42,8 @@ class RoomPrivacyRepository(
     private val preferences: AppPreferences,
     private val scope: CoroutineScope,
     private val clock: () -> Instant = Instant::now,
+    /** Async DB failures surface here (startup error screen), never silently. */
+    private val onError: (Throwable) -> Unit = {},
     /** Wired by the app to wipe Room tables / prefs per delete plan. */
     private val onDeleteData: suspend (DeleteDataPlan) -> Unit = {},
 ) : PrivacyRepository {
@@ -84,7 +87,17 @@ class RoomPrivacyRepository(
                     requestLog = log.asReversed().mapNotNull { it.toDomainOrNull() },
                     loaded = true,
                 )
-            }.distinctUntilChanged().collect { mutableState.value = it }
+            }.distinctUntilChanged()
+                .catch { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    // Surface the failure (error screen) instead of
+                    // silently masking it as loaded defaults; loaded=true
+                    // only so the app-lock gate does not hang forever
+                    // behind the error screen.
+                    onError(error)
+                    mutableState.value = PrivacyState(loaded = true)
+                }
+                .collect { mutableState.value = it }
         }
     }
 

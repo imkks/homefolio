@@ -1,8 +1,11 @@
 package com.homefolio.app.feature.holdings
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,9 +22,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -34,28 +34,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.homefolio.app.data.model.HoldingRow
 import com.homefolio.app.feature.manual.AddHoldingFormDialog
-import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.DeltaText
+import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.Hairline
+import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfFigureStyles
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfType
 import com.homefolio.app.ui.components.HideAmountsButton
+import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.MASKED_AMOUNT
-import com.homefolio.app.ui.components.QualityBadge
-import com.homefolio.app.ui.components.QualityState
 import com.homefolio.app.ui.components.ScopeChips
 import com.homefolio.app.ui.components.ScreenHeader
-import com.homefolio.app.ui.components.SectionCard
+import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.UNKNOWN_VALUE
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.dateShortText
@@ -84,8 +91,13 @@ private enum class HoldingsSort(val label: String) {
 
 /**
  * Holdings, wired to the shared scope snapshot. Search, asset-class
- * filter and sort all operate on the derived [HoldingRow]s; the footer
- * total is the sum of known market values shown (unknown excluded).
+ * filter and sort all operate on the derived [HoldingRow]s; the total
+ * strip is the sum of known market values shown (unknown excluded).
+ *
+ * Unslop direction: a calm family ledger. Quiet chrome, one bright
+ * moment (the total figure under a double ledger rule), holdings as
+ * hairline ledger rows rather than a card per row, serif tabular
+ * figures, sentence case throughout.
  */
 @Composable
 fun HoldingsScreen(
@@ -145,24 +157,33 @@ fun HoldingsScreen(
                 )
             },
         )
+        Hairline()
 
         LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .weight(1f)
+                .hfEntrance(),
+            contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
         ) {
             item {
                 ScopeChips(
+                    modifier = Modifier.padding(bottom = 16.dp),
                     options = state.scopeOptions(data),
                     selectedId = scopeId,
                     onSelect = { state.selectScopeId(it) },
                 )
             }
             item {
-                PrimaryButton(
+                // Quiet chrome: the total figure below is the bright
+                // moment, so adding a holding is a secondary action.
+                SecondaryButton(
                     text = "Add holding",
                     onClick = { showAddHolding = true },
-                    modifier = Modifier.padding(horizontal = HfShape.PageMargin),
+                    modifier = Modifier.padding(
+                        start = HfShape.PageMargin,
+                        end = HfShape.PageMargin,
+                        bottom = 16.dp,
+                    ),
                 )
             }
             item {
@@ -171,27 +192,40 @@ fun HoldingsScreen(
                     onValueChange = { query = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = HfShape.PageMargin)
-                        .heightIn(min = 56.dp)
+                        .padding(
+                            start = HfShape.PageMargin,
+                            end = HfShape.PageMargin,
+                            bottom = 16.dp,
+                        )
+                        .heightIn(min = 52.dp)
                         .semantics { contentDescription = "Search holdings" },
                     placeholder = {
                         Text(
                             text = "Search holdings",
                             color = HfColors.MutedSlate,
                             fontFamily = HfType.Body,
-                            fontSize = 15.sp,
+                            fontSize = 16.sp,
                         )
                     },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = null,
-                            tint = HfColors.MutedSlate,
-                            modifier = Modifier.size(22.dp),
-                        )
+                    leadingIcon = { SearchIcon() },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .size(HfShape.MinTouchTarget)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(role = Role.Button) { query = "" }
+                                    .semantics { contentDescription = "Clear search" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ClearIcon()
+                            }
+                        }
+                    } else {
+                        null
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = HfColors.Raised,
                         unfocusedContainerColor = HfColors.Raised,
@@ -205,11 +239,12 @@ fun HoldingsScreen(
             }
             item {
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(horizontal = HfShape.PageMargin),
                 ) {
                     items(HoldingsFilter.entries, key = { it.name }) { option ->
-                        Chip(
+                        FilterChip(
                             label = option.label,
                             selected = option == filter,
                             contentDescription = "Filter: ${option.label}",
@@ -219,112 +254,76 @@ fun HoldingsScreen(
                 }
             }
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = HfShape.PageMargin),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Sort",
-                        color = HfColors.MutedSlate,
-                        fontFamily = HfType.Body,
-                        fontSize = 13.sp,
-                    )
-                    HoldingsSort.entries.forEach { option ->
-                        Chip(
-                            label = option.label,
-                            selected = option == sort,
-                            contentDescription = "Sort by ${option.label}",
-                            onSelect = { sort = option },
-                        )
-                    }
-                }
-            }
-            item {
-                Text(
-                    text = "Sorted by ${sort.label.lowercase()} · " +
-                        "Prices as of ${snapshot.asOf.dateShortText()}" +
-                        if (snapshot.isSample) " · Sample data" else "",
-                    modifier = Modifier.padding(horizontal = HfShape.PageMargin),
-                    color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
+                SortSelector(
+                    selected = sort,
+                    onSelect = { sort = it },
+                    modifier = Modifier.padding(
+                        start = HfShape.PageMargin,
+                        end = HfShape.PageMargin,
+                        bottom = 16.dp,
+                    ),
                 )
+            }
+
+            if (snapshot.holdings.isNotEmpty()) {
+                item {
+                    TotalStrip(
+                        totalText = totalShown.moneyText(hidden = amountsHidden),
+                        totalSpoken = if (amountsHidden) {
+                            "Total shown hidden"
+                        } else {
+                            "Total shown ${totalShown.moneyText()}"
+                        },
+                        countText = if (shown.size == snapshot.holdings.size) {
+                            "${shown.size} holdings"
+                        } else {
+                            "${shown.size} of ${snapshot.holdings.size} holdings"
+                        },
+                        metaText = buildString {
+                            append("Prices as of ${snapshot.asOf.dateShortText()}")
+                            if (snapshot.isSample) append(" · Sample data")
+                            if (unknownShown > 0) {
+                                append(" · $unknownShown with unknown value excluded")
+                            }
+                        },
+                    )
+                }
             }
 
             if (shown.isEmpty()) {
                 item {
-                    SectionCard(modifier = Modifier.padding(horizontal = HfShape.PageMargin)) {
-                        Text(
-                            text = if (!loaded) {
-                                "Loading your ledger…"
-                            } else if (snapshot.holdings.isEmpty()) {
-                                "No holdings yet. Add one with the button above, import " +
-                                    "a statement from the Inbox, or explore the sample data."
-                            } else {
-                                "No holdings match. Try a different search or filter."
+                    when {
+                        !loaded -> LedgerLoadingState(
+                            message = "Loading your ledger",
+                        )
+                        snapshot.holdings.isEmpty() -> EmptyState(
+                            title = "No holdings yet",
+                            body = "Add one by hand, import a statement from " +
+                                "the Inbox, or explore the sample data.",
+                            actionLabel = "Add holding",
+                            onAction = { showAddHolding = true },
+                        )
+                        else -> EmptyState(
+                            title = "Nothing matches",
+                            body = "No holdings match this search and filter. " +
+                                "Try a different name, person or account.",
+                            actionLabel = "Clear search and filters",
+                            onAction = {
+                                query = ""
+                                filter = HoldingsFilter.ALL
                             },
-                            color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 15.sp,
-                            lineHeight = 21.sp,
                         )
                     }
                 }
             }
 
             items(shown, key = { "${it.instrumentId}|${it.accountId}" }) { row ->
-                HoldingRowCard(
+                HoldingLedgerRow(
                     row = row,
                     amountsHidden = amountsHidden,
                     onClick = { onHoldingClick(state.holdingId(row)) },
-                    modifier = Modifier.padding(horizontal = HfShape.PageMargin),
                 )
             }
-
-            item { Spacer(Modifier.height(4.dp)) }
-        }
-
-        Hairline()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = HfShape.PageMargin, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Total shown",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 15.sp,
-                )
-                if (unknownShown > 0) {
-                    Text(
-                        text = "$unknownShown with unknown value excluded",
-                        color = HfColors.MutedSlate,
-                        fontFamily = HfType.Body,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-            Text(
-                text = totalShown.moneyText(hidden = amountsHidden),
-                modifier = Modifier.semantics {
-                    contentDescription = if (amountsHidden) {
-                        "Total shown hidden"
-                    } else {
-                        "Total shown ${totalShown.moneyText()}"
-                    }
-                },
-                color = HfColors.Ivory,
-                fontFamily = HfType.Display,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 20.sp,
-                textAlign = TextAlign.End,
-            )
         }
     }
     if (showAddHolding) {
@@ -337,20 +336,83 @@ fun HoldingsScreen(
     }
 }
 
+/** The one bright moment: total figure under a double ledger rule. */
 @Composable
-private fun Chip(
+private fun TotalStrip(
+    totalText: String,
+    totalSpoken: String,
+    countText: String,
+    metaText: String,
+) {
+    Column(
+        modifier = Modifier.padding(
+            start = HfShape.PageMargin,
+            end = HfShape.PageMargin,
+            bottom = 8.dp,
+        ),
+    ) {
+        Hairline()
+        Spacer(Modifier.height(4.dp))
+        Hairline()
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Total shown",
+                    color = HfColors.MutedSlate,
+                    fontFamily = HfType.Body,
+                    fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = totalText,
+                    modifier = Modifier.semantics { contentDescription = totalSpoken },
+                    style = HfFigureStyles.Serif.copy(
+                        color = HfColors.Ivory,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 32.sp,
+                        lineHeight = 36.sp,
+                    ),
+                )
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = countText,
+                    style = HfFigureStyles.Sans.copy(
+                        color = HfColors.Secondary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    ),
+                    textAlign = TextAlign.End,
+                )
+                Text(
+                    text = metaText,
+                    color = HfColors.MutedSlate,
+                    fontFamily = HfType.Body,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    textAlign = TextAlign.End,
+                )
+            }
+        }
+    }
+}
+
+/** Pill filter chip; selection is the champagne fill, as in scope chips. */
+@Composable
+private fun FilterChip(
     label: String,
     selected: Boolean,
     contentDescription: String,
     onSelect: () -> Unit,
 ) {
     val shape = RoundedCornerShape(50)
-    Text(
-        text = label,
+    Box(
         modifier = Modifier
             .heightIn(min = HfShape.MinTouchTarget)
             .clip(shape)
-            .background(HfColors.Raised)
+            .background(if (selected) HfColors.Champagne else HfColors.Raised)
             .border(
                 width = 1.dp,
                 color = if (selected) HfColors.Champagne else HfColors.Hairline,
@@ -358,31 +420,97 @@ private fun Chip(
             )
             .selectable(selected = selected, role = Role.Tab) { onSelect() }
             .semantics { this.contentDescription = contentDescription }
-            .padding(horizontal = 18.dp, vertical = 13.dp),
-        color = if (selected) HfColors.Champagne else HfColors.Secondary,
-        fontFamily = HfType.Body,
-        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        fontSize = 14.sp,
-    )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) HfColors.OnChampagne else HfColors.Secondary,
+            fontFamily = HfType.Body,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            fontSize = 14.sp,
+        )
+    }
 }
 
+/** Sort as one segmented control, distinct in kind from filter pills. */
 @Composable
-private fun HoldingRowCard(
+private fun SortSelector(
+    selected: HoldingsSort,
+    onSelect: (HoldingsSort) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Sort by",
+            color = HfColors.MutedSlate,
+            fontFamily = HfType.Body,
+            fontSize = 14.sp,
+        )
+        Spacer(Modifier.width(12.dp))
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, HfColors.Hairline, RoundedCornerShape(12.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            HoldingsSort.entries.forEach { option ->
+                val isSelected = option == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = HfShape.MinTouchTarget)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (isSelected) HfColors.Higher else HfColors.Background,
+                        )
+                        .selectable(selected = isSelected, role = Role.Tab) {
+                            onSelect(option)
+                        }
+                        .semantics { contentDescription = "Sort by ${option.label}" }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = option.label,
+                        color = if (isSelected) HfColors.Champagne else HfColors.Secondary,
+                        fontFamily = HfType.Body,
+                        fontWeight = if (isSelected) {
+                            FontWeight.Medium
+                        } else {
+                            FontWeight.Normal
+                        },
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One ledger row: name and owner on the left, value and gain in a
+ * right-aligned tabular column, hairline below. No card per row.
+ */
+@Composable
+private fun HoldingLedgerRow(
     row: HoldingRow,
     amountsHidden: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val valueText = when {
         amountsHidden -> MASKED_AMOUNT
         row.marketValue == null -> UNKNOWN_VALUE
         else -> row.marketValue.moneyText()
     }
-    val ownerText = listOfNotNull(
-        row.personName,
-        row.assetClass.label(),
-        row.maskedIdentifier,
-    ).joinToString(" · ")
+    val ownerText = listOfNotNull(row.personName, row.assetClass.label())
+        .joinToString(" · ")
     val reasonText = if (row.isIncomplete) {
         val reasons = row.quality.reasons.joinToString(", ") { it.label() }
         if (reasons.isNotEmpty()) {
@@ -394,7 +522,9 @@ private fun HoldingRowCard(
         null
     }
     val spoken = buildString {
-        append("${row.name}, $ownerText. ")
+        append("${row.name}, $ownerText")
+        row.maskedIdentifier?.let { append(", $it") }
+        append(". ")
         append(if (amountsHidden) "Amount hidden. " else "Value $valueText. ")
         if (row.gainPercent != null && !amountsHidden) {
             append(
@@ -407,36 +537,51 @@ private fun HoldingRowCard(
         }
         if (reasonText != null) append(reasonText)
     }
-    SectionCard(
-        modifier = modifier,
-        onClick = onClick,
-        contentDescription = spoken,
-    ) {
-        Row(verticalAlignment = Alignment.Top) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = HfShape.MinTouchTarget)
+                .clickable(role = Role.Button) { onClick() }
+                .semantics(mergeDescendants = true) { contentDescription = spoken }
+                .padding(horizontal = HfShape.PageMargin, vertical = 16.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = row.name,
                     color = HfColors.Ivory,
                     fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 17.sp,
-                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = ownerText,
+                    text = buildAnnotatedString {
+                        append(ownerText)
+                        if (row.maskedIdentifier != null) {
+                            append(" · ")
+                            withStyle(
+                                SpanStyle(fontFamily = HfType.Mono, fontSize = 12.sp),
+                            ) {
+                                append(row.maskedIdentifier)
+                            }
+                        }
+                    },
                     color = HfColors.Secondary,
                     fontFamily = HfType.Body,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
                 )
                 if (reasonText != null) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = reasonText,
                         color = HfColors.MutedSlate,
                         fontFamily = HfType.Body,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
                     )
                 }
             }
@@ -444,10 +589,12 @@ private fun HoldingRowCard(
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = valueText,
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Display,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 17.sp,
+                    style = HfFigureStyles.Serif.copy(
+                        color = HfColors.Ivory,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        lineHeight = 24.sp,
+                    ),
                     textAlign = TextAlign.End,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -455,18 +602,73 @@ private fun HoldingRowCard(
                     DeltaText(
                         percent = row.gainPercent?.toDouble(),
                         hidden = amountsHidden,
-                        fontSize = 13,
+                        fontSize = 14,
                     )
                 } else {
-                    QualityBadge(
-                        state = if (row.isIncomplete) {
-                            QualityState.Incomplete
+                    // Quiet status text, not a badge pill.
+                    Text(
+                        text = if (row.isIncomplete) "Incomplete" else "Complete",
+                        color = if (row.isIncomplete) {
+                            HfColors.LossRose
                         } else {
-                            QualityState.Complete
+                            HfColors.MutedSlate
                         },
+                        fontFamily = HfType.Body,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
                     )
                 }
             }
         }
+        Hairline(modifier = Modifier.padding(start = HfShape.PageMargin))
+    }
+}
+
+/** Thin-line search icon, 20dp at 1.5dp stroke, drawn locally. */
+@Composable
+private fun SearchIcon() {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val stroke = 1.5.dp.toPx()
+        val radius = size.minDimension * 0.32f
+        val center = Offset(size.width * 0.42f, size.height * 0.42f)
+        drawCircle(
+            color = HfColors.MutedSlate,
+            radius = radius,
+            center = center,
+            style = Stroke(width = stroke),
+        )
+        drawLine(
+            color = HfColors.MutedSlate,
+            start = Offset(
+                center.x + radius * 0.72f,
+                center.y + radius * 0.72f,
+            ),
+            end = Offset(size.width * 0.88f, size.height * 0.88f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+/** Thin-line clear icon, same size and stroke as [SearchIcon]. */
+@Composable
+private fun ClearIcon() {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val stroke = 1.5.dp.toPx()
+        val inset = size.minDimension * 0.28f
+        drawLine(
+            color = HfColors.MutedSlate,
+            start = Offset(inset, inset),
+            end = Offset(size.width - inset, size.height - inset),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = HfColors.MutedSlate,
+            start = Offset(size.width - inset, inset),
+            end = Offset(inset, size.height - inset),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
     }
 }

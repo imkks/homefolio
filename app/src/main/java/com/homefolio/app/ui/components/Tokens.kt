@@ -1,14 +1,21 @@
 package com.homefolio.app.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 
 /**
- * Midnight Champagne tokens (see DESIGN.md). Flat colour only, no gradients,
- * no green anywhere: gains are champagne with ▲/+, losses rose with ▼/−.
- * Defined here so feature screens do not depend on the shell theme stream;
- * values match the design system exactly.
+ * Midnight Champagne design tokens. Direction: a private family wealth
+ * ledger kept at home on the phone — calm, exact, warm; ink, ledger paper
+ * at night, brass. Flat colour only, no gradients, no green anywhere:
+ * gains are champagne with ▲/+, losses muted rose with ▼/−.
+ *
+ * One tinted neutral ramp (ink-navy → raised → higher → hairline), three
+ * text roles (ivory, secondary, muted slate) and one accent (champagne),
+ * used rarely: primary action, selection, the figure that matters.
+ * Contrast on Raised: ivory 15.1:1, secondary 6.8:1, muted slate 4.7:1,
+ * champagne 7.6:1, loss rose 5.3:1 — all pass WCAG AA for text.
  */
 object HfColors {
     val Background = Color(0xFF0B1020)
@@ -31,8 +38,9 @@ object HfColors {
 
 /**
  * Bundled families (see Typography.kt and docs/fonts.md): Source Serif 4 for
- * display/figures, Inter for body, IBM Plex Mono for codes/labels. For money
- * and other figures use HfFigureStyles, which adds tabular numbers ("tnum").
+ * display/figures, Inter for body, IBM Plex Mono for codes. For money and
+ * other figures use HfFigureStyles / HfTextStyles, which add tabular
+ * numbers ("tnum") so ledger columns align.
  */
 object HfType {
     val Display: FontFamily = HomefolioSerif
@@ -40,10 +48,48 @@ object HfType {
     val Mono: FontFamily = HomefolioMono
 }
 
+/**
+ * Spacing on a strict 4dp grid. Space inside a group is smaller than space
+ * between groups; page edges are 20dp, card padding 20dp, rows 12dp.
+ */
+object HfSpace {
+    val Xs = 4.dp
+    val Sm = 8.dp
+    val Md = 12.dp
+    val Lg = 16.dp
+    val Xl = 20.dp
+    val Xxl = 24.dp
+    val Xxxl = 32.dp
+    val Page = 20.dp
+    val CardPadding = 20.dp
+}
+
+/**
+ * Nested radii: cards 16, controls 12, chips pill (and only chips).
+ * The hero card keeps the signature double-arch top corners at 32.
+ */
 object HfShape {
-    val CardRadius = 22.dp
-    val HeroRadius = 24.dp
-    val ArchTopRadius = 36.dp
+    val CardRadius = 16.dp
+    val HeroRadius = 16.dp
+    val ArchTopRadius = 32.dp
+    val ControlRadius = 12.dp
     val PageMargin = 20.dp
     val MinTouchTarget = 48.dp
+    val IconSize = 20.dp
+}
+
+/** One easing, two durations. Motion explains; it never loops or bounces. */
+object HfMotion {
+    val Easing = FastOutSlowInEasing
+    const val DurationMs = 240
+    const val EntranceMs = 280
+}
+
+/** Single entry point to the token set for new code. */
+object HfTokens {
+    val colors = HfColors
+    val type = HfType
+    val space = HfSpace
+    val shape = HfShape
+    val motion = HfMotion
 }

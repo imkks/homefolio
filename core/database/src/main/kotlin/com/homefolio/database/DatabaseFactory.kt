@@ -44,15 +44,23 @@ object DatabaseFactory {
      *   data-loss copy with a re-import path — never delete-and-retry
      *   silently.
      */
-    fun create(context: Context): HomefolioDatabase {
+    fun create(
+        context: Context,
+        checkpoint: (String) -> Unit = {},
+    ): HomefolioDatabase {
         val appContext = context.applicationContext
+        checkpoint("before_loadlibrary")
         System.loadLibrary("sqlcipher")
+        checkpoint("after_loadlibrary")
 
         val keyManager = DatabaseKeyManager(appContext)
         val databaseFile = appContext.getDatabasePath(HomefolioDatabase.DATABASE_NAME)
+        checkpoint("before_keystore")
         val passphrase = keyManager.getOrCreatePassphrase(
             databaseFileExists = databaseFile.exists(),
         )
+        checkpoint("after_keystore")
+        checkpoint("before_room_build")
         try {
             // The factory retains its own copy for reopening; zero ours.
             val factory = SupportOpenHelperFactory(passphrase.copyOf())
@@ -70,8 +78,49 @@ object DatabaseFactory {
                 // FORBIDDEN: .fallbackToDestructiveMigration(...)
                 // FORBIDDEN: .allowMainThreadQueries()
                 .build()
+                .also { checkpoint("after_room_build") }
         } finally {
             passphrase.fill(0)
+        }
+    }
+
+    /**
+     * Create AND force-open the database (real first query) so any
+     * SQLCipher/Keystore/schema failure surfaces here, inside the
+     * caller's try/catch — never later inside a Flow collector.
+     * Blocking: call on an IO dispatcher.
+     *
+     * Fresh-install retry: if neither a database file nor a wrapped key
+     * existed before this launch, a failed first open cannot lose user
+     * data, so wipe the partial files and retry exactly once. If either
+     * existed, the failure is rethrown untouched — existing data is
+     * never silently deleted.
+     */
+    fun createVerified(
+        context: Context,
+        checkpoint: (String) -> Unit = {},
+    ): HomefolioDatabase {
+        val appContext = context.applicationContext
+        val dbExisted = appContext.getDatabasePath(HomefolioDatabase.DATABASE_NAME).exists()
+        val keyExisted = DatabaseKeyManager(appContext).hasWrappedPassphrase()
+        try {
+            val db = create(appContext, checkpoint)
+            checkpoint("before_first_query")
+            // Force open: creates schema + seed row on first run, verifies
+            // the passphrase against an existing database otherwise.
+            db.openHelper.writableDatabase
+                .query("SELECT count(*) FROM settings").use { it.moveToFirst() }
+            checkpoint("after_first_query")
+            return db
+        } catch (t: Throwable) {
+            if (dbExisted || keyExisted) throw t
+            deleteDatabaseAndKey(appContext, null)
+            val db = create(appContext, checkpoint)
+            checkpoint("before_first_query")
+            db.openHelper.writableDatabase
+                .query("SELECT count(*) FROM settings").use { it.moveToFirst() }
+            checkpoint("after_first_query")
+            return db
         }
     }
 

@@ -1,7 +1,8 @@
 package com.homefolio.app.feature.summary
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +26,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,30 +35,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.homefolio.app.ui.components.ArchMark
 import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIcons
+import com.homefolio.app.ui.components.HfMotion
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.HideAmountsButton
 import com.homefolio.app.ui.components.KeyValueRow
 import com.homefolio.app.ui.components.LegendDot
 import com.homefolio.app.ui.components.LineChart
 import com.homefolio.app.ui.components.PrimaryButton
+import com.homefolio.app.ui.components.QuietAction
 import com.homefolio.app.ui.components.RangeSelector
 import com.homefolio.app.ui.components.ScopeChips
 import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
-import com.homefolio.app.ui.components.SectionTitle
+import com.homefolio.app.ui.components.SectionHeader
+import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.dateShortText
 import com.homefolio.app.ui.state.dateText
@@ -71,6 +78,9 @@ import java.math.RoundingMode
  * Summary, wired to the repository snapshot for the shared Family/PAN
  * scope. Every figure is derived (FIFO projection + valuation + XIRR);
  * unknown values render as "—" and hidden amounts as masked.
+ *
+ * This is the moment screen: the net-worth serif figure and the crafted
+ * champagne chart carry the richness, everything around them stays quiet.
  */
 @Composable
 fun SummaryScreen(
@@ -92,6 +102,27 @@ fun SummaryScreen(
     val scopeName = state.scopeName(data, scope)
     val series = remember(data, scope, range) { state.investedSeries(data, scope, range) }
 
+    // The figure tweens between scopes in 300ms; first paint shows the
+    // real value at once, and hidden amounts never animate.
+    var displayedNetWorth by remember { mutableStateOf(snapshot.netWorth) }
+    LaunchedEffect(snapshot.netWorth, amountsHidden) {
+        if (amountsHidden) {
+            displayedNetWorth = snapshot.netWorth
+            return@LaunchedEffect
+        }
+        val start = displayedNetWorth
+        val target = snapshot.netWorth
+        if (start.compareTo(target) == 0) return@LaunchedEffect
+        Animatable(0f).animateTo(
+            targetValue = 1f,
+            animationSpec = tween(300, easing = HfMotion.Easing),
+        ) {
+            displayedNetWorth =
+                start + (target - start) * BigDecimal.valueOf(value.toDouble())
+        }
+        displayedNetWorth = target
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -112,8 +143,8 @@ fun SummaryScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(vertical = HfSpace.Md),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
         ) {
             ScopeChips(
                 options = state.scopeOptions(data),
@@ -147,52 +178,40 @@ fun SummaryScreen(
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                 )
-                Text(
-                    text = if (refresh.running) "Refreshing…" else "Refresh",
-                    modifier = Modifier
-                        .heightIn(min = HfShape.MinTouchTarget)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(role = Role.Button, enabled = !refresh.running) {
-                            if (privacy.feedConsent.state ==
-                                com.homefolio.feeds.ConsentState.GRANTED
-                            ) {
-                                state.refreshPrices()
-                            } else {
-                                showConsentDialog = true
-                            }
+                QuietAction(
+                    text = if (refresh.running) "Refreshing" else "Refresh",
+                    icon = HfIcons.refresh,
+                    enabled = !refresh.running,
+                    contentDescription = "Refresh prices",
+                    onClick = {
+                        if (privacy.feedConsent.state ==
+                            com.homefolio.feeds.ConsentState.GRANTED
+                        ) {
+                            state.refreshPrices()
+                        } else {
+                            showConsentDialog = true
                         }
-                        .semantics { contentDescription = "Refresh prices" }
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
-                    color = HfColors.Champagne,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
+                    },
                 )
             }
             if (refresh.message != null && !snapshot.isSample) {
                 Text(
                     text = refresh.message!!,
                     modifier = Modifier.padding(horizontal = HfShape.PageMargin),
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                 )
             }
             if (showConsentDialog) {
                 AlertDialog(
                     onDismissRequest = { showConsentDialog = false },
                     containerColor = HfColors.Raised,
+                    shape = RoundedCornerShape(HfShape.CardRadius),
                     title = {
                         Text(
                             text = "Allow price feeds?",
-                            color = HfColors.Ivory,
-                            fontFamily = HfType.Display,
-                            fontWeight = FontWeight.SemiBold,
+                            style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
                         )
                     },
                     text = {
@@ -203,10 +222,7 @@ fun SummaryScreen(
                                 "Every request is listed in Privacy centre. " +
                                 "Per-holding lookups stay off unless you turn " +
                                 "them on there.",
-                            color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                         )
                     },
                     confirmButton = {
@@ -217,7 +233,10 @@ fun SummaryScreen(
                             },
                             modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
                         ) {
-                            Text("Allow and refresh", color = HfColors.Champagne)
+                            Text(
+                                "Allow and refresh",
+                                style = HfTextStyles.Label.copy(color = HfColors.Champagne),
+                            )
                         }
                     },
                     dismissButton = {
@@ -225,7 +244,10 @@ fun SummaryScreen(
                             onClick = { showConsentDialog = false },
                             modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
                         ) {
-                            Text("Not now", color = HfColors.Secondary)
+                            Text(
+                                "Not now",
+                                style = HfTextStyles.Label.copy(color = HfColors.Secondary),
+                            )
                         }
                     },
                 )
@@ -233,44 +255,46 @@ fun SummaryScreen(
 
             Column(
                 modifier = Modifier.padding(horizontal = HfShape.PageMargin),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
             ) {
                 if (snapshot.holdings.isEmpty()) {
-                    SectionCard {
-                        SectionTitle(if (loaded) "Nothing here yet" else "Loading your ledger…")
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "Add a holding by hand, import a statement from the " +
-                                "Inbox, or explore the sample family portfolio. " +
-                                "Everything stays on this phone.",
-                            color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                        )
-                        Spacer(Modifier.height(16.dp))
+                    SectionCard(modifier = Modifier.hfEntrance()) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            ArchMark(modifier = Modifier.size(40.dp))
+                            Spacer(Modifier.height(HfSpace.Lg))
+                            Text(
+                                text = if (loaded) "Nothing here yet" else "Loading your ledger",
+                                style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
+                            )
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            Text(
+                                text = "Add a holding by hand, import a statement from the " +
+                                    "Inbox, or explore the sample family portfolio. " +
+                                    "Everything stays on this phone.",
+                                style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+                            )
+                        }
+                        Spacer(Modifier.height(HfSpace.Lg))
                         PrimaryButton(
                             text = "Add a holding manually",
                             onClick = { showAddHolding = true },
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(HfSpace.Md))
                         SecondaryButton(
                             text = "Explore sample data",
                             onClick = { state.loadSampleData() },
                         )
                     }
                 } else {
-                    // Net worth hero with arch top corners and the champagne line.
-                    HeroCard {
+                    // Net worth hero: double-arch top, serif figure, one chart.
+                    HeroCard(modifier = Modifier.hfEntrance()) {
                         Text(
                             text = "Net worth · $scopeName",
-                            color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
+                            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(HfSpace.Sm))
                         Text(
-                            text = snapshot.netWorth.moneyText(hidden = amountsHidden),
+                            text = displayedNetWorth.moneyText(hidden = amountsHidden),
                             modifier = Modifier.semantics {
                                 contentDescription = if (amountsHidden) {
                                     "Net worth hidden"
@@ -278,12 +302,9 @@ fun SummaryScreen(
                                     "Net worth ${snapshot.netWorth.moneyText()}"
                                 }
                             },
-                            color = HfColors.Ivory,
-                            fontFamily = HfType.Display,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 38.sp,
+                            style = HfTextStyles.DisplayFigure.copy(color = HfColors.Ivory),
                         )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(HfSpace.Sm))
                         if (snapshot.dayChangeAmount != null) {
                             DeltaText(
                                 amount = snapshot.dayChangeAmount.toLongRupeesOrNull(),
@@ -296,12 +317,10 @@ fun SummaryScreen(
                         } else {
                             Text(
                                 text = "Day change —",
-                                color = HfColors.MutedSlate,
-                                fontFamily = HfType.Body,
-                                fontSize = 15.sp,
+                                style = HfTextStyles.Body.copy(color = HfColors.MutedSlate),
                             )
                         }
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(HfSpace.Xl))
                         LineChart(
                             points = series,
                             contentDescription = "Invested over $range, " +
@@ -311,14 +330,12 @@ fun SummaryScreen(
                                     "now ${snapshot.invested.moneyText()} invested"
                                 },
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(HfSpace.Sm))
                         Text(
                             text = "Invested over time · prices as of ${snapshot.asOf.dateText()}",
-                            color = HfColors.MutedSlate,
-                            fontFamily = HfType.Body,
-                            fontSize = 12.sp,
+                            style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(HfSpace.Md))
                         Hairline()
                         RangeSelector(
                             options = listOf("1M", "6M", "1Y", "All"),
@@ -328,7 +345,13 @@ fun SummaryScreen(
                     }
 
                     // Invested / gain / returns, all derived from the ledger.
-                    SectionCard(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)) {
+                    SectionCard(
+                        modifier = Modifier.hfEntrance(delayMillis = 40),
+                        contentPadding = PaddingValues(
+                            horizontal = HfSpace.CardPadding,
+                            vertical = HfSpace.Sm,
+                        ),
+                    ) {
                         KeyValueRow(
                             label = "Invested",
                             value = snapshot.invested.moneyText(hidden = amountsHidden),
@@ -337,17 +360,15 @@ fun SummaryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 14.dp),
+                                .padding(vertical = HfSpace.Md),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "Gain",
                                 modifier = Modifier.weight(1f),
-                                color = HfColors.Secondary,
-                                fontFamily = HfType.Body,
-                                fontSize = 15.sp,
+                                style = HfTextStyles.Body.copy(color = HfColors.Secondary),
                             )
-                            Spacer(Modifier.width(16.dp))
+                            Spacer(Modifier.width(HfSpace.Lg))
                             if (snapshot.gain != null) {
                                 DeltaText(
                                     amount = snapshot.gain.toLongRupeesOrNull(),
@@ -358,10 +379,7 @@ fun SummaryScreen(
                             } else {
                                 Text(
                                     text = "—",
-                                    color = HfColors.Ivory,
-                                    fontFamily = HfType.Display,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp,
+                                    style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                                 )
                             }
                         }
@@ -386,11 +404,12 @@ fun SummaryScreen(
                         )
                     }
 
-                    // Asset mix: segmented bar (ivory, champagne, slate, mauve) + legend.
+                    // Asset mix: one stacked bar (ivory, champagne, slate,
+                    // mauve) with a ranked legend, never a second chart.
                     if (snapshot.assetMix.isNotEmpty()) {
-                        SectionCard {
-                            SectionTitle("Asset mix")
-                            Spacer(Modifier.height(18.dp))
+                        SectionCard(modifier = Modifier.hfEntrance(delayMillis = 80)) {
+                            SectionHeader("Asset mix")
+                            Spacer(Modifier.height(HfSpace.Lg))
                             val segmentColors = listOf(
                                 HfColors.SegmentIvory,
                                 HfColors.Champagne,
@@ -400,8 +419,8 @@ fun SummaryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(14.dp)
-                                    .clip(RoundedCornerShape(7.dp))
+                                    .height(HfSpace.Md)
+                                    .clip(RoundedCornerShape(HfSpace.Xs))
                                     .semantics {
                                         contentDescription = "Asset mix: " +
                                             snapshot.assetMix.joinToString(", ") { slice ->
@@ -409,18 +428,18 @@ fun SummaryScreen(
                                                     "${slice.sharePercent.setScale(0, RoundingMode.HALF_UP)} percent"
                                             }
                                     },
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(HfSpace.Xs),
                             ) {
                                 snapshot.assetMix.forEachIndexed { index, slice ->
                                     Box(
                                         modifier = Modifier
                                             .weight(slice.sharePercent.toFloat().coerceAtLeast(0.1f))
-                                            .height(14.dp)
+                                            .height(HfSpace.Md)
                                             .background(segmentColors[index % segmentColors.size]),
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(18.dp))
+                            Spacer(Modifier.height(HfSpace.Lg))
                             snapshot.assetMix.chunked(2).forEach { pair ->
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     pair.forEach { slice ->
@@ -428,26 +447,26 @@ fun SummaryScreen(
                                         Row(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .padding(vertical = 5.dp),
+                                                .padding(vertical = HfSpace.Xs),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             LegendDot(segmentColors[index % segmentColors.size])
-                                            Spacer(Modifier.width(10.dp))
+                                            Spacer(Modifier.width(HfSpace.Sm))
                                             Text(
                                                 text = slice.label,
                                                 modifier = Modifier.weight(1f),
-                                                color = HfColors.Secondary,
-                                                fontFamily = HfType.Body,
-                                                fontSize = 14.sp,
+                                                style = HfTextStyles.BodySmall.copy(
+                                                    color = HfColors.Secondary,
+                                                ),
                                             )
                                             Text(
                                                 text = slice.sharePercent
                                                     .percentPointsText(decimals = 0)
                                                     .removePrefix("+"),
-                                                color = HfColors.Ivory,
-                                                fontFamily = HfType.Body,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp,
+                                                style = HfTextStyles.FigureSmall.copy(
+                                                    color = HfColors.Ivory,
+                                                    fontSize = HfTextStyles.BodySmall.fontSize,
+                                                ),
                                             )
                                         }
                                     }
@@ -458,8 +477,18 @@ fun SummaryScreen(
                     }
 
                     // Data-quality note with a Review action into Holdings.
-                    SectionCard {
+                    SectionCard(modifier = Modifier.hfEntrance(delayMillis = 120)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            HfIcon(
+                                icon = HfIcons.shield,
+                                contentDescription = null,
+                                tint = if (snapshot.incompleteCount > 0) {
+                                    HfColors.LossRose
+                                } else {
+                                    HfColors.Champagne
+                                },
+                            )
+                            Spacer(Modifier.width(HfSpace.Md))
                             Text(
                                 text = if (snapshot.incompleteCount > 0) {
                                     val reasons = snapshot.holdings
@@ -479,34 +508,21 @@ fun SummaryScreen(
                                     "Complete — every holding has a purchase date, cost and price."
                                 },
                                 modifier = Modifier.weight(1f),
-                                color = HfColors.Secondary,
-                                fontFamily = HfType.Body,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
+                                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                             )
                             if (snapshot.incompleteCount > 0) {
-                                Spacer(Modifier.width(16.dp))
-                                Text(
+                                Spacer(Modifier.width(HfSpace.Sm))
+                                QuietAction(
                                     text = "Review",
-                                    modifier = Modifier
-                                        .heightIn(min = HfShape.MinTouchTarget)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable(role = Role.Button) { onReviewIncomplete() }
-                                        .semantics {
-                                            contentDescription = "Review incomplete holdings"
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 14.dp),
-                                    color = HfColors.Champagne,
-                                    fontFamily = HfType.Body,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp,
+                                    contentDescription = "Review incomplete holdings",
+                                    onClick = onReviewIncomplete,
                                 )
                             }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(HfSpace.Sm))
             }
         }
     }
@@ -532,14 +548,20 @@ internal fun DialogField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label, color = HfColors.Secondary) },
+        label = {
+            Text(
+                label,
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+            )
+        },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .semantics { contentDescription = label },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(HfShape.ControlRadius),
+        textStyle = HfTextStyles.Body.copy(color = HfColors.Ivory),
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = HfColors.Background,
             unfocusedContainerColor = HfColors.Background,

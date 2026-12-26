@@ -3,6 +3,7 @@ package com.homefolio.app.feature.firstrun
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,36 +17,37 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.components.SectionCard
+import com.homefolio.app.ui.components.hfEntrance
 
 /**
  * First run: the privacy promise first, then three ways in, each wired to
  * its flow by the shell — sample data, statement import review, or an
- * empty manual portfolio.
+ * empty manual portfolio. The hero is the one rich moment; the three
+ * doors below it stay quiet, with import as the single champagne action.
  */
 @Composable
 fun FirstRunScreen(
@@ -64,9 +66,7 @@ fun FirstRunScreen(
             trailing = {
                 Text(
                     text = "Private family ledger",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                 )
             },
         )
@@ -76,85 +76,90 @@ fun FirstRunScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
         ) {
-            HeroCard {
+            HeroCard(modifier = Modifier.hfEntrance()) {
                 Text(
-                    text = "Your family's wealth, kept at home — on this phone.",
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Display,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 32.sp,
-                    lineHeight = 38.sp,
+                    text = "Your family's wealth, kept at home — on this phone",
+                    style = HfTextStyles.ScreenTitle.copy(
+                        color = HfColors.Ivory,
+                        fontSize = 32.sp,
+                        lineHeight = 40.sp,
+                    ),
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(HfSpace.Lg))
                 Text(
                     text = "No account. No server. Your PAN, statements and amounts stay on this device.",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 16.sp,
-                    lineHeight = 23.sp,
+                    style = HfTextStyles.Body.copy(
+                        color = HfColors.Secondary,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                    ),
                 )
             }
 
             FirstRunOption(
-                icon = Icons.Filled.Search,
+                icon = HfIcons.chart,
                 title = "Explore sample data",
                 subtitle = "A made-up family portfolio, nothing of yours",
                 emphasized = false,
+                modifier = Modifier.hfEntrance(delayMillis = 40),
                 onClick = onExploreSample,
             )
             FirstRunOption(
-                icon = Icons.Filled.Add,
+                icon = HfIcons.doc,
                 title = "Import a statement",
                 subtitle = "CAMS, KFintech, MFCentral, NSDL or CDSL CAS, read on this phone",
                 emphasized = true,
+                modifier = Modifier.hfEntrance(delayMillis = 80),
                 onClick = onImportStatement,
             )
             FirstRunOption(
-                icon = Icons.Filled.Edit,
+                icon = HfIcons.edit,
                 title = "Start manually",
                 subtitle = "Add holdings yourself, one at a time",
                 emphasized = false,
+                modifier = Modifier.hfEntrance(delayMillis = 120),
                 onClick = onStartManually,
             )
 
-            SectionCard {
+            SectionCard(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    HfIcon(
+                        icon = HfIcons.shield,
+                        contentDescription = null,
+                        tint = HfColors.Champagne,
+                    )
+                    Spacer(Modifier.width(HfSpace.Md))
+                    Text(
+                        text = "What leaves this phone",
+                        style = HfTextStyles.Label.copy(color = HfColors.Secondary),
+                    )
+                }
+                Spacer(Modifier.height(HfSpace.Md))
                 Text(
-                    text = "What leaves this phone",
-                    color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
+                    text = "Nothing personal, ever",
+                    style = HfTextStyles.SectionTitle.copy(
+                        color = HfColors.Ivory,
+                        fontSize = 24.sp,
+                        lineHeight = 28.sp,
+                    ),
                 )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Nothing personal. Ever.",
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Display,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 24.sp,
-                )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(HfSpace.Sm))
                 Text(
                     text = "Only public prices from AMFI and NSE, when you allow it. You can see every request.",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
+                    style = HfTextStyles.Body.copy(color = HfColors.Secondary),
                 )
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(HfSpace.Sm))
             Text(
                 text = "Works fully offline. Backup is coming later, so keep your original statements.",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                    .padding(horizontal = HfSpace.Md),
+                style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                 textAlign = TextAlign.Center,
             )
         }
@@ -167,16 +172,27 @@ private fun FirstRunOption(
     title: String,
     subtitle: String,
     emphasized: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val container = if (emphasized) HfColors.Champagne else HfColors.Raised
     val titleColor = if (emphasized) HfColors.OnChampagne else HfColors.Ivory
     val subtitleColor = if (emphasized) HfColors.OnChampagne else HfColors.Secondary
     Surface(
-        onClick = onClick,
-        modifier = Modifier
+        onClick = {
+            haptics.performHapticFeedback(
+                if (emphasized) {
+                    HapticFeedbackType.LongPress
+                } else {
+                    HapticFeedbackType.TextHandleMove
+                }
+            )
+            onClick()
+        },
+        modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = 80.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $subtitle"
             },
@@ -189,40 +205,46 @@ private fun FirstRunOption(
         },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+            modifier = Modifier.padding(horizontal = HfSpace.Xl, vertical = HfSpace.Lg),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = titleColor,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(Modifier.width(16.dp))
+            // Icon sits in a nested 12dp tile: card 16, tile 12, icon 20.
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(HfShape.ControlRadius))
+                    .background(
+                        if (emphasized) {
+                            HfColors.OnChampagne.copy(alpha = 0.12f)
+                        } else {
+                            HfColors.Higher
+                        }
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                HfIcon(icon = icon, contentDescription = null, tint = titleColor)
+            }
+            Spacer(Modifier.width(HfSpace.Lg))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    color = titleColor,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 17.sp,
+                    style = HfTextStyles.CardTitle.copy(
+                        color = titleColor,
+                        fontSize = 17.sp,
+                    ),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 // Subtitles wrap in full; never ellipsised like the Stitch mock.
                 Text(
                     text = subtitle,
-                    color = subtitleColor,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall.copy(color = subtitleColor),
                 )
             }
-            Spacer(Modifier.width(12.dp))
-            Icon(
-                imageVector = Icons.Filled.KeyboardArrowRight,
+            Spacer(Modifier.width(HfSpace.Md))
+            HfIcon(
+                icon = HfIcons.chevron,
                 contentDescription = null,
                 tint = if (emphasized) HfColors.OnChampagne else HfColors.MutedSlate,
-                modifier = Modifier.size(24.dp),
             )
         }
     }

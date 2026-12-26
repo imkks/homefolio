@@ -122,12 +122,35 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     val asOf: LocalDate = SampleData.DEFAULT_AS_OF
 
-    private val preferences = AppPreferences(application)
-    private val database = DatabaseFactory.create(application)
+    /**
+     * First async startup failure (Room/SQLCipher/DataStore), if any.
+     * Declared before every repository so their error callbacks can
+     * write it even if a collector fails during construction. The UI
+     * observes this and shows the startup error screen; without it,
+     * failures in root launch/stateIn collectors crash the process
+     * and bypass that screen entirely.
+     */
+    private val _startupError = MutableStateFlow<Throwable?>(null)
+    val startupError: StateFlow<Throwable?> = _startupError.asStateFlow()
+
+    /** First error wins; also persisted so the next launch can show it. */
+    private fun reportStartupError(error: Throwable) {
+        if (_startupError.value != null) return
+        _startupError.value = error
+        runCatching {
+            com.homefolio.app.CrashLog.record(getApplication(), error)
+        }
+    }
+
+    private val preferences = AppPreferences(application, onError = ::reportStartupError)
+    private val database = DatabaseFactory.createVerified(application) { step ->
+        com.homefolio.app.StartupCheckpoint.write(application, step)
+    }
     private val source = RoomPortfolioDataSource(
         db = database,
         isSample = preferences.prefs.map { it.isSample },
         scope = viewModelScope,
+        onError = ::reportStartupError,
     )
     private val portfolioRepository: PortfolioRepository =
         DefaultPortfolioRepository(source) { asOf }
@@ -136,6 +159,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         db = database,
         preferences = preferences,
         scope = viewModelScope,
+        onError = ::reportStartupError,
         onDeleteData = { plan ->
             val categories = plan.categories.toSet()
             source.wipe(categories)
@@ -155,6 +179,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     /** Null until prefs load; false = show first-run, true = go to Summary. */
     val onboarded: StateFlow<Boolean?> = preferences.prefs
         .map { it.onboarded }
+        .catchStartupError(::reportStartupError)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private var hideOnOpenApplied = false
@@ -166,29 +191,43 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     val hideAmountsOnOpen: StateFlow<Boolean> = _hideAmountsOnOpen.asStateFlow()
 
     init {
+        com.homefolio.app.StartupCheckpoint.write(
+            getApplication(), "holder_init",
+        )
+        // NOTE: collect privacyRepository.state, NOT the `privacy`
+        // property declared further down (~line 720). viewModelScope
+        // is Main.immediate, so this launch can run before that
+        // property is initialised; reading it then NPEs inside a root
+        // launch and crashes the app on every start. Guarded by
+        // InitOrderRegressionTest.
         viewModelScope.launch {
-            privacy.collect { state ->
-                if (state.feedConsent.state == ConsentState.GRANTED) {
-                    PriceRefreshWorker.schedule(getApplication())
-                }
-            }
-        }
-        viewModelScope.launch {
-            preferences.prefs.collect { prefs ->
-                _scope.value = if (prefs.scopeId == FAMILY_SCOPE_ID) {
-                    PanScope.Family
-                } else {
-                    runCatching { PanScope.PersonScope(UUID.fromString(prefs.scopeId)) }
-                        .getOrDefault(PanScope.Family)
-                }
-                _hideAmountsOnOpen.value = prefs.hideAmountsOnOpen
-                if (!hideOnOpenApplied) {
-                    hideOnOpenApplied = true
-                    if (prefs.hideAmountsOnOpen && !prefs.amountsHidden) {
-                        preferences.setAmountsHidden(true)
+            privacyRepository.state
+                .catchStartupError(::reportStartupError)
+                .collect { state ->
+                    if (state.feedConsent.state == ConsentState.GRANTED) {
+                        PriceRefreshWorker.schedule(getApplication())
                     }
                 }
-            }
+        }
+        viewModelScope.launch {
+            preferences.prefs
+                .catchStartupError(::reportStartupError)
+                .collect { prefs ->
+                    _scope.value = if (prefs.scopeId == FAMILY_SCOPE_ID) {
+                        PanScope.Family
+                    } else {
+                        runCatching {
+                            PanScope.PersonScope(UUID.fromString(prefs.scopeId))
+                        }.getOrDefault(PanScope.Family)
+                    }
+                    _hideAmountsOnOpen.value = prefs.hideAmountsOnOpen
+                    if (!hideOnOpenApplied) {
+                        hideOnOpenApplied = true
+                        if (prefs.hideAmountsOnOpen && !prefs.amountsHidden) {
+                            preferences.setAmountsHidden(true)
+                        }
+                    }
+                }
         }
     }
 
@@ -202,6 +241,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 is PanScope.PersonScope -> scope.personId.toString()
             }
         }
+        .catchStartupError(::reportStartupError)
         .stateIn(viewModelScope, SharingStarted.Eagerly, FAMILY_SCOPE_ID)
 
     fun selectScopeId(id: String) {
@@ -237,16 +277,19 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     // -------------------------------------------------------- portfolio
 
     val data: StateFlow<PortfolioData> = portfolioRepository.observeData()
+        .catchStartupError(::reportStartupError)
         .stateIn(viewModelScope, SharingStarted.Eagerly, source.current)
 
     /** False until Room first emits; screens show a loading state, not empty. */
     val loaded: StateFlow<Boolean> = source.currentFlow
         .map { it != null }
+        .catchStartupError(::reportStartupError)
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val snapshot: StateFlow<PortfolioSnapshot> = _scope
         .flatMapLatest { portfolioRepository.observeSnapshot(it) }
+        .catchStartupError(::reportStartupError)
         .stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
@@ -256,6 +299,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     /** Unscoped snapshot for holding detail (a holding is a holding). */
     val familySnapshot: StateFlow<PortfolioSnapshot> =
         portfolioRepository.observeSnapshot(PanScope.Family)
+            .catchStartupError(::reportStartupError)
             .stateIn(
                 viewModelScope,
                 SharingStarted.Eagerly,
@@ -695,6 +739,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     /** Shared hide-amounts state: Summary, Holdings, Detail, Tax, Privacy. */
     val amountsHidden: StateFlow<Boolean> = privacy
         .map { it.amountsMasked }
+        .catchStartupError(::reportStartupError)
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun setAmountsHidden(hidden: Boolean) {
@@ -1110,6 +1155,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     /** Persisted import history (survives restart), newest first. */
     val importBatches: StateFlow<List<ImportBatch>> = importRepository.observeBatches()
+        .catchStartupError(::reportStartupError)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _passwordPrompt = MutableStateFlow<PasswordPromptState?>(null)
