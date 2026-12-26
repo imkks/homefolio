@@ -481,3 +481,166 @@ class AnalyticsTest {
         assertBd("25", valuation.assetMix[1].sharePercent)
     }
 }
+
+class CorporateActionFifoTest {
+    @Test fun `split then bonus preserves each lot cost and fifo order`() {
+        // Lot A 10 @100 (2024-01), lot B 10 @120 (2024-02): cost 2200.
+        // Split 2:1 -> 20+20; bonus 1:2 -> 30+30. Total cost still 2200.
+        val events = listOf(
+            buy("10", "100", "2024-01-01"),
+            buy("10", "120", "2024-02-01"),
+            Split(meta("2024-03-01"), 2, 1),
+            Bonus(meta("2024-04-01"), 1, 2),
+        )
+        val holding = HoldingsProjector.project(events).holdings.single()
+        assertBd("60", holding.quantity)
+        assertBd("2200", holding.totalInvested)
+        assertEquals(2, holding.lots.size)
+        assertBd("30", holding.lots[0].quantityRemaining)
+        assertBd("1000", holding.lots[0].totalCostRemaining)
+        assertEquals(LocalDate.of(2024, 1, 1), holding.lots[0].acquiredDate)
+        assertBd("30", holding.lots[1].quantityRemaining)
+        assertBd("1200", holding.lots[1].totalCostRemaining)
+
+        // Sell 40 @50 = 2000: FIFO takes all of A (cost 1000) and 10 of
+        // B (cost 400); gain 600, remaining 20 invested 800.
+        val sold = HoldingsProjector.project(
+            events + sell("40", "50", "2024-06-01"),
+        )
+        val gain = sold.realizedGains.single()
+        assertBd("1400", gain.costBasisKnown)
+        assertBd("600", gain.gain)
+        assertEquals(2, gain.consumptions.size)
+        assertBd("30", gain.consumptions[0].quantity)
+        assertBd("1000", gain.consumptions[0].costBasis)
+        assertBd("10", gain.consumptions[1].quantity)
+        assertBd("400", gain.consumptions[1].costBasis)
+        assertBd("20", sold.holdings.single().quantity)
+        assertBd("800", sold.holdings.single().totalInvested)
+        assertTrue(sold.closedPositions.isEmpty())
+    }
+
+    @Test fun `reverse split and fractional bonus preserve total cost`() {
+        val reversed = HoldingsProjector.project(listOf(
+            buy("100", "10", "2024-01-01"),
+            Split(meta("2024-02-01"), 1, 10), // consolidation: 10 shares
+        )).holdings.single()
+        assertBd("10", reversed.quantity)
+        assertBd("1000", reversed.totalInvested)
+        assertBd("100", reversed.avgCost)
+
+        val fractional = HoldingsProjector.project(listOf(
+            buy("7", "90", "2024-01-01"), // cost 630
+            Bonus(meta("2024-02-01"), 1, 2), // 10.5 shares, cost still 630
+        )).holdings.single()
+        assertBd("10.5", fractional.quantity)
+        assertBd("630", fractional.totalInvested)
+        assertBd("60", fractional.avgCost)
+    }
+
+    @Test fun `bonus on unknown cost lot stays unknown not zero`() {
+        val holding = HoldingsProjector.project(listOf(
+            OpeningLot(meta("2024-01-01"), BigDecimal("10")),
+            Bonus(meta("2024-02-01"), 1, 1),
+        )).holdings.single()
+        assertBd("20", holding.quantity)
+        assertNull(holding.totalInvested)
+        assertBd("20", holding.unknownCostQuantity)
+    }
+}
+
+class ClosedPositionTest {
+    @Test fun `fully sold position is closed with realised gain`() {
+        val result = HoldingsProjector.project(listOf(
+            buy("10", "100", "2024-01-01"),
+            Bonus(meta("2024-02-01"), 1, 1), // 20 shares, cost 1000
+            sell("12", "80", "2024-03-01"), // proceeds 960, cost 600
+            sell("8", "70", "2024-04-01"), // proceeds 560, cost 400
+        ))
+        assertTrue(result.holdings.isEmpty())
+        val closed = result.closedPositions.single()
+        assertBd("20", closed.quantitySold)
+        assertBd("1520", closed.proceeds)
+        assertBd("1000", closed.costBasisKnown)
+        assertBd("0", closed.unknownCostQuantity)
+        assertBd("520", closed.realisedGain)
+        assertEquals(2, closed.sellCount)
+        assertEquals(LocalDate.of(2024, 3, 1), closed.firstSellDate)
+        assertEquals(LocalDate.of(2024, 4, 1), closed.lastSellDate)
+    }
+
+    @Test fun `partial sell and buy back are not closed`() {
+        val partial = HoldingsProjector.project(listOf(
+            buy("10", "100", "2024-01-01"),
+            sell("4", "150", "2024-06-01"),
+        ))
+        assertTrue(partial.closedPositions.isEmpty())
+        assertBd("6", partial.holdings.single().quantity)
+
+        val boughtBack = HoldingsProjector.project(listOf(
+            buy("10", "100", "2024-01-01"),
+            sell("10", "150", "2024-06-01"),
+            buy("5", "160", "2024-07-01"),
+        ))
+        assertTrue(boughtBack.closedPositions.isEmpty())
+        assertBd("5", boughtBack.holdings.single().quantity)
+        // The realised gain is still in the ledger history.
+        assertBd("500", boughtBack.realizedGains.single().gain)
+    }
+
+    @Test fun `transfer out to zero is not a realised closed position`() {
+        val result = HoldingsProjector.project(listOf(
+            buy("10", "100", "2024-01-01"),
+            TransferOut(meta("2024-02-01"), BigDecimal("10")),
+        ))
+        assertTrue(result.holdings.isEmpty())
+        assertTrue(result.closedPositions.isEmpty())
+    }
+
+    @Test fun `closed gain is null when cost or proceeds unknown`() {
+        val unknownCost = HoldingsProjector.project(listOf(
+            OpeningLot(meta("2024-01-01"), BigDecimal("10")),
+            sell("10", "150", "2024-06-01"),
+        )).closedPositions.single()
+        assertBd("1500", unknownCost.proceeds)
+        assertBd("10", unknownCost.unknownCostQuantity)
+        assertNull(unknownCost.realisedGain) // unknown, never proceeds-as-gain
+
+        val unknownProceeds = HoldingsProjector.project(listOf(
+            buy("10", "100", "2024-01-01"),
+            Sell(meta("2024-06-01"), BigDecimal("10")),
+        )).closedPositions.single()
+        assertNull(unknownProceeds.proceeds)
+        assertBd("1000", unknownProceeds.costBasisKnown)
+        assertNull(unknownProceeds.realisedGain)
+    }
+
+    @Test fun `oversell only position is closed with unknown gain`() {
+        val closed = HoldingsProjector.project(listOf(
+            sell("10", "150", "2024-06-01"),
+        )).closedPositions.single()
+        assertBd("10", closed.quantitySold)
+        assertBd("10", closed.unknownCostQuantity)
+        assertNull(closed.realisedGain)
+    }
+
+    @Test fun `closed positions sorted latest sale first`() {
+        val otherInstrument = UUID.randomUUID()
+        val result = HoldingsProjector.project(listOf(
+            buy("10", "100", "2024-01-01"),
+            sell("10", "150", "2024-03-01"),
+            Buy(
+                meta("2024-01-01", instrumentId = otherInstrument),
+                BigDecimal("5"), BigDecimal("200"),
+            ),
+            Sell(
+                meta("2024-05-01", instrumentId = otherInstrument),
+                BigDecimal("5"), BigDecimal("180"),
+            ),
+        ))
+        assertEquals(2, result.closedPositions.size)
+        assertEquals(otherInstrument, result.closedPositions[0].key.instrumentId)
+        assertBd("-100", result.closedPositions[0].realisedGain)
+        assertBd("500", result.closedPositions[1].realisedGain)
+    }
+}

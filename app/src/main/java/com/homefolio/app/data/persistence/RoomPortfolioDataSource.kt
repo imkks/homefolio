@@ -8,8 +8,11 @@ import com.homefolio.database.PriceEntity
 import com.homefolio.database.toDomain
 import com.homefolio.database.toEntity
 import com.homefolio.database.upsert
+import com.homefolio.feeds.NiftyBenchmark
 import com.homefolio.ledger.AppendResult
+import com.homefolio.ledger.DatedPrice
 import com.homefolio.ledger.PriceQuote
+import com.homefolio.ledger.SeriesPoint
 import com.homefolio.model.Account
 import com.homefolio.model.Instrument
 import com.homefolio.model.LedgerEvent
@@ -80,12 +83,26 @@ class RoomPortfolioDataSource(
         val events = parts[3] as List<com.homefolio.database.LedgerEventEntity>
         @Suppress("UNCHECKED_CAST")
         val prices = parts[4] as List<PriceEntity>
+        // Benchmark NAV observations live in the prices table under a
+        // fixed synthetic instrument id; they are not a holding and must
+        // not surface as an instrument or a latest price.
+        val holdingPrices = prices.filter { it.instrumentId != NiftyBenchmark.INSTRUMENT_ID }
         PortfolioData(
             people = people.map { it.toDomain() },
             accounts = accounts.map { it.toDomain() },
-            instruments = instruments.map { it.toDomain() },
+            instruments = instruments
+                .filter { it.id != NiftyBenchmark.INSTRUMENT_ID }
+                .map { it.toDomain() },
             events = events.map { it.toDomain() },
-            prices = latestQuotes(prices),
+            prices = latestQuotes(holdingPrices),
+            priceHistory = priceHistory(holdingPrices),
+            benchmarkHistory = prices
+                .filter { it.instrumentId == NiftyBenchmark.INSTRUMENT_ID }
+                .groupBy { it.asOf }
+                .map { (date, rows) ->
+                    SeriesPoint(date, rows.maxByOrNull { it.fetchedAt }!!.price)
+                }
+                .sortedBy { it.date },
             isSample = sample,
         )
     }.distinctUntilChanged()
@@ -307,6 +324,18 @@ class RoomPortfolioDataSource(
         db.instrumentDao().wipeAllInstruments()
         db.personDao().wipeAllPeople()
     }
+
+    /**
+     * Every stored observation, one per instrument/date (newest fetch wins
+     * across sources), for value history / TWR. No backfill: dates with no
+     * observation stay absent and render as gaps.
+     */
+    private fun priceHistory(prices: List<PriceEntity>): List<DatedPrice> =
+        prices.groupBy { it.instrumentId to it.asOf }
+            .map { (key, rows) ->
+                DatedPrice(key.first, key.second, rows.maxByOrNull { it.fetchedAt }!!.price)
+            }
+            .sortedWith(compareBy({ it.date }, { it.instrumentId.toString() }))
 
     /** Latest observation per instrument, with the prior observation as previous. */
     private fun latestQuotes(prices: List<PriceEntity>): Map<UUID, PriceQuote> =

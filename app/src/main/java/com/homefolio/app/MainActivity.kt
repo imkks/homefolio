@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
+import com.homefolio.app.feature.datahealth.DataHealthEntryRow
+import com.homefolio.app.feature.datahealth.DataHealthScreen
 import com.homefolio.app.feature.detail.HoldingDetailScreen
 import com.homefolio.app.feature.firstrun.FirstRunScreen
 import com.homefolio.app.feature.holdings.HoldingsScreen
@@ -202,6 +204,7 @@ private sealed interface Route {
     data object Privacy : Route
     data object Settings : Route
     data object Licences : Route
+    data object DataHealth : Route
 }
 
 @Composable
@@ -358,11 +361,21 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                 Route.Licences -> ScaffoldWithNav(Tab.More, { route = Route.Main(it) }) {
                     LicencesScreen(onBack = { route = Route.Settings })
                 }
+                Route.DataHealth -> ScaffoldWithNav(Tab.More, { route = Route.Main(it) }) {
+                    DataHealthScreen(
+                        state = state,
+                        onBack = { route = Route.Main(Tab.More) },
+                        onHoldingClick = { route = Route.Detail(it) },
+                        onOpenSettings = { route = Route.Settings },
+                        onOpenHoldings = { route = Route.Main(Tab.Holdings) },
+                    )
+                }
                 is Route.Main -> ScaffoldWithNav(r.tab, { route = Route.Main(it) }) {
                     when (r.tab) {
                         Tab.Summary -> SummaryScreen(
                             state = state,
                             onReviewIncomplete = { route = Route.Main(Tab.Holdings) },
+                            onOpenDataHealth = { route = Route.DataHealth },
                         )
                         Tab.Holdings -> HoldingsScreen(
                             state = state,
@@ -373,6 +386,8 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                             onReviewReady = { route = Route.ImportReview },
                         )
                         Tab.More -> MorePlaceholder(
+                            state = state,
+                            onDataHealth = { route = Route.DataHealth },
                             onSettings = { route = Route.Settings },
                             onTax = { route = Route.Tax },
                             onPrivacy = { route = Route.Privacy },
@@ -435,6 +450,8 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
 
 @Composable
 private fun MorePlaceholder(
+    state: HomefolioStateHolder,
+    onDataHealth: () -> Unit,
     onSettings: () -> Unit,
     onTax: () -> Unit,
     onPrivacy: () -> Unit,
@@ -448,6 +465,7 @@ private fun MorePlaceholder(
         ScreenHeader(title = "More", showArchMark = true)
         Hairline()
         Column(Modifier.padding(horizontal = HfShape.PageMargin)) {
+            DataHealthEntryRow(state = state, onClick = onDataHealth)
             MoreRow(
                 HfIcons.settings,
                 "Settings",

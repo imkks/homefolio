@@ -1,0 +1,667 @@
+package com.homefolio.app.feature.datahealth
+
+import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.ledger.Holding
+import com.homefolio.ledger.HoldingsProjector
+import com.homefolio.model.AssetClass
+import com.homefolio.model.Bonus
+import com.homefolio.model.Buy
+import com.homefolio.model.Dividend
+import com.homefolio.model.Fee
+import com.homefolio.model.Instrument
+import com.homefolio.model.Interest
+import com.homefolio.model.LedgerEvent
+import com.homefolio.model.OpeningLot
+import com.homefolio.model.PanScope
+import com.homefolio.model.QualityReason
+import com.homefolio.model.Sell
+import com.homefolio.model.Split
+import com.homefolio.model.TransferIn
+import com.homefolio.model.TransferOut
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import java.util.UUID
+
+/**
+ * Data Health centre: pure logic (no Android, no Compose, no I/O).
+ *
+ * Aggregates everything that makes a total, gain or tax figure less than
+ * exact into grouped, tappable items: unknown purchase cost, unknown
+ * purchase date, missing price, stale price, mutual funds with no tax
+ * classification, possible duplicate entries and missing identifiers.
+ * This is the screen behind the Summary quality row (feature-gap §1:
+ * "Quality screen aggregating missing price/cost, stale, mismatch").
+ *
+ * Locked rules inherited from the rest of the app:
+ * - unknown cost/date/price is `null`, never zero — an item here is the
+ *   honest alternative to silently counting it as ₹0;
+ * - nothing is guessed: a mutual fund with no recorded tax classification
+ *   is listed as unclassified, not assumed equity-oriented or specified;
+ * - a duplicate is only ever "possible" — two identical SIP instalments
+ *   on one day are legitimate, so the item asks, it never deletes.
+ *
+ * Crash-safety: every lookup tolerates a missing instrument/account/
+ * person row (falls back to a plain label), blank identifier strings
+ * count as missing, and no division or force-unwrap happens anywhere.
+ */
+
+/** One review group. Declaration order is display order. */
+enum class DataHealthKind(
+    val title: String,
+    /** One plain sentence under the group heading. Sentence case. */
+    val explanation: String,
+) {
+    UNKNOWN_COST(
+        title = "Purchase cost unknown",
+        explanation = "Gain and tax leave these out. They are never counted as ₹0.",
+    ),
+    UNKNOWN_DATE(
+        title = "Purchase date unknown",
+        explanation = "Holding period and tax term cannot be worked out without a date.",
+    ),
+    MISSING_PRICE(
+        title = "No current price",
+        explanation = "These holdings are left out of net worth until a price is known.",
+    ),
+    STALE_PRICE(
+        title = "Price may be stale",
+        explanation = "The value uses the last known price. Refresh prices to update it.",
+    ),
+    UNCLASSIFIED_MF_TAX(
+        title = "Fund tax class not confirmed",
+        explanation = "Tax treats these as other mutual funds until the fund " +
+            "category is confirmed.",
+    ),
+    POSSIBLE_DUPLICATE(
+        title = "Possible duplicates",
+        explanation = "Entries that look the same twice. Check before removing " +
+            "anything — identical instalments can be genuine.",
+    ),
+    MISSING_IDENTIFIER(
+        title = "Missing identifiers",
+        explanation = "Without an ISIN, scheme code or symbol, prices and " +
+            "statements cannot be matched reliably.",
+    ),
+    OTHER_INCOMPLETE(
+        title = "Other incomplete holdings",
+        explanation = "Something in the ledger needs a closer look before " +
+            "these figures are exact.",
+    ),
+}
+
+/** Where tapping an item should go. The screen maps these to callbacks. */
+sealed interface DataHealthTarget {
+    /** Holding detail, using the same "instrumentId|accountId" identity
+     *  as [com.homefolio.app.ui.state.HomefolioStateHolder.holdingId]. */
+    data class Holding(val holdingId: String) : DataHealthTarget
+
+    /** Settings, where people and accounts (and their masked
+     *  identifiers) are edited. */
+    data object AccountSettings : DataHealthTarget
+
+    /** Holdings list — the fallback when the entry belongs to a holding
+     *  that is no longer open, so detail would have nothing to show. */
+    data object HoldingsList : DataHealthTarget
+}
+
+data class DataHealthItem(
+    /** Stable, unique within a report; safe as a lazy-list key. */
+    val id: String,
+    val kind: DataHealthKind,
+    /** Holding or account name. Never a raw identifier. */
+    val title: String,
+    /** "Person · account · ••••••4821" style context, masked only. */
+    val context: String?,
+    /** Plain-words detail. Carries no amounts, so it is safe to show
+     *  while amounts are hidden. */
+    val detail: String,
+    /** Where the fix happens, in plain words. */
+    val fixHint: String,
+    val target: DataHealthTarget,
+    val instrumentId: UUID? = null,
+    val accountId: UUID? = null,
+    /** Quantity affected (unknown-cost units, duplicate quantity).
+     *  An amount for privacy purposes: mask it when amounts are hidden. */
+    val quantityAffected: BigDecimal? = null,
+    val quantityTotal: BigDecimal? = null,
+    /** Open lots affected, where that is the natural count. */
+    val lotCount: Int? = null,
+    /** Price date for stale items; null when the price has no date. */
+    val priceAsOf: LocalDate? = null,
+    /** Age of the price in days; negative means future-dated. */
+    val priceAgeDays: Long? = null,
+    /** Entry date for duplicate clusters; null when unknown. */
+    val eventDate: LocalDate? = null,
+    /** Entries in a duplicate cluster. */
+    val entryCount: Int? = null,
+)
+
+data class DataHealthGroup(
+    val kind: DataHealthKind,
+    val items: List<DataHealthItem>,
+) {
+    val count: Int get() = items.size
+}
+
+data class DataHealthReport(
+    val asOf: LocalDate,
+    /** Non-empty groups only, in [DataHealthKind] order. */
+    val groups: List<DataHealthGroup>,
+    /** Open holdings checked in this scope. */
+    val holdingsChecked: Int,
+    /** Distinct open holdings with at least one item. */
+    val holdingsAffected: Int,
+    /**
+     * Open holdings whose invested, value or gain cannot be stated in
+     * full: unknown cost, unknown date, missing price, or another
+     * incomplete quality reason. Tax-class, identifier, stale-price and
+     * duplicate items alone do not make a holding incomplete.
+     */
+    val incompleteHoldings: Int,
+    val isSample: Boolean,
+) {
+    val totalItems: Int get() = groups.sumOf { it.count }
+    val isAllClear: Boolean get() = totalItems == 0
+
+    fun countOf(kind: DataHealthKind): Int =
+        groups.firstOrNull { it.kind == kind }?.count ?: 0
+}
+
+object DataHealth {
+
+    /**
+     * A price older than this many calendar days is stale. Matches the
+     * feeds staleness policy (fresh within 2 days; weekends and holidays
+     * make a 1–2 day old price normal).
+     */
+    const val DEFAULT_STALE_AFTER_DAYS: Long = 2
+
+    /**
+     * Compute the report for [data] in [scope].
+     *
+     * @param asOf projection date — pass the same date the snapshot uses
+     *   (`state.asOf`) so health, holdings and detail agree.
+     * @param today date staleness is measured against; defaults to
+     *   [asOf]. The screen passes the real IST date for live data (and
+     *   [asOf] for sample data, whose prices are pinned to it).
+     * @param taxClassifiedInstrumentIds instruments whose mutual-fund
+     *   tax class (equity-oriented / specified / other) has been
+     *   confirmed. There is no classification store yet (feature-gap
+     *   §5: every MF currently maps to MF_OTHER), so the default empty
+     *   set honestly lists every open mutual fund; the tax stream can
+     *   pass the confirmed set here when it lands, with no UI change.
+     * @param staleAfterDays price age beyond which a price is stale.
+     */
+    fun compute(
+        data: PortfolioData,
+        asOf: LocalDate,
+        scope: PanScope = PanScope.Family,
+        today: LocalDate = asOf,
+        taxClassifiedInstrumentIds: Set<UUID> = emptySet(),
+        staleAfterDays: Long = DEFAULT_STALE_AFTER_DAYS,
+    ): DataHealthReport {
+        val instruments = data.instrumentsById
+        val accounts = data.accountsById
+        val people = data.peopleById
+
+        val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = scope)
+        val holdings = projection.holdings
+
+        fun instrumentOf(holding: Holding): Instrument? =
+            instruments[holding.key.instrumentId]
+
+        fun titleOf(holding: Holding): String =
+            instrumentOf(holding)?.name?.takeIf { it.isNotBlank() } ?: "Unknown holding"
+
+        fun contextOf(holding: Holding): String? {
+            val account = accounts[holding.key.accountId]
+            val personId = holding.key.personId ?: account?.personId
+            return listOfNotNull(
+                personId?.let { people[it]?.displayName?.takeIf { name -> name.isNotBlank() } },
+                account?.label?.takeIf { it.isNotBlank() },
+                account?.identifierMasked?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ").takeIf { it.isNotEmpty() }
+        }
+
+        fun holdingIdOf(holding: Holding): String =
+            "${holding.key.instrumentId}|${holding.key.accountId}"
+
+        fun item(
+            kind: DataHealthKind,
+            holding: Holding,
+            detail: String,
+            fixHint: String,
+            quantityAffected: BigDecimal? = null,
+            quantityTotal: BigDecimal? = null,
+            lotCount: Int? = null,
+            priceAsOf: LocalDate? = null,
+            priceAgeDays: Long? = null,
+        ): DataHealthItem = DataHealthItem(
+            id = "${kind.name}:${holdingIdOf(holding)}:${holding.key.personId}",
+            kind = kind,
+            title = titleOf(holding),
+            context = contextOf(holding),
+            detail = detail,
+            fixHint = fixHint,
+            target = DataHealthTarget.Holding(holdingIdOf(holding)),
+            instrumentId = holding.key.instrumentId,
+            accountId = holding.key.accountId,
+            quantityAffected = quantityAffected,
+            quantityTotal = quantityTotal,
+            lotCount = lotCount,
+            priceAsOf = priceAsOf,
+            priceAgeDays = priceAgeDays,
+        )
+
+        val items = mutableListOf<DataHealthItem>()
+        val affectedKeys = mutableSetOf<String>()
+        val incompleteKeys = mutableSetOf<String>()
+
+        fun add(healthItem: DataHealthItem, holding: Holding, incomplete: Boolean) {
+            items += healthItem
+            val key = holdingIdOf(holding) + "|" + holding.key.personId
+            affectedKeys += key
+            if (incomplete) incompleteKeys += key
+        }
+
+        for (holding in holdings) {
+            val instrument = instrumentOf(holding)
+            val assetClass = instrument?.assetClass ?: AssetClass.OTHER
+
+            // Unknown purchase cost: some open quantity has no cost.
+            if (holding.unknownCostQuantity.signum() > 0) {
+                add(
+                    item(
+                        kind = DataHealthKind.UNKNOWN_COST,
+                        holding = holding,
+                        detail = if (holding.knownCostQuantity.signum() > 0) {
+                            "Part of this holding has no purchase cost, so its " +
+                                "invested amount and gain are shown as —."
+                        } else {
+                            "This holding has no purchase cost, so its invested " +
+                                "amount and gain are shown as —."
+                        },
+                        fixHint = "Open the holding and edit the entry to add its cost.",
+                        quantityAffected = holding.unknownCostQuantity,
+                        quantityTotal = holding.quantity,
+                    ),
+                    holding,
+                    incomplete = true,
+                )
+            }
+
+            // Unknown purchase date: an open lot has no acquisition date.
+            val undatedLots = holding.lots.count { it.acquiredDate == null }
+            if (undatedLots > 0) {
+                add(
+                    item(
+                        kind = DataHealthKind.UNKNOWN_DATE,
+                        holding = holding,
+                        detail = if (undatedLots == 1) {
+                            "One lot has no purchase date."
+                        } else {
+                            "$undatedLots lots have no purchase date."
+                        },
+                        fixHint = "Open the holding and edit the entry to add its date.",
+                        lotCount = undatedLots,
+                    ),
+                    holding,
+                    incomplete = true,
+                )
+            }
+
+            // Price: missing, unusable, undated, future-dated or stale.
+            val quote = data.prices[holding.key.instrumentId]
+            when {
+                quote == null || quote.pricePerUnit.signum() <= 0 -> add(
+                    item(
+                        kind = DataHealthKind.MISSING_PRICE,
+                        holding = holding,
+                        detail = "No usable price is known, so this holding is " +
+                            "left out of net worth.",
+                        fixHint = "Refresh prices from Summary, or check the " +
+                            "identifier below so the price can be matched.",
+                    ),
+                    holding,
+                    incomplete = true,
+                )
+
+                quote.asOfDate == null -> add(
+                    item(
+                        kind = DataHealthKind.STALE_PRICE,
+                        holding = holding,
+                        detail = "The price has no date, so its age is unknown.",
+                        fixHint = "Refresh prices from Summary.",
+                    ),
+                    holding,
+                    incomplete = false,
+                )
+
+                else -> {
+                    val ageDays = ChronoUnit.DAYS.between(quote.asOfDate, today)
+                    if (ageDays < 0 || ageDays > staleAfterDays) {
+                        add(
+                            item(
+                                kind = DataHealthKind.STALE_PRICE,
+                                holding = holding,
+                                detail = when {
+                                    ageDays < 0 ->
+                                        "The price is dated in the future, so it " +
+                                            "may be wrong."
+                                    ageDays > 7 ->
+                                        "The price is $ageDays days old, too old " +
+                                            "to treat as current."
+                                    else ->
+                                        "The price is $ageDays days old."
+                                },
+                                fixHint = "Refresh prices from Summary.",
+                                priceAsOf = quote.asOfDate,
+                                priceAgeDays = ageDays,
+                            ),
+                            holding,
+                            incomplete = false,
+                        )
+                    }
+                }
+            }
+
+            // Mutual fund with no confirmed tax classification.
+            if (assetClass == AssetClass.MUTUAL_FUND &&
+                holding.key.instrumentId !in taxClassifiedInstrumentIds
+            ) {
+                add(
+                    item(
+                        kind = DataHealthKind.UNCLASSIFIED_MF_TAX,
+                        holding = holding,
+                        detail = "Whether this fund is equity-oriented, " +
+                            "specified or other is not confirmed, so tax " +
+                            "uses the other-fund treatment.",
+                        fixHint = "Confirm the fund category when tax " +
+                            "classification is available.",
+                    ),
+                    holding,
+                    incomplete = false,
+                )
+            }
+
+            // Missing market identifier, where one is expected. NPS, EPF,
+            // PPF, deposits and cash are identified by account, not by a
+            // market code, so they are not listed here.
+            val identifierMissing = when (assetClass) {
+                AssetClass.MUTUAL_FUND ->
+                    instrument?.isin.isNullOrBlank() && instrument?.schemeCode.isNullOrBlank()
+                AssetClass.EQUITY, AssetClass.SGB ->
+                    instrument?.isin.isNullOrBlank() && instrument?.symbol.isNullOrBlank()
+                else -> false
+            }
+            if (identifierMissing) {
+                add(
+                    item(
+                        kind = DataHealthKind.MISSING_IDENTIFIER,
+                        holding = holding,
+                        detail = when (assetClass) {
+                            AssetClass.MUTUAL_FUND ->
+                                "No ISIN or scheme code is recorded for this fund."
+                            else ->
+                                "No ISIN or exchange symbol is recorded for " +
+                                    "this holding."
+                        },
+                        fixHint = "Re-import a statement that carries the " +
+                            "identifier, or check the holding name matches it.",
+                    ),
+                    holding,
+                    incomplete = false,
+                )
+            }
+
+            // Anything else the projection flagged as incomplete and the
+            // groups above do not already explain.
+            val otherReasons = holding.quality.reasons - setOf(
+                QualityReason.UNKNOWN_COST,
+                QualityReason.UNKNOWN_DATE,
+                QualityReason.MISSING_PRICE,
+                QualityReason.STALE_PRICE,
+                QualityReason.DUPLICATE_SUSPECTED,
+                QualityReason.MANUAL_ENTRY,
+            )
+            if (otherReasons.isNotEmpty()) {
+                add(
+                    item(
+                        kind = DataHealthKind.OTHER_INCOMPLETE,
+                        holding = holding,
+                        detail = otherReasons
+                            .sortedBy { it.name }
+                            .joinToString(", ") { reason ->
+                                when (reason) {
+                                    QualityReason.OVERSOLD ->
+                                        "more was sold than the ledger holds"
+                                    QualityReason.UNRECONCILED ->
+                                        "not reconciled with a statement"
+                                    QualityReason.CORPORATE_ACTION_UNAPPLIED ->
+                                        "a split or bonus has not been applied"
+                                    else -> "details need checking"
+                                }
+                            }
+                            .replaceFirstChar { it.uppercase() } + ".",
+                        fixHint = "Open the holding and check its lots and events.",
+                    ),
+                    holding,
+                    incomplete = true,
+                )
+            }
+        }
+
+        // Accounts holding open positions but carrying no masked
+        // identifier: statements cannot be matched to them reliably.
+        val openAccountIds = holdings.map { it.key.accountId }.toSet()
+        for (accountId in openAccountIds) {
+            val account = accounts[accountId] ?: continue
+            if (!account.identifierMasked.isNullOrBlank()) continue
+            val owner = people[account.personId]?.displayName
+                ?.takeIf { it.isNotBlank() }
+            items += DataHealthItem(
+                id = "${DataHealthKind.MISSING_IDENTIFIER.name}:account:$accountId",
+                kind = DataHealthKind.MISSING_IDENTIFIER,
+                title = account.label.takeIf { it.isNotBlank() } ?: "Unknown account",
+                context = owner,
+                detail = "No masked folio or account identifier is recorded " +
+                    "for this account.",
+                fixHint = "Add the masked identifier in Settings, under Accounts.",
+                target = DataHealthTarget.AccountSettings,
+                accountId = accountId,
+            )
+        }
+
+        // Possible duplicates among the effective (non-reversed) entries
+        // the projection actually applied.
+        items += duplicateItems(
+            events = projection.appliedEvents,
+            holdings = holdings,
+            titleOf = { instrumentId ->
+                instruments[instrumentId]?.name?.takeIf { it.isNotBlank() }
+                    ?: "Unknown holding"
+            },
+            contextOf = { event ->
+                val account = accounts[event.meta.accountId]
+                val personId = event.meta.personId ?: account?.personId
+                listOfNotNull(
+                    personId?.let {
+                        people[it]?.displayName?.takeIf { name -> name.isNotBlank() }
+                    },
+                    account?.label?.takeIf { it.isNotBlank() },
+                    account?.identifierMasked?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ").takeIf { it.isNotEmpty() }
+            },
+            markAffected = { holding ->
+                affectedKeys += holdingIdOf(holding) + "|" + holding.key.personId
+            },
+        )
+
+        val groups = DataHealthKind.entries.mapNotNull { kind ->
+            val groupItems = items
+                .filter { it.kind == kind }
+                .sortedWith(
+                    compareBy<DataHealthItem> { it.title.lowercase() }
+                        .thenBy { it.context.orEmpty().lowercase() }
+                        .thenBy { it.id },
+                )
+            if (groupItems.isEmpty()) null else DataHealthGroup(kind, groupItems)
+        }
+
+        return DataHealthReport(
+            asOf = asOf,
+            groups = groups,
+            holdingsChecked = holdings.size,
+            holdingsAffected = affectedKeys.size,
+            incompleteHoldings = incompleteKeys.size,
+            isSample = data.isSample,
+        )
+    }
+
+    /**
+     * Two duplicate signals, one item per cluster:
+     * 1. the same dedup identity (`dedupKey#occurrenceIndex`) twice —
+     *    an import that slipped past dedup;
+     * 2. entries identical in account, instrument, person, type, date,
+     *    quantity and amount under different identities — a manual
+     *    double entry, or genuinely identical instalments.
+     * Undated entries only match on signal 1: without a date, identical
+     * amounts are too weak a signal to list.
+     */
+    private fun duplicateItems(
+        events: List<LedgerEvent>,
+        holdings: List<Holding>,
+        titleOf: (UUID) -> String,
+        contextOf: (LedgerEvent) -> String?,
+        markAffected: (Holding) -> Unit,
+    ): List<DataHealthItem> {
+        val openByKey = holdings.associateBy {
+            Triple(it.key.accountId, it.key.instrumentId, it.key.personId)
+        }
+        // A holding recorded without a person still matches an entry
+        // attributed to the account owner, and vice versa.
+        fun openHoldingFor(event: LedgerEvent): Holding? =
+            openByKey[Triple(event.meta.accountId, event.meta.instrumentId, event.meta.personId)]
+                ?: holdings.firstOrNull {
+                    it.key.accountId == event.meta.accountId &&
+                        it.key.instrumentId == event.meta.instrumentId
+                }
+
+        val clusters = mutableListOf<List<LedgerEvent>>()
+        val clusteredIds = mutableSetOf<UUID>()
+
+        // Signal 1: identical dedup identity.
+        events
+            .filter { it.meta.dedupIdentity != null }
+            .groupBy { it.meta.dedupIdentity }
+            .values
+            .filter { it.size > 1 }
+            .forEach { cluster ->
+                clusters += cluster
+                cluster.forEach { clusteredIds += it.id }
+            }
+
+        // Signal 2: identical dated entries not already clustered.
+        // Entries sharing one dedup key with distinct occurrence indexes
+        // are exempt: the source already vouched they are genuinely
+        // identical instalments, not the same entry twice.
+        events
+            .filter { it.id !in clusteredIds && it.meta.businessDate != null }
+            .groupBy { duplicateSignature(it) }
+            .values
+            .filter { cluster ->
+                cluster.size > 1 && !(
+                    cluster.all { it.meta.dedupKey != null } &&
+                        cluster.map { it.meta.dedupKey }.distinct().size == 1
+                    )
+            }
+            .forEach { cluster -> clusters += cluster }
+
+        return clusters.map { cluster ->
+            val first = cluster.first()
+            val holding = openHoldingFor(first)
+            if (holding != null) markAffected(holding)
+            val quantity = quantityOf(first)
+            DataHealthItem(
+                id = "${DataHealthKind.POSSIBLE_DUPLICATE.name}:" +
+                    cluster.map { it.id.toString() }.sorted().joinToString(","),
+                kind = DataHealthKind.POSSIBLE_DUPLICATE,
+                title = titleOf(first.meta.instrumentId),
+                context = contextOf(first),
+                detail = "${cluster.size} identical ${entryLabel(first)} entries" +
+                    (first.meta.businessDate?.let { " on the same date" } ?: "") +
+                    " are in the ledger.",
+                fixHint = "Open the holding and remove one entry if it is " +
+                    "the same transaction twice.",
+                target = if (holding != null) {
+                    DataHealthTarget.Holding(
+                        "${holding.key.instrumentId}|${holding.key.accountId}",
+                    )
+                } else {
+                    DataHealthTarget.HoldingsList
+                },
+                instrumentId = first.meta.instrumentId,
+                accountId = first.meta.accountId,
+                quantityAffected = quantity,
+                eventDate = first.meta.businessDate,
+                entryCount = cluster.size,
+            )
+        }
+    }
+
+    /** Identity of an entry for fuzzy duplicate matching. Amounts are
+     *  compared by value, so 100.0 and 100.00 match. */
+    private fun duplicateSignature(event: LedgerEvent): String {
+        fun norm(value: BigDecimal?): String =
+            value?.stripTrailingZeros()?.toPlainString() ?: "unknown"
+        val amount = when (event) {
+            is Buy -> event.resolvedTotalCost?.amount
+            is Sell -> event.resolvedProceeds?.amount
+            is OpeningLot -> event.resolvedTotalCost?.amount
+            is TransferIn -> event.resolvedTotalCost?.amount
+            is Dividend -> event.amount.amount
+            is Interest -> event.amount.amount
+            is Fee -> event.amount.amount
+            else -> null
+        }
+        val ratio = when (event) {
+            is Split -> "${event.ratioNumerator}/${event.ratioDenominator}"
+            is Bonus -> "${event.ratioNumerator}/${event.ratioDenominator}"
+            else -> ""
+        }
+        return listOf(
+            event::class.simpleName.orEmpty(),
+            event.meta.accountId.toString(),
+            event.meta.instrumentId.toString(),
+            event.meta.personId?.toString().orEmpty(),
+            event.meta.businessDate?.toString().orEmpty(),
+            norm(quantityOf(event)),
+            norm(amount),
+            ratio,
+        ).joinToString("|")
+    }
+
+    private fun quantityOf(event: LedgerEvent): BigDecimal? = when (event) {
+        is Buy -> event.quantity
+        is Sell -> event.quantity
+        is OpeningLot -> event.quantity
+        is TransferIn -> event.quantity
+        is TransferOut -> event.quantity
+        else -> null
+    }
+
+    private fun entryLabel(event: LedgerEvent): String = when (event) {
+        is Buy -> "purchase"
+        is Sell -> "sale"
+        is OpeningLot -> "opening lot"
+        is TransferIn -> "transfer in"
+        is TransferOut -> "transfer out"
+        is Dividend -> "dividend"
+        is Interest -> "interest"
+        is Fee -> "fee"
+        is Split -> "split"
+        is Bonus -> "bonus"
+        else -> "ledger"
+    }
+}

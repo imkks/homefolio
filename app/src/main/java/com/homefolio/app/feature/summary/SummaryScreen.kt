@@ -86,6 +86,10 @@ import java.math.RoundingMode
 fun SummaryScreen(
     state: HomefolioStateHolder,
     onReviewIncomplete: () -> Unit,
+    // Data Health centre entry from the quality row below. Defaults to
+    // the holdings review so the row is never a dead button before the
+    // shell wires the Data health route.
+    onOpenDataHealth: () -> Unit = onReviewIncomplete,
 ) {
     val data by state.data.collectAsState()
     val snapshot by state.snapshot.collectAsState()
@@ -101,6 +105,19 @@ fun SummaryScreen(
 
     val scopeName = state.scopeName(data, scope)
     val series = remember(data, scope, range) { state.investedSeries(data, scope, range) }
+
+    // Value history + TWR + benchmark, derived off the main thread.
+    // Crash-safety: a failure leaves the previous analytics (or the
+    // invested chart fallback) on screen, never a crashed Summary.
+    var analytics by remember { mutableStateOf<SummaryAnalytics?>(null) }
+    LaunchedEffect(data, scope, range, snapshot.asOf) {
+        val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                SummaryAnalyticsBuilder.build(data, scope, range, snapshot.asOf)
+            }.getOrNull()
+        }
+        if (built != null) analytics = built
+    }
 
     // The figure tweens between scopes in 300ms; first paint shows the
     // real value at once, and hidden amounts never animate.
@@ -217,7 +234,9 @@ fun SummaryScreen(
                     text = {
                         Text(
                             text = "Homefolio downloads bulk public files — AMFI " +
-                                "mutual fund NAVs and NSE closing prices. Nothing " +
+                                "mutual fund NAVs and NSE closing prices — plus " +
+                                "Nifty 50 benchmark history under one fixed public " +
+                                "scheme code, the same for every user. Nothing " +
                                 "about you is sent: no PAN, holdings or amounts. " +
                                 "Every request is listed in Privacy centre. " +
                                 "Per-holding lookups stay off unless you turn " +
@@ -321,24 +340,84 @@ fun SummaryScreen(
                             )
                         }
                         Spacer(Modifier.height(HfSpace.Xl))
-                        LineChart(
-                            points = series,
-                            contentDescription = "Invested over $range, " +
-                                if (amountsHidden) {
-                                    "amounts hidden"
-                                } else {
-                                    "now ${snapshot.invested.moneyText()} invested"
-                                },
-                        )
-                        Spacer(Modifier.height(HfSpace.Sm))
-                        Text(
-                            text = "Invested over time · prices as of ${snapshot.asOf.dateText()}",
-                            style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                        )
+                        // Never show another scope/range's figures while
+                        // the current ones are being derived.
+                        val currentAnalytics = analytics
+                            ?.takeIf { it.scope == scope && it.range == range }
+                        if (currentAnalytics != null && currentAnalytics.hasValueChart) {
+                            ValueChart(
+                                points = currentAnalytics.valuePoints,
+                                benchmark = currentAnalytics.benchmarkScaled,
+                                contentDescription = "Portfolio value over " +
+                                    "${currentAnalytics.range}, " +
+                                    if (amountsHidden) {
+                                        "amounts hidden"
+                                    } else {
+                                        "now ${snapshot.netWorth.moneyText()}"
+                                    } +
+                                    if (currentAnalytics.hasGaps) {
+                                        ". Gaps where no price was stored."
+                                    } else {
+                                        ""
+                                    },
+                            )
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                LegendDot(HfColors.Champagne)
+                                Spacer(Modifier.width(HfSpace.Sm))
+                                Text(
+                                    text = "Your portfolio",
+                                    style = HfTextStyles.Caption.copy(
+                                        color = HfColors.Secondary,
+                                    ),
+                                )
+                                if (currentAnalytics.benchmarkScaled.isNotEmpty()) {
+                                    Spacer(Modifier.width(HfSpace.Lg))
+                                    LegendDot(HfColors.SegmentSlate)
+                                    Spacer(Modifier.width(HfSpace.Sm))
+                                    Text(
+                                        text = "Nifty 50 proxy",
+                                        style = HfTextStyles.Caption.copy(
+                                            color = HfColors.Secondary,
+                                        ),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(HfSpace.Xs))
+                            Text(
+                                text = "Portfolio value from stored prices · " +
+                                    "${currentAnalytics.from.dateShortText()} – " +
+                                    "${currentAnalytics.to.dateShortText()}" +
+                                    if (currentAnalytics.hasGaps) {
+                                        " · gaps where no price was stored"
+                                    } else {
+                                        ""
+                                    },
+                                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                            )
+                        } else {
+                            // Not enough stored price history yet: the
+                            // invested line is the honest chart, labelled so.
+                            LineChart(
+                                points = series,
+                                contentDescription = "Invested over $range, " +
+                                    if (amountsHidden) {
+                                        "amounts hidden"
+                                    } else {
+                                        "now ${snapshot.invested.moneyText()} invested"
+                                    },
+                            )
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            Text(
+                                text = "Invested over time · value history builds " +
+                                    "as prices are stored",
+                                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                            )
+                        }
                         Spacer(Modifier.height(HfSpace.Md))
                         Hairline()
                         RangeSelector(
-                            options = listOf("1M", "6M", "1Y", "All"),
+                            options = SummaryAnalyticsBuilder.RANGES,
                             selected = range,
                             onSelect = { range = it },
                         )
@@ -402,6 +481,87 @@ fun SummaryScreen(
                             },
                             valueSerif = false,
                         )
+                    }
+
+                    // Performance: TWR vs Nifty 50 proxy over the selected
+                    // range, aligned to the same actual window. Unknown
+                    // stays "—" with the reason in plain words below.
+                    SectionCard(
+                        modifier = Modifier.hfEntrance(delayMillis = 60),
+                        contentPadding = PaddingValues(
+                            horizontal = HfSpace.CardPadding,
+                            vertical = HfSpace.Sm,
+                        ),
+                    ) {
+                        val perf = analytics
+                            ?.takeIf { it.scope == scope && it.range == range }
+                        val twrRate = perf?.twr?.rate
+                        val benchmarkRate = perf?.benchmark?.rate
+                        val excessRate = perf?.excess
+                        Spacer(Modifier.height(HfSpace.Md))
+                        SectionHeader("Performance · ${perf?.range ?: range}")
+                        KeyValueRow(
+                            label = "Your portfolio (time-weighted)",
+                            value = twrRate
+                                ?.multiply(BigDecimal(100))
+                                .percentPointsText(hidden = amountsHidden),
+                            valueColor = when {
+                                twrRate == null -> HfColors.Ivory
+                                twrRate.signum() < 0 -> HfColors.LossRose
+                                else -> HfColors.Champagne
+                            },
+                        )
+                        Hairline()
+                        KeyValueRow(
+                            label = "Nifty 50 proxy",
+                            value = benchmarkRate
+                                ?.multiply(BigDecimal(100))
+                                .percentPointsText(hidden = amountsHidden),
+                            valueColor = when {
+                                benchmarkRate == null -> HfColors.Ivory
+                                benchmarkRate.signum() < 0 -> HfColors.LossRose
+                                else -> HfColors.Champagne
+                            },
+                        )
+                        Hairline()
+                        KeyValueRow(
+                            label = "Difference",
+                            value = if (amountsHidden) {
+                                "•••••"
+                            } else {
+                                excessRate
+                                    ?.multiply(BigDecimal(100))
+                                    .percentPointsText()
+                                    .let { if (it == "—") it else it.removeSuffix("%") + " pts" }
+                            },
+                            valueColor = when {
+                                excessRate == null -> HfColors.Ivory
+                                excessRate.signum() < 0 -> HfColors.LossRose
+                                else -> HfColors.Champagne
+                            },
+                        )
+                        Spacer(Modifier.height(HfSpace.Sm))
+                        Text(
+                            text = performanceCaption(
+                                perf = perf,
+                                consentGranted = privacy.feedConsent.state ==
+                                    com.homefolio.feeds.ConsentState.GRANTED,
+                            ),
+                            style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                        )
+                        if (perf != null && perf.benchmark.rate == null &&
+                            privacy.feedConsent.state !=
+                            com.homefolio.feeds.ConsentState.GRANTED
+                        ) {
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            QuietAction(
+                                text = "Allow price feeds",
+                                contentDescription = "Allow price feeds to download " +
+                                    "benchmark history",
+                                onClick = { showConsentDialog = true },
+                            )
+                        }
+                        Spacer(Modifier.height(HfSpace.Md))
                     }
 
                     // Asset mix: one stacked bar (ivory, champagne, slate,
@@ -476,7 +636,9 @@ fun SummaryScreen(
                         }
                     }
 
-                    // Data-quality note with a Review action into Holdings.
+                    // Data-quality note with a Data health action. Always
+                    // shown: tax classification, identifiers and duplicates
+                    // can need review even when every holding is complete.
                     SectionCard(modifier = Modifier.hfEntrance(delayMillis = 120)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             HfIcon(
@@ -510,14 +672,12 @@ fun SummaryScreen(
                                 modifier = Modifier.weight(1f),
                                 style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                             )
-                            if (snapshot.incompleteCount > 0) {
-                                Spacer(Modifier.width(HfSpace.Sm))
-                                QuietAction(
-                                    text = "Review",
-                                    contentDescription = "Review incomplete holdings",
-                                    onClick = onReviewIncomplete,
-                                )
-                            }
+                            Spacer(Modifier.width(HfSpace.Sm))
+                            QuietAction(
+                                text = "Data health",
+                                contentDescription = "Open data health",
+                                onClick = onOpenDataHealth,
+                            )
                         }
                     }
                 }

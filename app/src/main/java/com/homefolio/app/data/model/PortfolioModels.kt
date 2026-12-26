@@ -1,8 +1,10 @@
 package com.homefolio.app.data.model
 
 import com.homefolio.ledger.Analytics
+import com.homefolio.ledger.DatedPrice
 import com.homefolio.ledger.HoldingsProjector
 import com.homefolio.ledger.PriceQuote
+import com.homefolio.ledger.SeriesPoint
 import com.homefolio.ledger.Returns
 import com.homefolio.ledger.Xirr
 import com.homefolio.model.Account
@@ -44,6 +46,17 @@ data class PortfolioData(
     val events: List<LedgerEvent> = emptyList(),
     /** Latest usable price per instrument id (see FeedPriceCacheAdapter). */
     val prices: Map<UUID, PriceQuote> = emptyMap(),
+    /**
+     * All stored price observations (Room prices table), one per
+     * instrument/date, for value history and TWR. Empty until prices are
+     * stored; gaps stay gaps, never backfilled.
+     */
+    val priceHistory: List<DatedPrice> = emptyList(),
+    /**
+     * Cached Nifty 50 benchmark proxy NAV series (see core:feeds
+     * NiftyBenchmark), ascending by date. Empty until fetched with consent.
+     */
+    val benchmarkHistory: List<SeriesPoint> = emptyList(),
     val isSample: Boolean = false,
 ) {
     val instrumentsById: Map<UUID, Instrument> get() = instruments.associateBy { it.id }

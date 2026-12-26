@@ -2,6 +2,7 @@ package com.homefolio.app.feature.manual
 
 import com.homefolio.model.PanMasking
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 
 /**
@@ -53,3 +54,107 @@ fun parseOptionalDate(raw: String): LocalDate? =
 /** True when blank (unknown, allowed) or a valid yyyy-MM-dd date. */
 fun isValidOptionalDate(raw: String): Boolean =
     raw.isBlank() || parseOptionalDate(raw) != null
+
+// ------------------------------------------------------- corporate actions
+
+/**
+ * Manual bonus/split entry. Ratios are whole numbers exactly as companies
+ * announce them, and the two kinds read differently — getting this
+ * backwards would silently multiply quantities the wrong way:
+ *  - Bonus 1:2 = 1 free share for every 2 held (quantity x1.5).
+ *  - Split 2:1 = every 1 share becomes 2 (quantity x2); a reverse
+ *    split / consolidation is entered as e.g. 1:10 (quantity x0.1).
+ * Total cost never changes; only quantity (hence average cost) moves.
+ */
+enum class CorporateActionKind { BONUS, SPLIT }
+
+data class CorporateActionRatio(
+    val kind: CorporateActionKind,
+    val numerator: Int,
+    val denominator: Int,
+) {
+    /** Quantity multiplier, mirroring Bonus.factor / Split.factor in core:model. */
+    val factor: BigDecimal
+        get() {
+            val ratio = BigDecimal(numerator)
+                .divide(BigDecimal(denominator), 8, RoundingMode.HALF_UP)
+            return if (kind == CorporateActionKind.BONUS) BigDecimal.ONE + ratio else ratio
+        }
+
+    /** Quantity after the action, for the form preview. */
+    fun resultingQuantity(held: BigDecimal): BigDecimal =
+        (held * factor).setScale(8, RoundingMode.HALF_UP).stripTrailingZeros()
+
+    override fun toString(): String = "$numerator:$denominator"
+}
+
+/** Largest ratio part accepted; real announcements are far below this. */
+const val MAX_RATIO_PART: Int = 10_000
+
+/** Parse one ratio part; null when blank, non-integer, or out of range. */
+fun parseRatioPart(raw: String): Int? =
+    raw.trim().takeIf { it.isNotEmpty() }
+        ?.let { runCatching { it.toInt() }.getOrNull() }
+        ?.takeIf { it in 1..MAX_RATIO_PART }
+
+/**
+ * Validate a bonus/split entry. Returns the ratio, or null with the reason
+ * in [corporateActionError]. The effective date is required: without it
+ * the ledger cannot order the action against buys and sells around it.
+ * [heldQuantity] is the quantity held now; an action on a closed (zero)
+ * position has no lots to adjust and is refused here rather than
+ * appended as an unapplied event.
+ */
+fun corporateActionRatioOrNull(
+    kind: CorporateActionKind,
+    numeratorText: String,
+    denominatorText: String,
+    dateText: String,
+    heldQuantity: BigDecimal,
+): CorporateActionRatio? {
+    if (corporateActionError(kind, numeratorText, denominatorText, dateText, heldQuantity) != null) {
+        return null
+    }
+    return CorporateActionRatio(
+        kind = kind,
+        numerator = parseRatioPart(numeratorText)!!,
+        denominator = parseRatioPart(denominatorText)!!,
+    )
+}
+
+/** Plain-words reason the entry is not valid yet, or null when it is. */
+fun corporateActionError(
+    kind: CorporateActionKind,
+    numeratorText: String,
+    denominatorText: String,
+    dateText: String,
+    heldQuantity: BigDecimal,
+): String? {
+    if (heldQuantity.signum() <= 0) {
+        return "No units are held, so there is nothing for a bonus or split to adjust"
+    }
+    val numerator = parseRatioPart(numeratorText)
+    val denominator = parseRatioPart(denominatorText)
+    if (numeratorText.isNotBlank() && numerator == null) {
+        return "Enter a whole number between 1 and $MAX_RATIO_PART"
+    }
+    if (denominatorText.isNotBlank() && denominator == null) {
+        return "Enter a whole number between 1 and $MAX_RATIO_PART"
+    }
+    if (numerator == null || denominator == null) {
+        return "Enter both parts of the ratio, for example " +
+            if (kind == CorporateActionKind.BONUS) "1:1" else "2:1"
+    }
+    if (kind == CorporateActionKind.SPLIT && numerator == denominator) {
+        return "A split cannot be 1:1 — that changes nothing. " +
+            "For free shares, choose Bonus instead"
+    }
+    if (dateText.isBlank()) {
+        return "Enter the effective (ex) date so this is ordered correctly " +
+            "against buys and sells"
+    }
+    if (parseOptionalDate(dateText) == null) {
+        return "Enter the date as yyyy-MM-dd"
+    }
+    return null
+}

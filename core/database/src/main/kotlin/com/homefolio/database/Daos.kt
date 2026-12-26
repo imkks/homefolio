@@ -49,6 +49,10 @@ interface PersonDao {
     @Query("UPDATE people SET archived_at = :at, updated_at = :at WHERE id = :id")
     suspend fun archive(id: UUID, at: Instant)
 
+    /** One-shot snapshot incl. archived rows, for encrypted backup export. */
+    @Query("SELECT * FROM people ORDER BY display_name ASC")
+    suspend fun getAllSnapshot(): List<PersonEntity>
+
     /** Delete-data plan ONLY (identity category). Accounts/events referencing people must go first. */
     @Query("DELETE FROM people")
     suspend fun wipeAllPeople()
@@ -79,6 +83,10 @@ interface AccountDao {
 
     @Query("UPDATE accounts SET archived_at = :at, updated_at = :at WHERE id = :id")
     suspend fun archive(id: UUID, at: Instant)
+
+    /** One-shot snapshot incl. archived rows, for encrypted backup export. */
+    @Query("SELECT * FROM accounts ORDER BY label ASC")
+    suspend fun getAllSnapshot(): List<AccountEntity>
 
     /** Delete-data plan ONLY. Ledger events referencing accounts must go first. */
     @Query("DELETE FROM accounts")
@@ -201,6 +209,10 @@ interface PriceDao {
     @Query("SELECT * FROM prices ORDER BY instrument_id ASC, as_of ASC, fetched_at ASC")
     fun observeAll(): Flow<List<PriceEntity>>
 
+    /** One-shot snapshot of every observation, for encrypted backup export. */
+    @Query("SELECT * FROM prices ORDER BY instrument_id ASC, as_of ASC, fetched_at ASC")
+    suspend fun getAllSnapshot(): List<PriceEntity>
+
     /** Delete-data plan ONLY (price-cache category; also auto-included when holdings/identity are deleted). */
     @Query("DELETE FROM prices")
     suspend fun wipeAllPrices()
@@ -290,6 +302,13 @@ interface ImportDao {
 
     @Query("SELECT * FROM import_items WHERE import_id = :importId ORDER BY source_row ASC")
     suspend fun itemsForImport(importId: UUID): List<ImportItemEntity>
+
+    /** One-shot snapshots of every batch/item, for encrypted backup export. */
+    @Query("SELECT * FROM imports ORDER BY committed_at ASC")
+    suspend fun getAllSnapshot(): List<ImportEntity>
+
+    @Query("SELECT * FROM import_items ORDER BY import_id ASC, source_row ASC")
+    suspend fun getAllItemsSnapshot(): List<ImportItemEntity>
 
     /**
      * Events an undo of this batch must reverse: created by the batch

@@ -3,10 +3,14 @@ package com.homefolio.app.ui.state
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.homefolio.app.feature.manual.CorporateActionKind
+import com.homefolio.app.feature.manual.MAX_RATIO_PART
 import com.homefolio.app.feature.manual.maskIdentifier
 import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.IngestLedgerMapper
 import com.homefolio.app.data.mapper.LedgerTaxMapper
+import com.homefolio.app.data.mapper.TaxOverride
+import com.homefolio.app.data.mapper.TaxOverrideStore
 import com.homefolio.app.data.mapper.MappingContext
 import com.homefolio.app.data.mapper.MappingResult
 import com.homefolio.app.data.mapper.TaxInstrumentInfo
@@ -18,6 +22,7 @@ import com.homefolio.app.data.repository.DefaultPortfolioRepository
 import com.homefolio.app.data.repository.ImportBatch
 import com.homefolio.app.data.repository.ImportCommitResult
 import com.homefolio.app.data.repository.ImportRepository
+import com.homefolio.app.data.backup.RoomBackupStore
 import com.homefolio.app.data.persistence.AppPreferences
 import com.homefolio.app.data.persistence.RoomPortfolioDataSource
 import com.homefolio.app.data.persistence.RoomImportRepository
@@ -27,7 +32,13 @@ import com.homefolio.app.data.importing.PdfBoxTextExtractor
 import com.homefolio.app.data.importing.StatementFormatDetector
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.importing.StatementParser
+import com.homefolio.app.data.importing.NeedsReviewEdit
+import com.homefolio.app.data.importing.NeedsReviewRow
+import com.homefolio.app.data.importing.RowConflictChoice
 import com.homefolio.app.data.importing.existingTransactions
+import com.homefolio.app.data.importing.needsReviewRows
+import com.homefolio.app.data.importing.planImportRows
+import com.homefolio.app.data.importing.validateNeedsReviewEdit
 import com.homefolio.app.data.repository.ImportBatchStatus
 import com.homefolio.app.data.repository.ImportCommitOptions
 import com.homefolio.ingest.WrongPdfPasswordException
@@ -46,6 +57,7 @@ import com.homefolio.app.ui.components.ScopeOption
 import com.homefolio.feeds.ConsentState
 import com.homefolio.feeds.FeedSource
 import com.homefolio.ingest.Classification
+import com.homefolio.ingest.ExistingTransaction
 import com.homefolio.ingest.ImportPreview
 import com.homefolio.ingest.InstrumentRef
 import com.homefolio.ingest.ParsedTransaction
@@ -54,6 +66,7 @@ import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.TxType
 import com.homefolio.ingest.buildPreview
 import com.homefolio.ledger.AppendResult
+import com.homefolio.ledger.ClosedPosition
 import com.homefolio.ledger.HoldingsProjector
 import com.homefolio.ledger.Lot
 import com.homefolio.ledger.Returns
@@ -61,6 +74,7 @@ import com.homefolio.ledger.Xirr
 import com.homefolio.model.Account
 import com.homefolio.model.AccountType
 import com.homefolio.model.AssetClass
+import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.DataQuality
 import com.homefolio.model.Dividend
@@ -77,6 +91,7 @@ import com.homefolio.model.Person
 import com.homefolio.model.QualityReason
 import com.homefolio.model.Reversal
 import com.homefolio.model.Sell
+import com.homefolio.model.Split
 import com.homefolio.model.TransferIn
 import com.homefolio.privacy.AmountVisibility
 import com.homefolio.privacy.DataCategory
@@ -168,6 +183,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 // first-run. IMPORTED_FILES: no statement files are kept
                 // on disk yet, so there is nothing extra to remove.
                 preferences.clearAll()
+                taxOverrideStore.clearAll()
                 casPasswordStore.delete()
                 _hasSavedCasPassword.value = false
             } else if (DataCategory.HOLDINGS_AND_TRANSACTIONS in categories) {
@@ -640,6 +656,45 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         return true
     }
 
+    /**
+     * Append a manual bonus/split to an existing holding. The ratio is
+     * validated again here (the form validates too): parts are whole
+     * numbers, a split is never 1:1, the effective date is required so
+     * the ledger orders it against buys/sells, and a closed (zero
+     * quantity) holding has no lots to adjust. Total cost is unchanged
+     * by construction — Bonus/Split only scale lot quantities in the
+     * FIFO projection. Returns false instead of appending when invalid.
+     */
+    fun addCorporateAction(
+        row: HoldingRow,
+        kind: CorporateActionKind,
+        ratioNumerator: Int,
+        ratioDenominator: Int,
+        date: LocalDate?,
+    ): Boolean {
+        if (date == null || row.quantity.signum() <= 0) return false
+        if (ratioNumerator !in 1..MAX_RATIO_PART) return false
+        if (ratioDenominator !in 1..MAX_RATIO_PART) return false
+        if (kind == CorporateActionKind.SPLIT && ratioNumerator == ratioDenominator) {
+            return false
+        }
+        val meta = EventMeta(
+            accountId = row.accountId,
+            instrumentId = row.instrumentId,
+            personId = row.personId,
+            businessDate = date,
+            source = EventSource.MANUAL,
+            dedupKey = "manual:${UUID.randomUUID()}",
+            quality = DataQuality.COMPLETE,
+        )
+        val event: LedgerEvent = when (kind) {
+            CorporateActionKind.BONUS -> Bonus(meta, ratioNumerator, ratioDenominator)
+            CorporateActionKind.SPLIT -> Split(meta, ratioNumerator, ratioDenominator)
+        }
+        viewModelScope.launch { source.appendEvents(listOf(event)) }
+        return true
+    }
+
     private fun manualEvent(
         row: HoldingRow,
         type: ManualTxType,
@@ -872,6 +927,13 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * Encrypted backup store, built on demand. A method, not a
+     * property: nothing new runs during holder construction, so the
+     * init-order crash class cannot return through backup wiring.
+     */
+    fun backupStore(): RoomBackupStore = RoomBackupStore(database, preferences)
+
     // ------------------------------------------------------------- tax
 
     private val currentFinancialYear: FiscalYear = FiscalYear.of(asOf)
@@ -890,6 +952,24 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * User-set tax facts per instrument (class, 2018 FMV, STT/SGB flags),
+     * set on the holding page. Declared here, before its collector, so
+     * the launch below never reads an uninitialised property (see the
+     * init-order note at the top of this class).
+     */
+    private val _taxOverrides = MutableStateFlow<Map<String, TaxOverride>>(emptyMap())
+    val taxOverrides: StateFlow<Map<String, TaxOverride>> = _taxOverrides.asStateFlow()
+    private val taxOverrideStore = TaxOverrideStore(application)
+
+    init {
+        viewModelScope.launch {
+            taxOverrideStore.overrides
+                .catchStartupError(::reportStartupError)
+                .collect { _taxOverrides.value = it }
+        }
+    }
+
+    /**
      * Tax is always per PAN: Family scope computes one estimate per person
      * and the UI sums realised gains but keeps 112A headroom per person.
      */
@@ -901,8 +981,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         val perPerson = people.map { person ->
             val personScope = PanScope.PersonScope(person.id)
             val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = personScope)
+            val overrides = _taxOverrides.value
             val info: (UUID) -> TaxInstrumentInfo? = { instrumentId ->
-                data.instrumentsById[instrumentId]?.let { TaxInstrumentInfo.from(it) }
+                data.instrumentsById[instrumentId]?.let { instrument ->
+                    TaxInstrumentInfo.from(
+                        instrument,
+                        override = overrides[TaxOverride.keyFor(instrument)],
+                    )
+                }
             }
             val mapped = LedgerTaxMapper.mapRealizedGains(projection.realizedGains, info)
             val estimate = TaxEstimator.estimate(mapped.lots, fy)
@@ -911,6 +997,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     projection.holdings,
                     { instrumentId -> data.prices[instrumentId]?.pricePerUnit },
                     info,
+                    asOf = asOf,
                 )
                 Harvesting.analyse(
                     openLots = openLots,
@@ -1041,17 +1128,79 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     /** Composite row identity used in navigation: "instrumentId|accountId". */
     fun holdingId(row: HoldingRow): String = "${row.instrumentId}|${row.accountId}"
 
+    /**
+     * Closed (sold-to-zero) positions for [scope], latest sale first.
+     * Derived from the same FIFO projection as open holdings; no stored
+     * state, so it can never disagree with the ledger.
+     */
+    fun closedPositions(
+        data: PortfolioData,
+        scope: PanScope,
+    ): List<ClosedPosition> =
+        HoldingsProjector.project(data.events, asOf = asOf, scope = scope)
+            .closedPositions
+
     fun holdingDetail(
         data: PortfolioData,
         familySnapshot: PortfolioSnapshot,
         holdingId: String,
     ): HoldingDetailState? {
         val parts = holdingId.split("|")
-        val row = familySnapshot.holdings.firstOrNull { candidate ->
+        val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = PanScope.Family)
+        val openRow = familySnapshot.holdings.firstOrNull { candidate ->
             candidate.instrumentId.toString() == parts.firstOrNull() &&
                 (parts.size < 2 || candidate.accountId.toString() == parts[1])
+        }
+        // A closed position has no open row; synthesise a zero-quantity
+        // row from its realised totals so its detail (events, realised
+        // gain, buy-back entry) stays reachable from Holdings.
+        val closed = if (openRow == null) {
+            projection.closedPositions.firstOrNull { candidate ->
+                candidate.key.instrumentId.toString() == parts.firstOrNull() &&
+                    (parts.size < 2 || candidate.key.accountId.toString() == parts[1])
+            }
+        } else {
+            null
+        }
+        val row = openRow ?: closed?.let { position ->
+            val instrument = data.instrumentsById[position.key.instrumentId]
+            val account = data.accountsById[position.key.accountId]
+            val personId = position.key.personId ?: account?.personId
+            val realisedGain = position.realisedGain
+            val invested = if (position.unknownCostQuantity.signum() == 0) {
+                position.costBasisKnown
+            } else {
+                null
+            }
+            HoldingRow(
+                instrumentId = position.key.instrumentId,
+                accountId = position.key.accountId,
+                personId = personId,
+                name = instrument?.name ?: "—",
+                assetClass = instrument?.assetClass ?: AssetClass.OTHER,
+                accountLabel = account?.label,
+                personName = personId?.let { data.peopleById[it]?.displayName },
+                maskedIdentifier = account?.identifierMasked,
+                quantity = BigDecimal.ZERO,
+                avgCost = null,
+                invested = invested,
+                currentPrice = null,
+                marketValue = BigDecimal.ZERO,
+                gain = realisedGain,
+                gainPercent = if (realisedGain != null &&
+                    invested != null && invested.signum() != 0
+                ) {
+                    realisedGain.multiply(BigDecimal(100))
+                        .divide(invested, 2, java.math.RoundingMode.HALF_UP)
+                } else {
+                    null
+                },
+                dayChangeAmount = null,
+                dayChangePercent = null,
+                lotCount = 0,
+                quality = position.quality,
+            )
         } ?: return null
-        val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = PanScope.Family)
         val lots = projection.holdings
             .firstOrNull {
                 it.key.instrumentId == row.instrumentId && it.key.accountId == row.accountId
@@ -1081,6 +1230,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             xirrPercent = xirrPercent,
             account = data.accountsById[row.accountId],
             instrument = data.instrumentsById[row.instrumentId],
+            closed = closed,
         )
     }
 
@@ -1278,10 +1428,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 return true
             }
             val current = awaitCurrent()
+            val existing = existingTransactions(current)
             val preview = buildPreview(
                 result = result,
                 fileName = picked.fileName,
-                existing = existingTransactions(current),
+                existing = existing,
             )
             val resolver = StatementIdentityResolver(current, preview.source)
             // Resolve every row now so planned people/accounts/instruments
@@ -1290,11 +1441,23 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             preview.holdings.forEach { resolver.resolve(it) }
             pendingFile = null
             _passwordPrompt.value = null
+            val reviewRows = needsReviewRows(preview, resolver)
+            val existingById = existing.associateBy { it.id }
             _importState.value = ImportUiState(
                 preview = preview,
                 phase = ImportPhase.PREVIEW,
                 resolver = resolver,
                 fileHash = fileHash,
+                needsReview = reviewRows,
+                reviewEdits = reviewRows.associate {
+                    it.index to NeedsReviewEdit.from(it.transaction)
+                },
+                conflictExisting = preview.transactions.mapNotNull { row ->
+                    val conflict = row.classification
+                        as? Classification.Conflict ?: return@mapNotNull null
+                    existingById[conflict.existingId]
+                        ?.let { row.index to it }
+                }.toMap(),
                 message = if (alreadyImported) {
                     "You have imported this exact file before. " +
                         "Rows already in your ledger are marked Duplicate."
@@ -1328,14 +1491,67 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /** Legacy global toggle: applies one choice to every conflict row. */
     fun setKeepOne(keepOne: Boolean) {
-        _importState.update { it.copy(keepOne = keepOne) }
+        applyConflictChoiceToAll(
+            if (keepOne) {
+                RowConflictChoice.KEEP_EXISTING
+            } else {
+                RowConflictChoice.KEEP_BOTH
+            },
+        )
+    }
+
+    /** Per-row conflict decision: keep existing / keep both / replace. */
+    fun setConflictChoice(index: Int, choice: RowConflictChoice) {
+        _importState.update {
+            it.copy(conflictChoices = it.conflictChoices + (index to choice))
+        }
+    }
+
+    fun applyConflictChoiceToAll(choice: RowConflictChoice) {
+        _importState.update { state ->
+            val conflicts = state.preview?.transactions
+                ?.filter { it.classification is Classification.Conflict }
+                ?.map { it.index } ?: emptyList()
+            state.copy(
+                keepOne = when (choice) {
+                    RowConflictChoice.KEEP_EXISTING -> true
+                    RowConflictChoice.KEEP_BOTH -> false
+                    RowConflictChoice.REPLACE_EXISTING -> null
+                },
+                conflictChoices = state.conflictChoices +
+                    conflicts.associateWith { choice },
+            )
+        }
+    }
+
+    /** Edit / include / exclude one needs-review row. */
+    fun setReviewEdit(index: Int, edit: NeedsReviewEdit) {
+        _importState.update {
+            it.copy(reviewEdits = it.reviewEdits + (index to edit))
+        }
+    }
+
+    fun excludeAllNeedsReview() {
+        _importState.update { state ->
+            state.copy(
+                reviewEdits = state.reviewEdits +
+                    state.needsReview.associate { row ->
+                        val edit = state.reviewEdits[row.index]
+                            ?: NeedsReviewEdit.from(row.transaction)
+                        row.index to edit.copy(included = false)
+                    },
+            )
+        }
     }
 
     /**
      * Commit the reviewed preview in one Room transaction. Duplicates
-     * are skipped; conflicts are skipped unless the user chose
-     * "keep both". Undo reverses exactly what this batch inserted.
+     * are skipped; each conflict follows its per-row choice (undecided
+     * keeps the existing row); needs-review rows insert only with a
+     * valid edit. Undo reverses exactly what this batch inserted and
+     * restores any row a replace decision reversed.
      */
     fun commitImport() {
         val state = _importState.value
@@ -1349,8 +1565,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 val result = importRepository.commit(
                     batch.id,
                     ImportCommitOptions(
-                        includeConflicts = state.keepOne == false,
                         fileHash = state.fileHash,
+                        conflictChoices = state.conflictChoices,
+                        reviewEdits = state.reviewEdits,
+                        excludedIndexes = state.excludedIndexes,
                     ),
                 )
                 if (data.value.isSample) preferences.setIsSample(false)
@@ -1361,10 +1579,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     commitResult = result,
                     busy = false,
                     message = when {
-                        state.keepOne == null && preview.conflictCount > 0 ->
-                            "Conflicts were skipped. Undo and review again if you want to keep them."
                         result.needsReviewSkipped > 0 ->
                             "${result.needsReviewSkipped} rows need review and were not added."
+                        result.conflictsSkipped > 0 ->
+                            "${result.conflictsSkipped} conflicts kept the existing ledger row."
                         else -> null
                     },
                 )
@@ -1440,6 +1658,9 @@ data class HoldingDetailState(
     val xirrPercent: Double?,
     val account: Account?,
     val instrument: Instrument?,
+    /** Non-null when this is a sold-to-zero position; [row] is then a
+     *  synthesised zero-quantity row carrying the realised totals. */
+    val closed: ClosedPosition? = null,
 )
 
 data class PersonTaxState(
@@ -1506,24 +1727,64 @@ data class ImportUiState(
     val phase: ImportPhase = ImportPhase.IDLE,
     val batch: ImportBatch? = null,
     val commitResult: ImportCommitResult? = null,
-    /** Conflict decision: true = keep one, false = keep both, null = undecided. */
+    /** Legacy global decision, kept in step by apply-to-all. */
     val keepOne: Boolean? = null,
+    /** Per preview index conflict decision; absent = keep existing. */
+    val conflictChoices: Map<Int, RowConflictChoice> = emptyMap(),
+    /** Rows the mapper could not add without the user's answer. */
+    val needsReview: List<NeedsReviewRow> = emptyList(),
+    /** Per preview index edit of a needs-review row (pre-filled). */
+    val reviewEdits: Map<Int, NeedsReviewEdit> = emptyMap(),
+    /** The ledger row each conflict row clashes with, when known. */
+    val conflictExisting: Map<Int, ExistingTransaction> = emptyMap(),
     val resolver: StatementIdentityResolver? = null,
     val fileHash: String? = null,
     val busy: Boolean = false,
     val message: String? = null,
 ) {
+    /** Preview indexes excluded in review (toggle off). */
+    val excludedIndexes: Set<Int>
+        get() = reviewEdits.filterValues { !it.included }.keys
+
+    private fun rowPlan() = preview?.let {
+        planImportRows(it, conflictChoices, excludedIndexes = excludedIndexes)
+    }
+
+    /**
+     * Included needs-review rows that still cannot be added. Commit
+     * stays blocked until each is fixed or excluded, so a row is
+     * never silently dropped.
+     */
+    val blockingReviewCount: Int
+        get() {
+            val plan = rowPlan() ?: return 0
+            return needsReview.count { row ->
+                if (row.index !in plan.insertIndexes) return@count false
+                val edit = reviewEdits[row.index]
+                    ?: NeedsReviewEdit.from(row.transaction)
+                edit.included && (!row.fixableByEdit ||
+                    !validateNeedsReviewEdit(row.transaction, edit).isValid)
+            }
+        }
+
     /** Rows that will be appended on commit, given current decisions. */
     val commitCount: Int
         get() {
             val current = preview ?: return 0
+            val plan = rowPlan() ?: return 0
             val holdingsOnly = current.holdings.count { holding ->
                 current.transactions.none {
                     it.transaction.instrument.identityKey() ==
                         holding.instrument.identityKey()
                 }
             }
-            return current.newCount + holdingsOnly +
-                if (keepOne == false) current.conflictCount else 0
+            val reviewByIndex = needsReview.associateBy { it.index }
+            val insertable = plan.insertIndexes.count { index ->
+                val row = reviewByIndex[index] ?: return@count true
+                val edit = reviewEdits[index] ?: return@count false
+                edit.included && row.fixableByEdit &&
+                    validateNeedsReviewEdit(row.transaction, edit).isValid
+            }
+            return insertable + holdingsOnly
         }
 }

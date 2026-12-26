@@ -70,6 +70,13 @@ object TaxRulesCatalog {
     /** Specified-MF units acquired on/after this date are deemed short-term (old s.50AA). */
     val SPECIFIED_MF_DEEMED_ST_ACQUIRED_FROM: LocalDate = LocalDate.of(2023, 4, 1)
 
+    /**
+     * Transfers on/after this date use the substituted specified-MF
+     * definition (>65% debt/money-market); before it, not more than 35%
+     * in domestic equity shares. See [SpecifiedMfDefinition].
+     */
+    val SPECIFIED_MF_NEW_DEFINITION_FROM: LocalDate = LocalDate.of(2025, 4, 1)
+
     /** Budget 2024 rate/holding-period change date. */
     val BUDGET_2024_EFFECTIVE: LocalDate = LocalDate.of(2024, 7, 23)
 

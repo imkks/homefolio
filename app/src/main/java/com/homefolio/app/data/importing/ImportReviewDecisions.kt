@@ -1,0 +1,646 @@
+package com.homefolio.app.data.importing
+
+import com.homefolio.app.data.mapper.ImportIdentityResolver
+import com.homefolio.app.data.mapper.IngestLedgerMapper
+import com.homefolio.app.data.mapper.MappingResult
+import com.homefolio.ingest.Classification
+import com.homefolio.ingest.ConflictResolution
+import com.homefolio.ingest.ImportPreview
+import com.homefolio.ingest.ParsedTransaction
+import com.homefolio.ingest.TxType
+import com.homefolio.model.Bonus
+import com.homefolio.model.Buy
+import com.homefolio.model.LedgerEvent
+import com.homefolio.model.OpeningLot
+import com.homefolio.model.Reversal
+import com.homefolio.model.Sell
+import com.homefolio.model.Split
+import com.homefolio.model.TransferIn
+import com.homefolio.model.TransferOut
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.UUID
+
+/**
+ * Pure review-decision logic for import trust: per-row conflict choices,
+ * editable needs-review rows, and the after-import reconciliation.
+ *
+ * Nothing here writes anywhere. The review screen collects decisions,
+ * the state holder carries them, and the import repository executes
+ * [planImportRows] inside its commit transaction. Keeping the rules
+ * here (not in Compose, not in Room) is what makes them unit-testable
+ * and identical for the Room and in-memory repositories.
+ *
+ * Crash-safety: every function tolerates malformed user text, missing
+ * fields and unparseable ids by returning errors / defaults, never by
+ * throwing. Unknown stays null; nothing is zero-filled.
+ */
+
+// ------------------------------------------------------------- conflicts
+
+/** What the user chose for one conflict row. Default: keep existing. */
+enum class RowConflictChoice {
+    /** Keep the ledger row; do not import the statement row. */
+    KEEP_EXISTING,
+
+    /** Import the statement row alongside the existing row. */
+    KEEP_BOTH,
+
+    /**
+     * The statement row corrects the ledger row: reverse the existing
+     * event and import the statement row in its place.
+     */
+    REPLACE_EXISTING,
+    ;
+
+    fun toCore(): ConflictResolution = when (this) {
+        KEEP_EXISTING -> ConflictResolution.SKIP
+        KEEP_BOTH -> ConflictResolution.IMPORT_AS_NEW
+        REPLACE_EXISTING -> ConflictResolution.REPLACE_EXISTING
+    }
+}
+
+/**
+ * The executable outcome of the review decisions for one preview.
+ *
+ * [insertIndexes] are preview indexes to map and insert.
+ * [replaceExistingIds] maps a preview index to the ledger event a
+ * REPLACE decision must reverse (absent for batch-internal conflicts,
+ * where the earlier statement row is superseded instead — see
+ * [supersededIndexes]).
+ */
+data class ImportRowPlan(
+    val insertIndexes: Set<Int>,
+    val replaceExistingIds: Map<Int, UUID>,
+    val supersededIndexes: Set<Int>,
+    val conflictsSkipped: Int,
+    val conflictsKeptBoth: Int,
+    val conflictsReplaced: Int,
+)
+
+/**
+ * Decide, per row, what a commit inserts.
+ *
+ * Rules: duplicates never insert; new rows insert unless excluded or
+ * superseded; a conflict inserts only on an explicit keep-both /
+ * replace choice for that row (or the legacy global keep-both flag,
+ * used only when no per-row choice exists). Undecided conflicts keep
+ * the existing ledger row — a conflict is never auto-imported.
+ */
+fun planImportRows(
+    preview: ImportPreview,
+    choices: Map<Int, RowConflictChoice> = emptyMap(),
+    legacyIncludeConflicts: Boolean = false,
+    excludedIndexes: Set<Int> = emptySet(),
+): ImportRowPlan {
+    val insert = linkedSetOf<Int>()
+    val replaceIds = linkedMapOf<Int, UUID>()
+    val superseded = linkedSetOf<Int>()
+    var skipped = 0
+    var keptBoth = 0
+    var replaced = 0
+
+    for (row in preview.transactions) {
+        when (val classification = row.classification) {
+            Classification.New -> {
+                if (row.index !in excludedIndexes) insert += row.index
+            }
+
+            is Classification.Duplicate -> Unit // never inserted
+
+            is Classification.Conflict -> {
+                val choice = choices[row.index]
+                    ?: if (legacyIncludeConflicts) {
+                        RowConflictChoice.KEEP_BOTH
+                    } else {
+                        RowConflictChoice.KEEP_EXISTING
+                    }
+                if (row.index in excludedIndexes ||
+                    choice == RowConflictChoice.KEEP_EXISTING
+                ) {
+                    skipped++
+                    continue
+                }
+                insert += row.index
+                when (choice) {
+                    RowConflictChoice.KEEP_BOTH -> keptBoth++
+                    RowConflictChoice.REPLACE_EXISTING -> {
+                        replaced++
+                        val existingId = classification.existingId
+                        val ledgerId = runCatching { UUID.fromString(existingId) }
+                            .getOrNull()
+                        if (ledgerId != null) {
+                            replaceIds[row.index] = ledgerId
+                        } else {
+                            // Batch-internal conflict ("batch:<index>"):
+                            // replacing means the earlier statement row
+                            // in this same file must not also insert.
+                            existingId.removePrefix("batch:").toIntOrNull()
+                                ?.let { earlier ->
+                                    superseded += earlier
+                                    insert -= earlier
+                                }
+                        }
+                    }
+                    RowConflictChoice.KEEP_EXISTING -> Unit // handled above
+                }
+            }
+        }
+    }
+    return ImportRowPlan(
+        insertIndexes = insert,
+        replaceExistingIds = replaceIds,
+        supersededIndexes = superseded,
+        conflictsSkipped = skipped,
+        conflictsKeptBoth = keptBoth,
+        conflictsReplaced = replaced,
+    )
+}
+
+// ---------------------------------------------------------- needs review
+
+/**
+ * One row the mapper could not turn into a ledger event. [fixableByEdit]
+ * is false when editing date/quantity/amount cannot help (unknown type,
+ * corporate action without a ratio, non-INR, unmatched instrument);
+ * those rows can only be excluded in review and added manually later.
+ */
+data class NeedsReviewRow(
+    val index: Int,
+    val transaction: ParsedTransaction,
+    val reasons: List<String>,
+    val fixableByEdit: Boolean,
+)
+
+/**
+ * Rows that need the user's answer before they can be added. Duplicates
+ * are left out: they are already in the ledger, edit or not.
+ */
+fun needsReviewRows(
+    preview: ImportPreview,
+    resolver: ImportIdentityResolver,
+): List<NeedsReviewRow> = preview.transactions.mapNotNull { row ->
+    if (row.classification is Classification.Duplicate) return@mapNotNull null
+    val mapped = runCatching {
+        IngestLedgerMapper.map(row.transaction, resolver.resolve(row.transaction))
+    }.getOrNull()
+    val needsReview = mapped as? MappingResult.NeedsReview ?: return@mapNotNull null
+    NeedsReviewRow(
+        index = row.index,
+        transaction = row.transaction,
+        reasons = needsReview.reasons,
+        fixableByEdit = needsReview.reasons.all { reason ->
+            val text = reason.lowercase()
+            "quantity" in text || "amount" in text || "negative" in text
+        },
+    )
+}
+
+/**
+ * The user's edit of one needs-review row, as typed. Text stays text
+ * until [validateNeedsReviewEdit] parses it, so a half-typed value can
+ * never reach the ledger. Blank means "not stated" (null), never zero.
+ */
+data class NeedsReviewEdit(
+    val included: Boolean = true,
+    val dateText: String = "",
+    val quantityText: String = "",
+    val amountText: String = "",
+) {
+    companion object {
+        /** Pre-fill from the statement row so the user corrects, not retypes. */
+        fun from(transaction: ParsedTransaction): NeedsReviewEdit = NeedsReviewEdit(
+            included = true,
+            dateText = transaction.tradeDate
+                ?.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")) ?: "",
+            quantityText = transaction.quantity
+                ?.stripTrailingZeros()?.toPlainString() ?: "",
+            amountText = transaction.amount
+                ?.stripTrailingZeros()?.toPlainString() ?: "",
+        )
+    }
+}
+
+data class EditValidation(
+    /** The edited transaction, present only when [errors] is empty. */
+    val transaction: ParsedTransaction?,
+    val errors: List<String>,
+    /** Non-blocking checks worth a second look (never silently applied). */
+    val warnings: List<String> = emptyList(),
+) {
+    val isValid: Boolean get() = errors.isEmpty() && transaction != null
+}
+
+private val EDIT_DATE_FORMATS = listOf(
+    DateTimeFormatter.ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT),
+    DateTimeFormatter.ofPattern("dd-MM-uuuu").withResolverStyle(ResolverStyle.STRICT),
+    DateTimeFormatter.ISO_LOCAL_DATE,
+)
+
+private fun parseEditDecimal(text: String): BigDecimal? {
+    val cleaned = text.trim()
+        .removePrefix("₹")
+        .replace(",", "")
+        .replace(" ", "")
+    if (cleaned.isEmpty()) return null
+    return runCatching { BigDecimal(cleaned) }.getOrNull()
+}
+
+private fun decimalPlaces(value: BigDecimal): Int =
+    value.stripTrailingZeros().scale().coerceAtLeast(0)
+
+/**
+ * Validate one edit against the row it fixes. Required fields follow
+ * the transaction type: quantity for buys/sells/transfers, amount for
+ * dividend/interest/charge. A valid edit is marked in the row's
+ * warnings so the ledger keeps the fact that a human corrected it.
+ */
+fun validateNeedsReviewEdit(
+    original: ParsedTransaction,
+    edit: NeedsReviewEdit,
+    today: LocalDate = LocalDate.now(),
+): EditValidation {
+    val errors = mutableListOf<String>()
+    val warnings = mutableListOf<String>()
+
+    var tradeDate: LocalDate? = null
+    val dateText = edit.dateText.trim()
+    if (dateText.isNotEmpty()) {
+        tradeDate = EDIT_DATE_FORMATS.firstNotNullOfOrNull { format ->
+            runCatching { LocalDate.parse(dateText, format) }.getOrNull()
+        }
+        when {
+            tradeDate == null ->
+                errors += "Date must look like 05/12/2026."
+            tradeDate.isAfter(today) ->
+                errors += "Date is in the future. Check the year."
+            tradeDate.year < 1950 ->
+                errors += "Date looks too old. Check the year."
+        }
+    }
+
+    var quantity: BigDecimal? = null
+    if (edit.quantityText.isNotBlank()) {
+        quantity = parseEditDecimal(edit.quantityText)
+        when {
+            quantity == null ->
+                errors += "Quantity must be a number, like 125.5."
+            quantity.signum() <= 0 ->
+                errors += "Quantity must be above zero."
+            decimalPlaces(quantity) > 6 ->
+                errors += "Quantity has too many decimal places."
+        }
+    }
+
+    var amount: BigDecimal? = null
+    if (edit.amountText.isNotBlank()) {
+        amount = parseEditDecimal(edit.amountText)
+        when {
+            amount == null ->
+                errors += "Amount must be a number, like 50000."
+            amount.signum() <= 0 ->
+                errors += "Amount must be above zero, or left blank if unknown."
+            decimalPlaces(amount) > 2 ->
+                errors += "Amount can have at most 2 decimal places."
+        }
+    }
+
+    val type = original.type
+    val needsQuantity = type != null && type in setOf(
+        TxType.BUY, TxType.PURCHASE, TxType.SWITCH_IN,
+        TxType.SELL, TxType.REDEMPTION, TxType.SWITCH_OUT,
+        TxType.TRANSFER_IN, TxType.TRANSFER_OUT,
+    )
+    if (needsQuantity && quantity == null && edit.quantityText.isBlank()) {
+        errors += "Quantity is needed to add this row. " +
+            "Enter it, or exclude the row."
+    }
+    val needsAmount = type != null &&
+        type in setOf(TxType.DIVIDEND, TxType.INTEREST, TxType.CHARGE)
+    if (needsAmount && amount == null && edit.amountText.isBlank() &&
+        !(type == TxType.CHARGE && original.charges != null)
+    ) {
+        errors += "Amount is needed to add this row. " +
+            "Enter it, or exclude the row."
+    }
+
+    val price = original.price?.takeIf { it.signum() > 0 }
+    if (errors.isEmpty() && quantity != null && amount != null && price != null) {
+        val expected = quantity.multiply(price)
+        val tolerance = maxOf(BigDecimal("2"), amount.multiply(BigDecimal("0.01")))
+        if (expected.subtract(amount).abs() > tolerance) {
+            warnings += "Quantity × price on the statement does not match " +
+                "this amount. Charges can explain a small gap; " +
+                "check both before committing."
+        }
+    }
+
+    if (errors.isNotEmpty()) return EditValidation(null, errors, warnings)
+    return EditValidation(
+        transaction = original.copy(
+            tradeDate = tradeDate,
+            quantity = quantity,
+            amount = amount,
+            warnings = original.warnings + "Edited in review before import",
+        ),
+        errors = emptyList(),
+        warnings = warnings,
+    )
+}
+
+// --------------------------------------------------------- reconciliation
+
+/** One holding as the statement closes it. Nulls are "not stated". */
+data class StatementClosingLine(
+    val instrumentId: UUID?,
+    val name: String,
+    val statementQuantity: BigDecimal?,
+    val statementValue: BigDecimal?,
+    val unitPrice: BigDecimal?,
+)
+
+enum class ReconciliationStatus { MATCHED, DIFFERS, UNKNOWN }
+
+data class ReconciliationLine(
+    val name: String,
+    val statementQuantity: BigDecimal?,
+    val ledgerQuantity: BigDecimal?,
+    /** Ledger minus statement; null when either side is unknown. */
+    val quantityDifference: BigDecimal?,
+    val statementValue: BigDecimal?,
+    /** Ledger quantity valued at the statement's own price. */
+    val ledgerValue: BigDecimal?,
+    /** Ledger minus statement; null when either side is unknown. */
+    val valueDifference: BigDecimal?,
+) {
+    val differs: Boolean
+        get() = (quantityDifference?.abs() ?: BigDecimal.ZERO) >
+            QUANTITY_TOLERANCE ||
+            (valueDifference?.abs() ?: BigDecimal.ZERO) > MONEY_TOLERANCE
+}
+
+/**
+ * Statement closing total vs ledger total for the same holdings,
+ * valued at the statement's prices so a price move cannot fake a
+ * difference. Totals are null (unknown, never zero) when the statement
+ * did not state a closing value for every holding. [explanation] is
+ * plain words and carries no amounts, so it is safe to show while
+ * amounts are hidden.
+ */
+data class ReconciliationSummary(
+    val status: ReconciliationStatus,
+    val statementTotal: BigDecimal?,
+    val ledgerTotal: BigDecimal?,
+    /** Ledger minus statement; null when either total is unknown. */
+    val difference: BigDecimal?,
+    val lines: List<ReconciliationLine>,
+    val matchedCount: Int,
+    val differingCount: Int,
+    val explanation: String,
+)
+
+private val QUANTITY_TOLERANCE = BigDecimal("0.001")
+private val MONEY_TOLERANCE = BigDecimal("1.00")
+
+/** Statement holdings as closing lines, resolved to ledger instruments. */
+fun statementClosingLines(
+    preview: ImportPreview,
+    resolver: StatementIdentityResolver?,
+): List<StatementClosingLine> = preview.holdings.map { holding ->
+    val unitPrice = holding.price?.takeIf { it.signum() > 0 }
+        ?: holding.currentValue?.takeIf { it.signum() > 0 }?.let { value ->
+            holding.quantity?.takeIf { it.signum() > 0 }?.let { qty ->
+                value.divide(qty, 8, RoundingMode.HALF_UP)
+            }
+        }
+    StatementClosingLine(
+        instrumentId = resolver?.let {
+            runCatching { it.resolve(holding)?.instrumentId }.getOrNull()
+        },
+        name = holding.instrument.name
+            ?: holding.instrument.symbol
+            ?: holding.instrument.isin
+            ?: "Unknown instrument",
+        statementQuantity = holding.quantity,
+        statementValue = holding.currentValue,
+        unitPrice = unitPrice,
+    )
+}
+
+/**
+ * Net quantity per instrument from ledger events: reversed events and
+ * reversals drop out, splits/bonuses scale the running quantity in
+ * date order. Instruments never touched are absent, not zero.
+ */
+fun ledgerQuantities(events: List<LedgerEvent>): Map<UUID, BigDecimal> {
+    val reversedIds = events.filterIsInstance<Reversal>()
+        .map { it.reversesEventId }.toSet()
+    val effective = events
+        .filter { it !is Reversal && it.id !in reversedIds }
+        .sortedWith(
+            compareBy<LedgerEvent> { it.meta.businessDate ?: LocalDate.MAX }
+                .thenBy { it.meta.recordedAt }
+                .thenBy { it.id.toString() },
+        )
+    val quantities = mutableMapOf<UUID, BigDecimal>()
+    fun add(instrumentId: UUID, delta: BigDecimal) {
+        quantities[instrumentId] =
+            (quantities[instrumentId] ?: BigDecimal.ZERO).add(delta)
+    }
+    for (event in effective) {
+        val instrumentId = event.meta.instrumentId
+        when (event) {
+            is Buy -> add(instrumentId, event.quantity)
+            is OpeningLot -> add(instrumentId, event.quantity)
+            is TransferIn -> add(instrumentId, event.quantity)
+            is Sell -> add(instrumentId, event.quantity.negate())
+            is TransferOut -> add(instrumentId, event.quantity.negate())
+            is Split -> quantities[instrumentId]?.let {
+                quantities[instrumentId] = it.multiply(event.factor)
+            }
+            is Bonus -> quantities[instrumentId]?.let {
+                quantities[instrumentId] = it.multiply(event.factor)
+            }
+            else -> Unit // dividend / interest / fee: no quantity change
+        }
+    }
+    return quantities
+}
+
+/**
+ * Compare the statement's closing holdings with the ledger after the
+ * import. Same-instrument lines (several folios) are added together
+ * before comparing, because the ledger total is per instrument.
+ */
+fun reconcileStatement(
+    closingLines: List<StatementClosingLine>,
+    ledgerQuantities: Map<UUID, BigDecimal>,
+    skippedRows: Int = 0,
+    needsReviewSkipped: Int = 0,
+    conflictsSkipped: Int = 0,
+): ReconciliationSummary {
+    if (closingLines.isEmpty()) {
+        return ReconciliationSummary(
+            status = ReconciliationStatus.UNKNOWN,
+            statementTotal = null,
+            ledgerTotal = null,
+            difference = null,
+            lines = emptyList(),
+            matchedCount = 0,
+            differingCount = 0,
+            explanation = "This statement did not state a closing total, " +
+                "so there is nothing to compare yet. The rows you " +
+                "committed are in your ledger.",
+        )
+    }
+
+    // Group by instrument (falling back to name) and sum each side.
+    val grouped = closingLines.groupBy { it.instrumentId?.toString() ?: it.name }
+    val lines = grouped.values.map { group ->
+        val first = group.first()
+        val statementQuantity = group.mapNotNull { it.statementQuantity }
+            .takeIf { it.size == group.size }
+            ?.fold(BigDecimal.ZERO, BigDecimal::add)
+        val statementValue = group.mapNotNull { it.statementValue }
+            .takeIf { it.size == group.size }
+            ?.fold(BigDecimal.ZERO, BigDecimal::add)
+        val unitPrice = first.unitPrice
+        val ledgerQuantity = first.instrumentId?.let {
+            ledgerQuantities[it] ?: BigDecimal.ZERO
+        }
+        val ledgerValue = if (ledgerQuantity != null && unitPrice != null) {
+            ledgerQuantity.multiply(unitPrice).setScale(2, RoundingMode.HALF_UP)
+        } else {
+            null
+        }
+        ReconciliationLine(
+            name = first.name,
+            statementQuantity = statementQuantity,
+            ledgerQuantity = ledgerQuantity,
+            quantityDifference = if (statementQuantity != null &&
+                ledgerQuantity != null
+            ) {
+                ledgerQuantity.subtract(statementQuantity)
+            } else {
+                null
+            },
+            statementValue = statementValue,
+            ledgerValue = ledgerValue,
+            valueDifference = if (statementValue != null && ledgerValue != null) {
+                ledgerValue.subtract(statementValue)
+            } else {
+                null
+            },
+        )
+    }.sortedWith(
+        compareByDescending<ReconciliationLine> { it.differs }
+            .thenBy { it.name.lowercase() },
+    )
+
+    val differing = lines.filter { it.differs }
+    val comparable = lines.filter {
+        it.quantityDifference != null || it.valueDifference != null
+    }
+    val statementTotal = lines.mapNotNull { it.statementValue }
+        .takeIf { it.size == lines.size }
+        ?.fold(BigDecimal.ZERO, BigDecimal::add)
+    val ledgerTotal = lines.mapNotNull { it.ledgerValue }
+        .takeIf { it.size == lines.size }
+        ?.fold(BigDecimal.ZERO, BigDecimal::add)
+    val difference = if (statementTotal != null && ledgerTotal != null) {
+        ledgerTotal.subtract(statementTotal)
+    } else {
+        null
+    }
+
+    val status = when {
+        comparable.isEmpty() -> ReconciliationStatus.UNKNOWN
+        differing.isNotEmpty() ||
+            (difference?.abs() ?: BigDecimal.ZERO) > MONEY_TOLERANCE ->
+            ReconciliationStatus.DIFFERS
+        else -> ReconciliationStatus.MATCHED
+    }
+
+    val explanation = buildString {
+        when (status) {
+            ReconciliationStatus.MATCHED -> append(
+                "Your ledger now matches the statement closing total " +
+                    "for ${lines.size} " +
+                    (if (lines.size == 1) "holding." else "holdings."),
+            )
+            ReconciliationStatus.DIFFERS -> {
+                val direction = when {
+                    difference == null -> null
+                    difference.signum() > 0 -> "higher"
+                    difference.signum() < 0 -> "lower"
+                    else -> null
+                }
+                append(
+                    if (direction != null) {
+                        "Your ledger total for these holdings is $direction " +
+                            "than the statement closing total. "
+                    } else {
+                        "Some holdings do not match the statement. "
+                    },
+                )
+                append(
+                    "${differing.size} of ${lines.size} " +
+                        (if (lines.size == 1) "holding differs" else "holdings differ") +
+                        " — see the list below. This can happen when the " +
+                        "ledger also holds the same fund in another folio " +
+                        "or account, when earlier imports or manual entries " +
+                        "cover part of the position, or when rows were " +
+                        "skipped in review.",
+                )
+            }
+            ReconciliationStatus.UNKNOWN -> append(
+                "The statement did not state closing values for every " +
+                    "holding, so the totals cannot be compared. " +
+                    "Quantities were checked where the statement gave them.",
+            )
+        }
+        val notes = mutableListOf<String>()
+        if (needsReviewSkipped > 0) {
+            notes += "$needsReviewSkipped rows that needed review were not added"
+        }
+        if (conflictsSkipped > 0) {
+            notes += "$conflictsSkipped conflicts kept the existing ledger row"
+        }
+        if (skippedRows > 0) {
+            notes += "$skippedRows statement rows were skipped while reading"
+        }
+        if (notes.isNotEmpty() && status != ReconciliationStatus.MATCHED) {
+            append(" Also: ").append(notes.joinToString("; ")).append(".")
+        }
+    }
+
+    return ReconciliationSummary(
+        status = status,
+        statementTotal = statementTotal,
+        ledgerTotal = ledgerTotal,
+        difference = difference,
+        lines = lines,
+        matchedCount = comparable.size - differing.size,
+        differingCount = differing.size,
+        explanation = explanation,
+    )
+}
+
+/** Same event under new metadata (undo restoring a replaced row). */
+fun LedgerEvent.withMeta(newMeta: com.homefolio.model.EventMeta): LedgerEvent =
+    when (this) {
+        is Buy -> copy(meta = newMeta)
+        is Sell -> copy(meta = newMeta)
+        is com.homefolio.model.Dividend -> copy(meta = newMeta)
+        is com.homefolio.model.Interest -> copy(meta = newMeta)
+        is com.homefolio.model.Fee -> copy(meta = newMeta)
+        is Split -> copy(meta = newMeta)
+        is Bonus -> copy(meta = newMeta)
+        is OpeningLot -> copy(meta = newMeta)
+        is TransferIn -> copy(meta = newMeta)
+        is TransferOut -> copy(meta = newMeta)
+        is Reversal -> copy(meta = newMeta)
+    }

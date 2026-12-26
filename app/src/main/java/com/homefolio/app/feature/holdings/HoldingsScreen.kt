@@ -62,6 +62,7 @@ import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.MASKED_AMOUNT
 import com.homefolio.app.ui.components.ScopeChips
 import com.homefolio.app.ui.components.ScreenHeader
+import com.homefolio.app.ui.components.SectionTitle
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.UNKNOWN_VALUE
 import com.homefolio.app.ui.state.HomefolioStateHolder
@@ -69,6 +70,9 @@ import com.homefolio.app.ui.state.dateShortText
 import com.homefolio.app.ui.state.label
 import com.homefolio.app.ui.state.moneyText
 import com.homefolio.app.ui.state.percentPointsText
+import com.homefolio.app.ui.state.quantityText
+import com.homefolio.app.ui.state.signedMoneyText
+import com.homefolio.ledger.ClosedPosition
 import com.homefolio.model.AssetClass
 import java.math.BigDecimal
 
@@ -81,7 +85,16 @@ private enum class HoldingsFilter(val label: String, val classes: Set<AssetClass
         "Fixed & gold",
         setOf(AssetClass.SGB, AssetClass.FIXED_DEPOSIT, AssetClass.PPF, AssetClass.EPF),
     ),
+    CLOSED("Closed", null),
 }
+
+/** Closed position with its display names resolved from portfolio data. */
+private data class ClosedRowUi(
+    val position: ClosedPosition,
+    val name: String,
+    val ownerText: String,
+    val maskedIdentifier: String?,
+)
 
 private enum class HoldingsSort(val label: String) {
     VALUE("Value"),
@@ -106,6 +119,7 @@ fun HoldingsScreen(
 ) {
     val data by state.data.collectAsState()
     val snapshot by state.snapshot.collectAsState()
+    val scope by state.scope.collectAsState()
     val scopeId by state.scopeId.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
     val loaded by state.loaded.collectAsState()
@@ -117,7 +131,11 @@ fun HoldingsScreen(
     val shown = remember(snapshot, query, filter, sort) {
         val filtered = snapshot.holdings.filter { row ->
             val classes = filter.classes
-            val inFilter = classes == null || row.assetClass in classes
+            val inFilter = when {
+                filter == HoldingsFilter.CLOSED -> false
+                classes == null -> true
+                else -> row.assetClass in classes
+            }
             val inQuery = query.isBlank() ||
                 row.name.contains(query, ignoreCase = true) ||
                 (row.personName?.contains(query, ignoreCase = true) == true) ||
@@ -142,6 +160,45 @@ fun HoldingsScreen(
     val totalShown = shown.mapNotNull { it.marketValue }
         .fold(BigDecimal.ZERO, BigDecimal::add)
     val unknownShown = shown.count { it.marketValue == null }
+
+    // Closed positions come from the same FIFO projection, in the
+    // selected scope. They appear under the Closed filter and as a
+    // section below open holdings in All; asset-class filters are
+    // about what is held now, so they do not include closed rows.
+    val closedAll = remember(data, scope) { state.closedPositions(data, scope) }
+    val closedShown = remember(closedAll, data, query, filter) {
+        if (filter != HoldingsFilter.ALL && filter != HoldingsFilter.CLOSED) {
+            emptyList()
+        } else {
+            closedAll.mapNotNull { position ->
+                val instrument = data.instrumentsById[position.key.instrumentId]
+                val account = data.accountsById[position.key.accountId]
+                val personId = position.key.personId ?: account?.personId
+                val name = instrument?.name ?: "—"
+                val personName = personId?.let { data.peopleById[it]?.displayName }
+                val assetClass = instrument?.assetClass ?: AssetClass.OTHER
+                val inQuery = query.isBlank() ||
+                    name.contains(query, ignoreCase = true) ||
+                    (personName?.contains(query, ignoreCase = true) == true) ||
+                    (account?.label?.contains(query, ignoreCase = true) == true) ||
+                    assetClass.label().contains(query, ignoreCase = true)
+                if (!inQuery) {
+                    null
+                } else {
+                    ClosedRowUi(
+                        position = position,
+                        name = name,
+                        ownerText = listOfNotNull(personName, assetClass.label())
+                            .joinToString(" · "),
+                        maskedIdentifier = account?.identifierMasked,
+                    )
+                }
+            }
+        }
+    }
+    val realisedShown = closedShown.mapNotNull { it.position.realisedGain }
+        .fold(BigDecimal.ZERO, BigDecimal::add)
+    val realisedUnknownShown = closedShown.count { it.position.realisedGain == null }
 
     Column(
         modifier = Modifier
@@ -253,7 +310,7 @@ fun HoldingsScreen(
                     }
                 }
             }
-            item {
+            if (filter != HoldingsFilter.CLOSED) item {
                 SortSelector(
                     selected = sort,
                     onSelect = { sort = it },
@@ -265,7 +322,35 @@ fun HoldingsScreen(
                 )
             }
 
-            if (snapshot.holdings.isNotEmpty()) {
+            if (filter == HoldingsFilter.CLOSED) {
+                if (closedShown.isNotEmpty()) {
+                    item {
+                        TotalStrip(
+                            label = "Realised gain shown",
+                            totalText = realisedShown
+                                .signedMoneyText(hidden = amountsHidden),
+                            totalSpoken = if (amountsHidden) {
+                                "Realised gain shown hidden"
+                            } else {
+                                "Realised gain shown " +
+                                    realisedShown.signedMoneyText()
+                            },
+                            countText = "${closedShown.size} closed " +
+                                if (closedShown.size == 1) "position" else "positions",
+                            metaText = buildString {
+                                append("Fully sold, FIFO")
+                                if (snapshot.isSample) append(" · Sample data")
+                                if (realisedUnknownShown > 0) {
+                                    append(
+                                        " · $realisedUnknownShown with unknown " +
+                                            "gain excluded",
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            } else if (snapshot.holdings.isNotEmpty()) {
                 item {
                     TotalStrip(
                         totalText = totalShown.moneyText(hidden = amountsHidden),
@@ -290,11 +375,18 @@ fun HoldingsScreen(
                 }
             }
 
-            if (shown.isEmpty()) {
+            if (shown.isEmpty() && closedShown.isEmpty()) {
                 item {
                     when {
                         !loaded -> LedgerLoadingState(
                             message = "Loading your ledger",
+                        )
+                        filter == HoldingsFilter.CLOSED -> EmptyState(
+                            title = "No closed positions",
+                            body = "Positions you sell in full will appear " +
+                                "here with their realised gain.",
+                            actionLabel = "Show all holdings",
+                            onAction = { filter = HoldingsFilter.ALL },
                         )
                         snapshot.holdings.isEmpty() -> EmptyState(
                             title = "No holdings yet",
@@ -324,6 +416,48 @@ fun HoldingsScreen(
                     onClick = { onHoldingClick(state.holdingId(row)) },
                 )
             }
+
+            if (closedShown.isNotEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier.padding(
+                            start = HfShape.PageMargin,
+                            end = HfShape.PageMargin,
+                            top = 24.dp,
+                            bottom = 8.dp,
+                        ),
+                    ) {
+                        SectionTitle("Closed positions")
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Fully sold. Realised gain uses FIFO; " +
+                                "unknown gain shows as —, never ₹0.",
+                            color = HfColors.MutedSlate,
+                            fontFamily = HfType.Body,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                        )
+                    }
+                }
+                items(
+                    closedShown,
+                    key = {
+                        "closed|${it.position.key.instrumentId}|" +
+                            "${it.position.key.accountId}|${it.position.key.personId}"
+                    },
+                ) { row ->
+                    ClosedLedgerRow(
+                        row = row,
+                        amountsHidden = amountsHidden,
+                        onClick = {
+                            onHoldingClick(
+                                "${row.position.key.instrumentId}|" +
+                                    "${row.position.key.accountId}",
+                            )
+                        },
+                    )
+                }
+            }
         }
     }
     if (showAddHolding) {
@@ -339,6 +473,7 @@ fun HoldingsScreen(
 /** The one bright moment: total figure under a double ledger rule. */
 @Composable
 private fun TotalStrip(
+    label: String = "Total shown",
     totalText: String,
     totalSpoken: String,
     countText: String,
@@ -358,7 +493,7 @@ private fun TotalStrip(
         Row(verticalAlignment = Alignment.Bottom) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Total shown",
+                    text = label,
                     color = HfColors.MutedSlate,
                     fontFamily = HfType.Body,
                     fontSize = 14.sp,
@@ -618,6 +753,119 @@ private fun HoldingLedgerRow(
                         lineHeight = 20.sp,
                     )
                 }
+            }
+        }
+        Hairline(modifier = Modifier.padding(start = HfShape.PageMargin))
+    }
+}
+
+/**
+ * One closed-position ledger row: name and owner on the left, realised
+ * gain (champagne ▲ / rose ▼, never green) in the right column.
+ * Unknown gain is "—" with the reason in words, never ₹0.
+ */
+@Composable
+private fun ClosedLedgerRow(
+    row: ClosedRowUi,
+    amountsHidden: Boolean,
+    onClick: () -> Unit,
+) {
+    val position = row.position
+    val gain = position.realisedGain
+    val gainText = when {
+        amountsHidden -> MASKED_AMOUNT
+        gain == null -> UNKNOWN_VALUE
+        gain.signum() >= 0 -> "▲ " + gain.signedMoneyText()
+        else -> "▼ " + gain.signedMoneyText()
+    }
+    val metaText = buildString {
+        append("Realised")
+        if (!amountsHidden) {
+            append(" · sold ${position.quantitySold.quantityText()}")
+        }
+        position.lastSellDate?.let { append(" · ${it.dateShortText()}") }
+        if (gain == null) append(" · gain unknown")
+    }
+    val spoken = buildString {
+        append("${row.name}, ${row.ownerText}")
+        row.maskedIdentifier?.let { append(", $it") }
+        append(". Closed position. ")
+        append(
+            when {
+                amountsHidden -> "Amount hidden. "
+                gain == null -> "Realised gain unknown. "
+                gain.signum() >= 0 -> "Realised gain ${gain.signedMoneyText()}. "
+                else -> "Realised loss ${gain.signedMoneyText()}. "
+            },
+        )
+        if (!amountsHidden) {
+            append("Sold ${position.quantitySold.quantityText()}. ")
+        }
+        position.lastSellDate?.let { append("Last sold ${it.dateShortText()}.") }
+    }
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = HfShape.MinTouchTarget)
+                .clickable(role = Role.Button) { onClick() }
+                .semantics(mergeDescendants = true) { contentDescription = spoken }
+                .padding(horizontal = HfShape.PageMargin, vertical = 16.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = row.name,
+                    color = HfColors.Ivory,
+                    fontFamily = HfType.Body,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = buildAnnotatedString {
+                        append(row.ownerText)
+                        if (row.maskedIdentifier != null) {
+                            append(" · ")
+                            withStyle(
+                                SpanStyle(fontFamily = HfType.Mono, fontSize = 12.sp),
+                            ) {
+                                append(row.maskedIdentifier)
+                            }
+                        }
+                    },
+                    color = HfColors.Secondary,
+                    fontFamily = HfType.Body,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = gainText,
+                    style = HfFigureStyles.Serif.copy(
+                        color = when {
+                            gain == null -> HfColors.MutedSlate
+                            gain.signum() >= 0 -> HfColors.Champagne
+                            else -> HfColors.LossRose
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        lineHeight = 24.sp,
+                    ),
+                    textAlign = TextAlign.End,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = metaText,
+                    color = HfColors.MutedSlate,
+                    fontFamily = HfType.Body,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.End,
+                )
             }
         }
         Hairline(modifier = Modifier.padding(start = HfShape.PageMargin))

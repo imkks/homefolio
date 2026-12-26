@@ -5,8 +5,14 @@ import com.homefolio.ledger.RealizedGain
 import com.homefolio.model.AssetClass as ModelAssetClass
 import com.homefolio.model.Instrument
 import com.homefolio.tax.AssetClass as TaxAssetClass
+import com.homefolio.tax.Fmv2018
+import com.homefolio.tax.Fmv2018Source
+import com.homefolio.tax.MfClassificationSource
+import com.homefolio.tax.MfTaxClassifier
 import com.homefolio.tax.OpenLot
 import com.homefolio.tax.RealisedLot
+import com.homefolio.tax.SgbTranche
+import com.homefolio.tax.SgbTranches
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.UUID
@@ -29,37 +35,82 @@ import java.util.UUID
  * [TaxMappingResult.excluded] with a reason, never zero-filled or dropped
  * silently.
  *
- * Asset-class mapping is conservative: a mutual fund maps to
- * [TaxAssetClass.MF_OTHER] unless the caller supplies the fund's equity /
- * debt allocation or an explicit tax class, because equity-oriented vs
- * specified-MF treatment cannot be guessed from the instrument name.
- * NPS/EPF/PPF/FD/cash gains are excluded unless explicitly overridden —
- * they are not taxed as capital gains on this path.
+ * Tax facts are populated, in order of trust:
+ * 1. the user's per-holding [TaxOverride] (always wins),
+ * 2. explicit fields on [TaxInstrumentInfo] (allocation percentages etc.),
+ * 3. automatic answers: MF class from AMFI category / scheme name
+ *    ([MfTaxClassifier], sale-date aware), 31-Jan-2018 FMV from the
+ *    bundled exchange table ([Fmv2018], by ISIN), STT from instrument
+ *    type (exchange/demat equity and equity-fund redemptions attract
+ *    STT by law; off-market/gift cases are the user's override), and
+ *    SGB issue/maturity flags from the tranche table ([SgbTranches]).
+ * Anything still unknown stays null — in particular an equity fund's
+ * 31-Jan-2018 NAV is not in the exchange table and stays unknown until
+ * the user enters it. NPS/EPF/PPF/FD/cash gains are excluded unless
+ * explicitly overridden — they are not taxed as capital gains here.
  */
 data class TaxInstrumentInfo(
     val name: String,
     val isin: String? = null,
     val modelAssetClass: ModelAssetClass,
-    /** Explicit tax class; wins over [LedgerTaxMapper.defaultTaxClass]. */
+    val symbol: String? = null,
+    val schemeCode: String? = null,
+    /** AMFI category heading when known, e.g. "Equity Scheme - Large Cap Fund". */
+    val amfiCategory: String? = null,
+    /** The user's stored tax facts for this instrument; wins over automatic. */
+    val override: TaxOverride? = null,
+    /** Explicit tax class; wins over automatic classification. */
     val taxAssetClassOverride: TaxAssetClass? = null,
     val fundEquityPct: BigDecimal? = null,
     val fundDebtMoneyMarketPct: BigDecimal? = null,
     val fundOfFundsIntoSpecifiedPct: BigDecimal? = null,
     val fmv31Jan2018PerUnit: BigDecimal? = null,
-    /** Null = unknown; never assumed paid. */
+    /** Null = work out from instrument type; never silently assumed beyond that rule. */
     val sttPaidOnAcquisition: Boolean? = null,
     val sttPaidOnTransfer: Boolean? = null,
     val sgbHeldFromOriginalIssue: Boolean? = null,
     val sgbRedeemedAtMaturity: Boolean? = null,
 ) {
     companion object {
-        fun from(instrument: Instrument): TaxInstrumentInfo = TaxInstrumentInfo(
+        fun from(
+            instrument: Instrument,
+            amfiCategory: String? = null,
+            override: TaxOverride? = null,
+        ): TaxInstrumentInfo = TaxInstrumentInfo(
             name = instrument.name,
             isin = instrument.isin,
             modelAssetClass = instrument.assetClass,
+            symbol = instrument.symbol,
+            schemeCode = instrument.schemeCode,
+            amfiCategory = amfiCategory,
+            override = override,
         )
     }
 }
+
+/** Who decided the resolved tax class, for honest labelling in the UI. */
+enum class TaxClassSource {
+    USER,
+    AMFI_CATEGORY,
+    NAME_HEURISTIC,
+    CONSERVATIVE_GUESS,
+    INSTRUMENT_TYPE,
+}
+
+/** Tax facts for one instrument and one (hypothetical) sale, fully resolved. */
+data class ResolvedTaxInfo(
+    /** Null when the model class has no capital-gains mapping here. */
+    val taxAssetClass: TaxAssetClass?,
+    val classSource: TaxClassSource?,
+    val classNote: String?,
+    val fmv31Jan2018PerUnit: BigDecimal?,
+    val fmvSource: Fmv2018Source?,
+    val sttPaidOnAcquisition: Boolean?,
+    val sttPaidOnTransfer: Boolean?,
+    val sgbHeldFromOriginalIssue: Boolean?,
+    val sgbRedeemedAtMaturity: Boolean?,
+    val sgbTranche: SgbTranche?,
+)
 
 data class ExcludedTaxLot(
     val sellEventId: UUID,
@@ -76,9 +127,10 @@ data class TaxMappingResult(
 object LedgerTaxMapper {
 
     /**
-     * Default model -> tax class, or null when the class has no
-     * capital-gains mapping on this path (caller must override or accept
-     * exclusion). Mutual funds default to the residual MF_OTHER.
+     * Default model -> tax class without name/category evidence, or null
+     * when the class has no capital-gains mapping on this path. Mutual
+     * funds are classified by [MfTaxClassifier] in [resolve]; this stays
+     * as the conservative fallback for callers with no scheme name.
      */
     fun defaultTaxClass(model: ModelAssetClass): TaxAssetClass? = when (model) {
         ModelAssetClass.EQUITY -> TaxAssetClass.LISTED_EQUITY
@@ -87,6 +139,91 @@ object LedgerTaxMapper {
         ModelAssetClass.OTHER -> TaxAssetClass.OTHER_CAPITAL_ASSET
         ModelAssetClass.NPS, ModelAssetClass.EPF, ModelAssetClass.PPF,
         ModelAssetClass.FIXED_DEPOSIT, ModelAssetClass.CASH -> null
+    }
+
+    /**
+     * Resolve class/FMV/STT/SGB facts for [info] for a sale on [saleDate]
+     * of a lot acquired on [acquisitionDate] (null = unknown). The MF
+     * class is sale-date aware because the specified-fund definition
+     * changed on 1 Apr 2025.
+     */
+    fun resolve(
+        info: TaxInstrumentInfo,
+        saleDate: LocalDate,
+        acquisitionDate: LocalDate? = null,
+    ): ResolvedTaxInfo {
+        val override = info.override
+        var classSource: TaxClassSource? = null
+        var classNote: String? = null
+        val taxClass: TaxAssetClass? = when {
+            override?.taxAssetClass != null -> {
+                classSource = TaxClassSource.USER
+                classNote = "Set by you on the holding page."
+                override.taxAssetClass
+            }
+            info.taxAssetClassOverride != null -> {
+                classSource = TaxClassSource.USER
+                info.taxAssetClassOverride
+            }
+            info.modelAssetClass == ModelAssetClass.MUTUAL_FUND -> {
+                val classified = MfTaxClassifier.classify(info.name, info.amfiCategory, saleDate)
+                classSource = when (classified.source) {
+                    MfClassificationSource.AMFI_CATEGORY -> TaxClassSource.AMFI_CATEGORY
+                    MfClassificationSource.NAME_HEURISTIC -> TaxClassSource.NAME_HEURISTIC
+                    MfClassificationSource.CONSERVATIVE_GUESS -> TaxClassSource.CONSERVATIVE_GUESS
+                }
+                classNote = classified.note
+                classified.assetClass
+            }
+            else -> {
+                classSource = TaxClassSource.INSTRUMENT_TYPE
+                defaultTaxClass(info.modelAssetClass)
+            }
+        }
+
+        val tableFmv = Fmv2018.lookup(info.isin)
+        val fmv = override?.fmv31Jan2018PerUnit ?: info.fmv31Jan2018PerUnit
+            ?: tableFmv?.valuePerUnit
+        val fmvSource = when {
+            override?.fmv31Jan2018PerUnit != null -> Fmv2018Source.USER
+            info.fmv31Jan2018PerUnit != null -> Fmv2018Source.USER
+            else -> tableFmv?.source
+        }
+
+        // STT by instrument type: listed equity bought/sold on an exchange
+        // or through demat, and equity-oriented fund units redeemed with
+        // the AMC, attract STT by law. Off-market transfers, gifts and
+        // IPO allotments can differ — that is what the override is for.
+        val (autoSttAcq, autoSttTransfer) = when (taxClass) {
+            TaxAssetClass.LISTED_EQUITY -> true to true
+            TaxAssetClass.EQUITY_MF, TaxAssetClass.BUSINESS_TRUST_LISTED -> null to true
+            else -> null to null
+        }
+
+        val tranche = if (taxClass == TaxAssetClass.SOVEREIGN_GOLD_BOND) {
+            SgbTranches.lookup(info.isin, info.symbol)
+        } else {
+            null
+        }
+
+        return ResolvedTaxInfo(
+            taxAssetClass = taxClass,
+            classSource = classSource,
+            classNote = classNote,
+            fmv31Jan2018PerUnit = fmv,
+            fmvSource = if (fmv != null) fmvSource else null,
+            sttPaidOnAcquisition = override?.sttPaidOnAcquisition
+                ?: info.sttPaidOnAcquisition ?: autoSttAcq,
+            sttPaidOnTransfer = override?.sttPaidOnTransfer
+                ?: info.sttPaidOnTransfer ?: autoSttTransfer,
+            sgbHeldFromOriginalIssue = override?.sgbHeldFromOriginalIssue
+                ?: info.sgbHeldFromOriginalIssue
+                ?: tranche?.let { SgbTranches.heldFromOriginalIssue(it, acquisitionDate) },
+            sgbRedeemedAtMaturity = override?.sgbRedeemedAtMaturity
+                ?: info.sgbRedeemedAtMaturity
+                ?: tranche?.let { SgbTranches.redeemedAtMaturity(it, saleDate) },
+            sgbTranche = tranche,
+        )
     }
 
     fun mapRealizedGains(
@@ -111,18 +248,18 @@ object LedgerTaxMapper {
                     exclude("Instrument metadata unknown; tax class cannot be determined")
                     continue
                 }
-                val taxClass = info.taxAssetClassOverride
-                    ?: defaultTaxClass(info.modelAssetClass)
+                val saleDate = gain.businessDate
+                if (saleDate == null) {
+                    exclude("Sale date unknown; tax year cannot be determined")
+                    continue
+                }
+                val resolved = resolve(info, saleDate, consumption.acquiredDate)
+                val taxClass = resolved.taxAssetClass
                 if (taxClass == null) {
                     exclude(
                         "${info.modelAssetClass} has no capital-gains mapping; " +
                             "supply a tax class override if this is taxable here",
                     )
-                    continue
-                }
-                val saleDate = gain.businessDate
-                if (saleDate == null) {
-                    exclude("Sale date unknown; tax year cannot be determined")
                     continue
                 }
                 val proceeds = consumption.proceedsAllocated
@@ -145,14 +282,14 @@ object LedgerTaxMapper {
                     // transfer expenses again would double-count. STT is
                     // never deductible and is not included anywhere here.
                     transferExpenses = BigDecimal.ZERO,
-                    fmv31Jan2018PerUnit = info.fmv31Jan2018PerUnit,
-                    sttPaidOnAcquisition = info.sttPaidOnAcquisition,
-                    sttPaidOnTransfer = info.sttPaidOnTransfer,
+                    fmv31Jan2018PerUnit = resolved.fmv31Jan2018PerUnit,
+                    sttPaidOnAcquisition = resolved.sttPaidOnAcquisition,
+                    sttPaidOnTransfer = resolved.sttPaidOnTransfer,
                     fundEquityPct = info.fundEquityPct,
                     fundDebtMoneyMarketPct = info.fundDebtMoneyMarketPct,
                     fundOfFundsIntoSpecifiedPct = info.fundOfFundsIntoSpecifiedPct,
-                    sgbHeldFromOriginalIssue = info.sgbHeldFromOriginalIssue,
-                    sgbRedeemedAtMaturity = info.sgbRedeemedAtMaturity,
+                    sgbHeldFromOriginalIssue = resolved.sgbHeldFromOriginalIssue,
+                    sgbRedeemedAtMaturity = resolved.sgbRedeemedAtMaturity,
                 )
             }
         }
@@ -160,28 +297,33 @@ object LedgerTaxMapper {
     }
 
     /**
-     * Open FIFO lots -> tax [OpenLot]s for harvesting analysis. Lots with
-     * no usable price or no tax mapping are skipped and counted in the
-     * returned pair's second component; unknown cost/date stay null.
+     * Open FIFO lots -> tax [OpenLot]s for harvesting analysis, as if sold
+     * on [asOf] (the MF class and SGB flags are resolved for that date).
+     * Lots with no usable price or no tax mapping are skipped and counted
+     * in the returned pair's second component; unknown cost/date stay null.
      */
     fun mapOpenLots(
         holdings: List<Holding>,
         pricePerUnit: (UUID) -> BigDecimal?,
         instrumentInfo: (UUID) -> TaxInstrumentInfo?,
+        asOf: LocalDate = LocalDate.now(),
     ): Pair<List<OpenLot>, Int> {
         val lots = mutableListOf<OpenLot>()
         var skipped = 0
         for (holding in holdings) {
             val info = instrumentInfo(holding.key.instrumentId)
-            val taxClass = info?.let {
-                it.taxAssetClassOverride ?: defaultTaxClass(it.modelAssetClass)
-            }
             val price = pricePerUnit(holding.key.instrumentId)
-            if (info == null || taxClass == null || price == null) {
+            if (info == null || price == null) {
                 skipped += holding.lots.size
                 continue
             }
             for (lot in holding.lots) {
+                val resolved = resolve(info, asOf, lot.acquiredDate)
+                val taxClass = resolved.taxAssetClass
+                if (taxClass == null) {
+                    skipped++
+                    continue
+                }
                 lots += OpenLot(
                     id = lot.sourceEventId.toString(),
                     assetClass = taxClass,
@@ -191,9 +333,11 @@ object LedgerTaxMapper {
                     acquisitionDate = lot.acquiredDate,
                     costTotal = lot.totalCostRemaining,
                     currentValueTotal = lot.quantityRemaining * price,
-                    fmv31Jan2018PerUnit = info.fmv31Jan2018PerUnit,
-                    sttPaidOnAcquisition = info.sttPaidOnAcquisition,
-                    sttPaidOnTransfer = info.sttPaidOnTransfer,
+                    fmv31Jan2018PerUnit = resolved.fmv31Jan2018PerUnit,
+                    sttPaidOnAcquisition = resolved.sttPaidOnAcquisition,
+                    // Hypothetical sale: STT would be paid on an exchange /
+                    // AMC redemption for equity classes; override wins.
+                    sttPaidOnTransfer = resolved.sttPaidOnTransfer,
                     fundEquityPct = info.fundEquityPct,
                     fundDebtMoneyMarketPct = info.fundDebtMoneyMarketPct,
                     fundOfFundsIntoSpecifiedPct = info.fundOfFundsIntoSpecifiedPct,

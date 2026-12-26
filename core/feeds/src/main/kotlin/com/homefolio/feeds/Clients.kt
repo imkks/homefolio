@@ -169,6 +169,31 @@ class FeedGateway(
         return NseBhavcopyParser.parseZip(r.body)
     }
 
+    /**
+     * Nifty 50 benchmark proxy NAV history (see Benchmark.kt for the
+     * source choice). [from] bounds the payload: incremental refresh
+     * passes a recent date, a cold cache ~10 years back. The returned
+     * scheme is validated against the fixed code and name, so a
+     * reused/changed code upstream fails honestly instead of silently
+     * benchmarking against the wrong fund.
+     */
+    fun benchmarkHistory(from: LocalDate? = null): MfApiHistory {
+        val history = fetch(
+            FeedSource.BENCHMARK_NIFTY50,
+            RequestPurpose.BENCHMARK_HISTORY,
+            Endpoints.mfApiHistory(NiftyBenchmark.SCHEME_CODE, from = from),
+            listOf(SentIdentifier.SchemeCode(NiftyBenchmark.SCHEME_CODE)),
+        ).let { MfApiParser.parse(it.bodyText) }
+        require(history.schemeCode == NiftyBenchmark.SCHEME_CODE) {
+            "Benchmark proxy scheme mismatch: got ${history.schemeCode}"
+        }
+        require(history.schemeName.contains("Nifty 50", ignoreCase = true)) {
+            "Benchmark proxy name mismatch: ${history.schemeName}"
+        }
+        require(history.navs.isNotEmpty()) { "Benchmark proxy returned no NAV history" }
+        return history
+    }
+
     fun yahooFallback(nseSymbol: String): YahooChart {
         val symbol = Endpoints.yahooSymbol(nseSymbol)
         val r = fetch(

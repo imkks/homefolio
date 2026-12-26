@@ -4,6 +4,7 @@ import com.homefolio.ingest.ParsedHolding
 import com.homefolio.ingest.ParsedTransaction
 import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.TxType
+import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.DataQuality
 import com.homefolio.model.Dividend
@@ -16,6 +17,7 @@ import com.homefolio.model.Money
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.QualityReason
 import com.homefolio.model.Sell
+import com.homefolio.model.Split
 import com.homefolio.model.TransferIn
 import com.homefolio.model.TransferOut
 import java.math.BigDecimal
@@ -34,9 +36,16 @@ import java.util.UUID
  *    rows in one batch are distinguished by [EventMeta.occurrenceIndex]
  *    (see [mapBatch]).
  *  - Anything that would require inventing a number (missing quantity,
- *    missing dividend amount, unmapped type, corporate action without a
- *    ratio, non-INR currency) is [MappingResult.NeedsReview], never a
- *    fabricated event.
+ *    missing dividend amount, unmapped type, non-INR currency) is
+ *    [MappingResult.NeedsReview], never a fabricated event.
+ *  - Bonus/split rows are applied as [Bonus]/[Split] ledger events when
+ *    the ratio is stated in the row wording ("Bonus 1:1", "2 for 1
+ *    split", face value "Rs 10 to Rs 5") or, for a bonus credit, can be
+ *    derived exactly from the credited quantity and
+ *    [MappingContext.heldQuantityBefore]. A ratio-less row is not
+ *    guessed: it goes to review, and the ratio can be entered from the
+ *    holding's Add transaction flow instead. Rights rows always need
+ *    review (subscription price/quantity are not a ratio).
  *
  * Identity resolution (which account/instrument/person a parsed row belongs
  * to) is the caller's job: parsers only carry masked refs, and matching
@@ -48,6 +57,14 @@ data class MappingContext(
     val accountId: UUID,
     val instrumentId: UUID,
     val personId: UUID? = null,
+    /**
+     * Quantity held immediately before this row, when the caller knows it
+     * from the ledger. Only used to derive a bonus ratio exactly from a
+     * credited quantity (ratio = credited : held) when the statement
+     * wording states no ratio. Null (the default) = not known; the ratio
+     * is then never guessed.
+     */
+    val heldQuantityBefore: BigDecimal? = null,
 )
 
 fun interface ImportIdentityResolver {
@@ -109,14 +126,6 @@ object IngestLedgerMapper {
             transaction,
             listOf("Unrecognised transaction type '${transaction.rawType ?: "unknown"}'"),
         )
-        if (type == TxType.CORPORATE_ACTION) {
-            // Split/bonus ratio is not in ParsedTransaction; inventing one
-            // would corrupt quantities. Review must supply the ratio.
-            return MappingResult.NeedsReview(
-                transaction,
-                listOf("Corporate action needs its split/bonus ratio confirmed"),
-            )
-        }
         val negatives = listOfNotNull(
             transaction.quantity?.takeIf { it.signum() < 0 }?.let { "quantity" },
             transaction.price?.takeIf { it.signum() < 0 }?.let { "price" },
@@ -253,10 +262,221 @@ object IngestLedgerMapper {
                 )
             }
 
-            TxType.CORPORATE_ACTION -> error("handled above")
+            TxType.CORPORATE_ACTION -> {
+                val parsed = parseCorporateAction(transaction, context)
+                    ?: return MappingResult.NeedsReview(
+                        transaction,
+                        listOf(corporateActionReviewReason(transaction)),
+                    )
+                warnings += "Applied as ${parsed.label} from the statement; " +
+                    "total cost is unchanged, quantity is adjusted"
+                if (amount != null) {
+                    warnings += "Statement amount on this corporate-action " +
+                        "row was not treated as cost or proceeds"
+                }
+                when (parsed.kind) {
+                    CorporateActionKind.BONUS -> Bonus(
+                        meta = meta(costKnown = true),
+                        ratioNumerator = parsed.numerator,
+                        ratioDenominator = parsed.denominator,
+                    )
+                    CorporateActionKind.SPLIT -> Split(
+                        meta = meta(costKnown = true),
+                        ratioNumerator = parsed.numerator,
+                        ratioDenominator = parsed.denominator,
+                    )
+                }
+            }
         }
         return MappingResult.Mapped(event, warnings)
     }
+
+    // -------------------------------------------------- corporate actions
+
+    private enum class CorporateActionKind { BONUS, SPLIT }
+
+    private data class ParsedCorporateAction(
+        val kind: CorporateActionKind,
+        val numerator: Int,
+        val denominator: Int,
+    ) {
+        val label: String
+            get() = (if (kind == CorporateActionKind.BONUS) "bonus" else "split") +
+                " $numerator:$denominator"
+    }
+
+    /** Wording that may carry the ratio: type, notes, descriptive fields. */
+    private fun corporateActionText(transaction: ParsedTransaction): String {
+        val descriptiveKeys = listOf(
+            "ratio", "bonus", "split", "type", "description",
+            "particular", "note", "action", "detail",
+        )
+        val fields = transaction.rawFields.entries
+            .filter { (key, _) ->
+                descriptiveKeys.any { key.lowercase().contains(it) }
+            }
+            .map { it.value }
+        return (listOfNotNull(transaction.rawType, transaction.notes) + fields)
+            .joinToString(" | ")
+    }
+
+    private fun corporateActionReviewReason(transaction: ParsedTransaction): String {
+        val text = corporateActionText(transaction).lowercase()
+        return when {
+            "rights" in text ->
+                "Rights issue needs its subscription quantity and price " +
+                    "confirmed; it is not applied as a bonus or split"
+            "bonus" in text || "split" in text || "sub" in text ->
+                "Corporate action ratio is not stated in the statement; " +
+                    "add the bonus/split ratio from the holding's " +
+                    "Add transaction flow"
+            else ->
+                "Corporate action kind and ratio are not stated in the " +
+                    "statement; add the bonus/split ratio from the " +
+                    "holding's Add transaction flow"
+        }
+    }
+
+    /**
+     * Bonus/split with its ratio, from statement wording or (bonus only)
+     * from credited quantity over quantity held before. Null = the ratio
+     * would have to be invented, so the row goes to review instead.
+     * Split quantity is never used this way: statements variously print
+     * the incremental credit or the post-split total, so deriving a
+     * split factor from it could double-count.
+     */
+    private fun parseCorporateAction(
+        transaction: ParsedTransaction,
+        context: MappingContext,
+    ): ParsedCorporateAction? {
+        val text = corporateActionText(transaction)
+        val lower = text.lowercase()
+        if ("rights" in lower) return null
+        val kind = when {
+            "bonus" in lower -> CorporateActionKind.BONUS
+            "split" in lower || "sub-division" in lower ||
+                "subdivision" in lower || "sub division" in lower ||
+                "consolidation" in lower -> CorporateActionKind.SPLIT
+            else -> return null
+        }
+
+        val stated = faceValueRatio(kind, lower)
+            ?: colonRatio(lower)
+            ?: forEveryRatio(lower)
+        val ratio = stated ?: derivedBonusRatio(kind, transaction, context)
+            ?: return null
+        val (numerator, denominator) = ratio
+        if (numerator !in 1..MAX_RATIO_PART || denominator !in 1..MAX_RATIO_PART) {
+            return null
+        }
+        if (kind == CorporateActionKind.SPLIT && numerator == denominator) return null
+        return ParsedCorporateAction(kind, numerator, denominator)
+    }
+
+    /** "face value Rs 10 to Rs 5" / "Rs.10/- to Rs.2/-": split 2:1 / 5:1. */
+    private fun faceValueRatio(
+        kind: CorporateActionKind,
+        lower: String,
+    ): Pair<Int, Int>? {
+        if (kind != CorporateActionKind.SPLIT) return null
+        val match = Regex(
+            """(?:face\s*value|fv|rs\.?|₹)\s*(\d+(?:\.\d+)?)\s*(?:/-)?\s*""" +
+                """(?:to|into|->|→)\s*(?:rs\.?|₹)?\s*(\d+(?:\.\d+)?)""",
+        ).find(lower) ?: return null
+        val oldValue = match.groupValues[1].toBigDecimalOrNull() ?: return null
+        val newValue = match.groupValues[2].toBigDecimalOrNull() ?: return null
+        if (oldValue.signum() <= 0 || newValue.signum() <= 0) return null
+        // Split ratio = old face value : new face value, reduced.
+        return reducedRatio(oldValue, newValue)
+    }
+
+    /**
+     * "1:1", "bonus ratio 3 : 2", "split 2:1". The ratio must directly
+     * follow the bonus/split/ratio wording or stand alone as a field
+     * value, so an unrelated "10:30" time in a note is never read as
+     * a ratio.
+     */
+    private fun colonRatio(lower: String): Pair<Int, Int>? {
+        val nearKeyword = Regex(
+            """(?:bonus|split|ratio|sub[- ]?division|consolidation)""" +
+                """(?:\s+(?:ratio|issue|shares?|units?|of))*\s*[:\-]?\s*""" +
+                """(\d{1,5})\s*:\s*(\d{1,5})\b""",
+        ).find(lower)
+        val standalone = lower.split('|').firstNotNullOfOrNull { segment ->
+            Regex("""^(\d{1,5})\s*:\s*(\d{1,5})$""").find(segment.trim())
+        }
+        val match = nearKeyword ?: standalone ?: return null
+        val numerator = match.groupValues[1].toIntOrNull() ?: return null
+        val denominator = match.groupValues[2].toIntOrNull() ?: return null
+        return reducedRatio(numerator, denominator)
+    }
+
+    /** "1 for 2", "2-for-1", "one share for every two held". */
+    private fun forEveryRatio(lower: String): Pair<Int, Int>? {
+        val words = mapOf(
+            "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5,
+        )
+        val token = """(\d{1,5}|one|two|three|four|five)"""
+        val match = Regex(
+            """\b$token\s*(?:shares?|units?)?\s*(?:-|for|per)\s*""" +
+                """(?:every\s*)?$token\b""",
+        ).find(lower) ?: return null
+        fun part(raw: String): Int? = raw.toIntOrNull() ?: words[raw]
+        val numerator = part(match.groupValues[1]) ?: return null
+        val denominator = part(match.groupValues[2]) ?: return null
+        return reducedRatio(numerator, denominator)
+    }
+
+    /**
+     * Bonus credit with no stated ratio: ratio = credited : held-before,
+     * reduced exactly. Needs both quantities; fractional units are scaled
+     * to integers so the factor is exact, never rounded to a neat ratio.
+     */
+    private fun derivedBonusRatio(
+        kind: CorporateActionKind,
+        transaction: ParsedTransaction,
+        context: MappingContext,
+    ): Pair<Int, Int>? {
+        if (kind != CorporateActionKind.BONUS) return null
+        val credited = transaction.quantity?.takeIf { it.signum() > 0 } ?: return null
+        val held = context.heldQuantityBefore?.takeIf { it.signum() > 0 } ?: return null
+        return reducedRatio(credited, held)
+    }
+
+    private fun reducedRatio(numerator: Int, denominator: Int): Pair<Int, Int>? {
+        if (numerator <= 0 || denominator <= 0) return null
+        val divisor = gcd(numerator, denominator)
+        return (numerator / divisor) to (denominator / divisor)
+    }
+
+    private fun reducedRatio(
+        numerator: BigDecimal,
+        denominator: BigDecimal,
+    ): Pair<Int, Int>? {
+        val scale = maxOf(numerator.scale(), denominator.scale(), 0)
+        if (scale > 8) return null
+        val num = runCatching {
+            numerator.movePointRight(scale).toBigIntegerExact()
+        }.getOrNull() ?: return null
+        val den = runCatching {
+            denominator.movePointRight(scale).toBigIntegerExact()
+        }.getOrNull() ?: return null
+        if (num.signum() <= 0 || den.signum() <= 0) return null
+        val divisor = num.gcd(den)
+        val reducedNum = num / divisor
+        val reducedDen = den / divisor
+        if (reducedNum > MAX_RATIO_PART.toBigInteger() ||
+            reducedDen > MAX_RATIO_PART.toBigInteger()
+        ) {
+            return null
+        }
+        return reducedNum.toInt() to reducedDen.toInt()
+    }
+
+    private fun gcd(a: Int, b: Int): Int =
+        if (b == 0) a else gcd(b, a % b)
+
+    private const val MAX_RATIO_PART: Int = 10_000
 
     private fun needsQuantity(
         transaction: ParsedTransaction,

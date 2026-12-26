@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the encrypted-backup cache folder is shareable. The file in
+     it is AES-GCM ciphertext with a neutral name; nothing else in
+     app storage is exposed through the provider. -->
+<paths>
+    <cache-path name="backup" path="backup/" />
+</paths>

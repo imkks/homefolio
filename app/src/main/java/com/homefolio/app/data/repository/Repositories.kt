@@ -1,5 +1,16 @@
 package com.homefolio.app.data.repository
 
+import com.homefolio.app.data.importing.NeedsReviewEdit
+import com.homefolio.app.data.importing.ReconciliationSummary
+import com.homefolio.app.data.importing.RowConflictChoice
+import com.homefolio.app.data.importing.StatementIdentityResolver
+import com.homefolio.app.data.importing.ledgerQuantities
+import com.homefolio.app.data.importing.needsReviewRows
+import com.homefolio.app.data.importing.planImportRows
+import com.homefolio.app.data.importing.reconcileStatement
+import com.homefolio.app.data.importing.statementClosingLines
+import com.homefolio.app.data.importing.validateNeedsReviewEdit
+import com.homefolio.app.data.importing.withMeta
 import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.IngestLedgerMapper
 import com.homefolio.app.data.mapper.MappingResult
@@ -10,7 +21,6 @@ import com.homefolio.feeds.FeedConsent
 import com.homefolio.feeds.FeedSource
 import com.homefolio.feeds.RequestLog
 import com.homefolio.feeds.RequestLogEntry
-import com.homefolio.ingest.Classification
 import com.homefolio.ingest.ImportPreview
 import com.homefolio.ingest.SourceKind
 import com.homefolio.ledger.AppendOnlyLedger
@@ -170,10 +180,19 @@ data class ImportBatch(
 
 /** Review decisions carried into commit. */
 data class ImportCommitOptions(
-    /** Keep conflict rows too (user decided they are distinct). */
+    /**
+     * Legacy global keep-both. Per-row [conflictChoices] win; this only
+     * applies to conflict rows with no per-row choice.
+     */
     val includeConflicts: Boolean = false,
     /** SHA-256 of the picked file bytes, for already-imported detection. */
     val fileHash: String? = null,
+    /** Per preview index: keep existing / keep both / replace. */
+    val conflictChoices: Map<Int, RowConflictChoice> = emptyMap(),
+    /** Per preview index: the user's edit of a needs-review row. */
+    val reviewEdits: Map<Int, NeedsReviewEdit> = emptyMap(),
+    /** Preview indexes the user excluded in review. */
+    val excludedIndexes: Set<Int> = emptySet(),
 )
 
 data class ImportCommitResult(
@@ -182,6 +201,14 @@ data class ImportCommitResult(
     val duplicatesSkipped: Int,
     val conflictsSkipped: Int,
     val needsReviewSkipped: Int,
+    /** Conflict rows imported alongside the existing row. */
+    val conflictsKeptBoth: Int = 0,
+    /** Existing rows reversed and replaced by the statement row. */
+    val conflictsReplaced: Int = 0,
+    /** Rows the user excluded in review. */
+    val excludedCount: Int = 0,
+    /** Statement closing total vs ledger total after this commit. */
+    val reconciliation: ReconciliationSummary? = null,
 )
 
 interface ImportRepository {
@@ -194,9 +221,10 @@ interface ImportRepository {
     ): ImportBatch
 
     /**
-     * Commit the preview's New rows. Duplicates and unresolved conflicts
-     * are skipped (never auto-imported); re-committing is idempotent via
-     * dedup keys. Conflict resolution UI plugs in above this seam.
+     * Commit the reviewed rows. Duplicates and conflicts without an
+     * explicit per-row keep-both/replace choice are skipped (never
+     * auto-imported); needs-review rows insert only with a valid user
+     * edit; re-committing is idempotent via dedup keys.
      */
     suspend fun commit(batchId: UUID, options: ImportCommitOptions = ImportCommitOptions()): ImportCommitResult
 
@@ -214,6 +242,8 @@ class InMemoryImportRepository(
         val preview: ImportPreview,
         val resolver: ImportIdentityResolver,
         val insertedEvents: List<LedgerEvent> = emptyList(),
+        /** Ledger rows a replace decision reversed; undo restores them. */
+        val replacedOriginals: List<LedgerEvent> = emptyList(),
     )
 
     private val pending = mutableMapOf<UUID, PendingBatch>()
@@ -226,9 +256,7 @@ class InMemoryImportRepository(
         preview: ImportPreview,
         resolver: ImportIdentityResolver,
     ): ImportBatch = mutex.withLock {
-        val mapped = IngestLedgerMapper.mapBatch(
-            preview.transactions.map { it.transaction }, resolver, clock(),
-        )
+        val needsReviewCount = needsReviewRows(preview, resolver).size
         val batch = ImportBatch(
             id = UUID.randomUUID(),
             source = preview.source,
@@ -238,7 +266,7 @@ class InMemoryImportRepository(
             newCount = preview.newCount,
             duplicateCount = preview.duplicateCount,
             conflictCount = preview.conflictCount,
-            needsReviewCount = mapped.count { it is MappingResult.NeedsReview },
+            needsReviewCount = needsReviewCount,
         )
         pending[batch.id] = PendingBatch(batch, preview, resolver)
         publish()
@@ -251,32 +279,118 @@ class InMemoryImportRepository(
         check(entry.batch.status == ImportBatchStatus.PREVIEW) {
             "Batch $batchId is ${entry.batch.status}, not PREVIEW"
         }
-        val newRows = entry.preview.transactions
-            .filter {
-                it.classification is Classification.New ||
-                    (options.includeConflicts && it.classification is Classification.Conflict)
+        val preview = entry.preview
+        val now = clock()
+        val excluded = options.excludedIndexes +
+            options.reviewEdits.filterValues { !it.included }.keys
+        val plan = planImportRows(
+            preview, options.conflictChoices, options.includeConflicts, excluded,
+        )
+        // Effective row per index: a valid included edit replaces the
+        // statement row; an invalid edit never reaches the ledger.
+        var invalidEdits = 0
+        val effective = preview.transactions.associate { row ->
+            val edit = options.reviewEdits[row.index]
+            val tx = if (edit != null && edit.included) {
+                val validation = validateNeedsReviewEdit(row.transaction, edit)
+                if (validation.isValid) {
+                    validation.transaction!!
+                } else {
+                    invalidEdits++
+                    null
+                }
+            } else {
+                row.transaction
             }
-            .map { it.transaction }
-        val mapped = IngestLedgerMapper.mapBatch(newRows, entry.resolver, clock())
-        val events = mapped.filterIsInstance<MappingResult.Mapped>().map { it.event }
-        val results = source.appendEvents(events)
-        val insertedEvents = results.filterIsInstance<AppendResult.Appended>()
-            .map { it.event }
+            row.index to tx
+        }
+        val insertRows = preview.transactions
+            .filter { it.index in plan.insertIndexes }
+            .mapNotNull { effective[it.index] }
+        val mapped = IngestLedgerMapper.mapBatch(insertRows, entry.resolver, now)
+        val txInstrumentKeys = preview.transactions
+            .mapNotNull { it.transaction.instrument.identityKey() }.toSet()
+        val statementResolver = entry.resolver as? StatementIdentityResolver
+        val holdingEvents = preview.holdings
+            .filter { it.instrument.identityKey() !in txInstrumentKeys }
+            .mapNotNull { holding ->
+                val context = statementResolver?.resolve(holding)
+                    ?: return@mapNotNull null
+                (IngestLedgerMapper.mapHolding(holding, context, recordedAt = now)
+                    as? MappingResult.Mapped)?.event
+            }
+        statementResolver?.let { resolver ->
+            source.ensureReferenceData(
+                resolver.plannedPeople.values.toList(),
+                resolver.plannedAccounts.values.toList(),
+                resolver.plannedInstruments.values.toList(),
+            )
+        }
+        val events = mapped.filterIsInstance<MappingResult.Mapped>()
+            .map { it.event } + holdingEvents
+
+        // Replace decisions reverse the existing ledger row first.
+        val before = source.observe().first()
+        val alreadyReversed = before.events.filterIsInstance<Reversal>()
+            .map { it.reversesEventId }.toSet()
+        val replacedOriginals = plan.replaceExistingIds.values.distinct()
+            .mapNotNull { id -> before.events.firstOrNull { it.id == id } }
+            .filter { it.id !in alreadyReversed && it !is Reversal }
+        val replaceReversals = replacedOriginals.map { original ->
+            Reversal(
+                meta = EventMeta(
+                    accountId = original.meta.accountId,
+                    instrumentId = original.meta.instrumentId,
+                    personId = original.meta.personId,
+                    businessDate = BusinessDates.toBusinessDate(now),
+                    recordedAt = now,
+                    dedupKey = "replace:$batchId:${original.id}",
+                    source = EventSource.SYSTEM,
+                ),
+                reversesEventId = original.id,
+                reason = "Replaced by corrected statement row",
+            )
+        }
+        val results = source.appendEvents(replaceReversals + events)
+        val insertedEvents = results.drop(replaceReversals.size)
+            .filterIsInstance<AppendResult.Appended>().map { it.event }
+        val needsReviewSkipped = mapped.count { it is MappingResult.NeedsReview } +
+            invalidEdits
+        val after = source.observe().first()
+        val reconciliation = runCatching {
+            reconcileStatement(
+                closingLines = statementClosingLines(preview, statementResolver),
+                ledgerQuantities = ledgerQuantities(after.events),
+                skippedRows = preview.skippedRows,
+                needsReviewSkipped = needsReviewSkipped,
+                conflictsSkipped = plan.conflictsSkipped,
+            )
+        }.getOrNull()
         val updated = entry.batch.copy(
             status = ImportBatchStatus.COMMITTED,
             insertedEventIds = insertedEvents.map { it.id },
         )
         synchronized(this) {
-            pending[batchId] = entry.copy(batch = updated, insertedEvents = insertedEvents)
+            pending[batchId] = entry.copy(
+                batch = updated,
+                insertedEvents = insertedEvents,
+                replacedOriginals = replacedOriginals,
+            )
             publish()
         }
         return ImportCommitResult(
             batch = updated,
             inserted = insertedEvents.size,
-            duplicatesSkipped = entry.preview.duplicateCount +
+            duplicatesSkipped = preview.duplicateCount +
                 results.count { it is AppendResult.Duplicate },
-            conflictsSkipped = if (options.includeConflicts) 0 else entry.preview.conflictCount,
-            needsReviewSkipped = mapped.count { it is MappingResult.NeedsReview },
+            conflictsSkipped = plan.conflictsSkipped,
+            needsReviewSkipped = needsReviewSkipped,
+            conflictsKeptBoth = plan.conflictsKeptBoth,
+            conflictsReplaced = plan.conflictsReplaced,
+            excludedCount = excluded.count { index ->
+                preview.transactions.any { it.index == index }
+            },
+            reconciliation = reconciliation,
         )
     }
 
@@ -303,6 +417,23 @@ class InMemoryImportRepository(
             )
         }
         source.appendEvents(reversals)
+        // A replace decision reversed a pre-existing row; undo puts a
+        // copy of it back so the ledger returns to its earlier state.
+        if (entry.replacedOriginals.isNotEmpty()) {
+            source.appendEvents(
+                entry.replacedOriginals.map { original ->
+                    original.withMeta(
+                        original.meta.copy(
+                            id = UUID.randomUUID(),
+                            recordedAt = now,
+                            dedupKey = "undo-restore:${entry.batch.id}:${original.id}",
+                            occurrenceIndex = 0,
+                            source = EventSource.SYSTEM,
+                        ),
+                    )
+                },
+            )
+        }
         val updated = entry.batch.copy(status = ImportBatchStatus.UNDONE)
         synchronized(this) {
             pending[batchId] = entry.copy(batch = updated)
@@ -423,5 +554,6 @@ class InMemoryPrivacyRepository(
         FeedSource.MFAPI_HISTORY -> "mutual fund NAV history"
         FeedSource.NSE_BHAVCOPY -> "daily stock closing prices"
         FeedSource.YAHOO_CHART -> "fallback stock prices"
+        FeedSource.BENCHMARK_NIFTY50 -> "Nifty 50 benchmark history"
     }
 }

@@ -46,6 +46,10 @@ class FeedPriceCacheAdapter(
      *  cache keeps only the latest point, so day-change needs this). */
     private val previousCloseByKey = mutableMapOf<String, BigDecimal>()
 
+    /** AMFI category heading by scheme code / ISIN, from NAVAll heading
+     *  lines. Feeds MF tax classification; not a price, never sent anywhere. */
+    private val categoryByKey = mutableMapOf<String, String>()
+
     /** Public feed identifier for an instrument, or null if it has none. */
     fun feedKey(instrument: Instrument): String? =
         instrument.schemeCode?.takeIf { it.isNotBlank() }
@@ -58,8 +62,21 @@ class FeedPriceCacheAdapter(
     fun putAll(points: Iterable<PricePoint>): Int =
         points.count { put(it) }
 
-    fun putAmfi(rows: Iterable<AmfiNav>, fetchedAt: Instant): Int =
-        putAll(rows.map { it.toPricePoint(fetchedAt) })
+    fun putAmfi(rows: Iterable<AmfiNav>, fetchedAt: Instant): Int {
+        val list = rows.toList()
+        for (row in list) {
+            val category = row.category?.takeIf { it.isNotBlank() } ?: continue
+            categoryByKey[row.schemeCode] = category
+            row.isinGrowthOrPayout?.let { categoryByKey[it.uppercase()] = category }
+            row.isinReinvestment?.let { categoryByKey[it.uppercase()] = category }
+        }
+        return putAll(list.map { it.toPricePoint(fetchedAt) })
+    }
+
+    /** AMFI category heading for an instrument, when a NAV refresh has seen it. */
+    fun categoryFor(instrument: Instrument): String? =
+        instrument.schemeCode?.let { categoryByKey[it] }
+            ?: instrument.isin?.uppercase()?.let { categoryByKey[it] }
 
     fun putMfApiHistory(history: MfApiHistory, fetchedAt: Instant): Int =
         putAll(history.toPricePoints(fetchedAt))
@@ -124,6 +141,7 @@ class FeedPriceCacheAdapter(
     fun clear() {
         cache.clear()
         previousCloseByKey.clear()
+        categoryByKey.clear()
     }
 
     private fun normalised(point: PricePoint): PricePoint {

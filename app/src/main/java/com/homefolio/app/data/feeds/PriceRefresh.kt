@@ -13,6 +13,7 @@ import com.homefolio.database.HomefolioDatabase
 import com.homefolio.database.PriceEntity
 import com.homefolio.database.RequestLogEntity
 import com.homefolio.database.upsert
+import com.homefolio.database.toEntity
 import com.homefolio.feeds.ConsentState
 import com.homefolio.feeds.FeedConsent
 import com.homefolio.feeds.FeedGateway
@@ -20,6 +21,7 @@ import com.homefolio.feeds.FeedHttpException
 import com.homefolio.feeds.FeedSource
 import com.homefolio.feeds.FetchResponse
 import com.homefolio.feeds.Fetcher
+import com.homefolio.feeds.NiftyBenchmark
 import com.homefolio.feeds.RateLimitPolicy
 import com.homefolio.feeds.RequestLog
 import com.homefolio.feeds.RequestLogEntry
@@ -37,6 +39,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Outcome of one refresh pass. Old prices are always kept on failure. */
@@ -86,6 +89,15 @@ class PriceRefresher(
     private val recordLog: suspend (RequestLogEntry) -> Unit,
     private val clock: () -> Instant = Instant::now,
     private val todayIst: () -> LocalDate = { LocalDate.now(IST) },
+    /**
+     * Also fetch the Nifty 50 benchmark proxy history (fixed public scheme
+     * code, consent-gated, request-logged; see core:feeds Benchmark.kt).
+     * Off by default so plain price refreshes in tests/tools stay exactly
+     * that; [PriceRefreshRunner] turns it on.
+     */
+    private val fetchBenchmark: Boolean = false,
+    /** Incremental lower bound for the benchmark fetch; null = full history window. */
+    private val benchmarkFrom: LocalDate? = null,
 ) {
     suspend fun refresh(instruments: List<Instrument>, consent: FeedConsent): PriceRefreshResult =
         withContext(Dispatchers.IO) {
@@ -228,15 +240,54 @@ class PriceRefresher(
                 if (anySuccess) succeeded += FeedSource.MFAPI_HISTORY
             }
 
+            // --- Benchmark proxy history (fixed public scheme code) ----
+            // One mfapi request, consent-gated and request-logged like
+            // every other fetch; observations cache in the prices table
+            // under NiftyBenchmark.INSTRUMENT_ID. Failure keeps the old
+            // cache and never blocks holding prices above.
+            if (fetchBenchmark) {
+                if (!consent.canFetch(FeedSource.BENCHMARK_NIFTY50)) {
+                    blockedNoConsent = blockedNoConsent ||
+                        consent.state != ConsentState.GRANTED
+                    // Record the blocked attempt in the log via gateway gate.
+                    runCatching { gateway.benchmarkHistory(benchmarkFrom) }
+                } else {
+                    try {
+                        val from = benchmarkFrom
+                            ?: todayIst().minusYears(NiftyBenchmark.HISTORY_YEARS)
+                        val history = gateway.benchmarkHistory(from)
+                        history.navs.forEach { nav ->
+                            if (nav.nav.signum() > 0 && !nav.date.isAfter(todayIst())) {
+                                prices += PriceEntity(
+                                    instrumentId = NiftyBenchmark.INSTRUMENT_ID,
+                                    source = FeedSource.BENCHMARK_NIFTY50.name,
+                                    asOf = nav.date,
+                                    price = nav.nav,
+                                    fetchedAt = fetchedAt,
+                                    feedInstrumentKey = NiftyBenchmark.SCHEME_CODE,
+                                )
+                            }
+                        }
+                        succeeded += FeedSource.BENCHMARK_NIFTY50
+                    } catch (e: Exception) {
+                        failed += FeedSource.BENCHMARK_NIFTY50
+                    }
+                }
+            }
+
             if (prices.isNotEmpty()) writePrices(prices)
             log.all().forEach { recordLog(it) }
 
-            val updated = prices.map { it.instrumentId }.distinct().size
+            val updated = prices.map { it.instrumentId }
+                .filter { it != NiftyBenchmark.INSTRUMENT_ID }
+                .distinct().size
             val message = when {
                 blockedNoConsent && succeeded.isEmpty() ->
                     "Price feeds are off. Allow them in Privacy centre — bulk files send nothing about you."
-                succeeded.isNotEmpty() && failed.isEmpty() ->
+                succeeded.isNotEmpty() && failed.isEmpty() && updated > 0 ->
                     "Prices updated for $updated holding${if (updated == 1) "" else "s"}."
+                succeeded.isNotEmpty() && failed.isEmpty() ->
+                    "Benchmark history updated. Showing last known holding prices."
                 succeeded.isNotEmpty() ->
                     "Some prices updated ($updated holdings). ${failed.joinToString { it.displayName }} could not be reached — older prices kept."
                 failed.isNotEmpty() ->
@@ -276,6 +327,7 @@ object PriceRefreshRunner {
             toggles = toggles,
         )
         val instruments = db.instrumentDao().observeAllSnapshot()
+            .filter { it.id != NiftyBenchmark.INSTRUMENT_ID }
             .map { entity ->
                 Instrument(
                     id = entity.id,
@@ -287,6 +339,33 @@ object PriceRefreshRunner {
                     currency = entity.currency,
                 )
             }
+        // Benchmark observations cache in the prices table, whose FK
+        // needs the synthetic instrument row to exist first. It carries
+        // no ledger events and is excluded from holdings/instrument lists
+        // in RoomPortfolioDataSource.
+        if (consent.canFetch(FeedSource.BENCHMARK_NIFTY50)) {
+            val now = Instant.now()
+            runCatching {
+                db.instrumentDao().insertAllIgnore(
+                    listOf(
+                        Instrument(
+                            id = NiftyBenchmark.INSTRUMENT_ID,
+                            assetClass = AssetClass.OTHER,
+                            name = NiftyBenchmark.DISPLAY_NAME,
+                            isin = NiftyBenchmark.ISIN,
+                            schemeCode = NiftyBenchmark.SCHEME_CODE,
+                        ).toEntity(now, now),
+                    ),
+                )
+            }
+        }
+        // Incremental benchmark fetch: overlap a week behind the newest
+        // cached observation; a cold cache gets the full history window.
+        val latestBenchmarkDate = runCatching {
+            db.priceDao().observeAll().first()
+                .filter { it.instrumentId == NiftyBenchmark.INSTRUMENT_ID }
+                .maxOfOrNull { it.asOf }
+        }.getOrNull()
         val refresher = PriceRefresher(
             fetcher = HttpFetcher(),
             writePrices = { prices -> prices.forEach { db.priceDao().upsert(it) } },
@@ -294,6 +373,8 @@ object PriceRefreshRunner {
                 db.requestLogDao().insert(entry.toLogEntity())
                 db.requestLogDao().pruneToNewest(500)
             },
+            fetchBenchmark = true,
+            benchmarkFrom = latestBenchmarkDate?.minusDays(7),
         )
         return refresher.refresh(instruments, consent)
     }

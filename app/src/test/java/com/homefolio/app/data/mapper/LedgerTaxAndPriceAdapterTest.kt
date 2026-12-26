@@ -78,7 +78,10 @@ class LedgerTaxMapperTest {
         assertEquals(LocalDate.of(2024, 1, 10), lot.acquisitionDate)
         assertEquals(LocalDate.of(2026, 6, 1), lot.saleDate)
         assertEquals(0, BigDecimal.ZERO.compareTo(lot.transferExpenses))
-        assertNull(lot.sttPaidOnAcquisition) // unknown, never assumed
+        // Listed equity through demat/exchange attracts STT by law;
+        // the per-holding override covers off-market/gift cases.
+        assertEquals(true, lot.sttPaidOnAcquisition)
+        assertEquals(true, lot.sttPaidOnTransfer)
     }
 
     @Test
@@ -95,8 +98,9 @@ class LedgerTaxMapperTest {
         val lot = result.lots.single()
         assertNull(lot.costTotal)
         assertNull(lot.acquisitionDate)
-        // MF defaults to residual class, never guessed equity-oriented.
-        assertEquals(TaxAssetClass.MF_OTHER, lot.assetClass)
+        // "Sample" settles nothing: the class with more tax is used and
+        // labelled a guess, never silently equity-oriented.
+        assertEquals(TaxAssetClass.DEBT_MF_SPECIFIED, lot.assetClass)
     }
 
     @Test

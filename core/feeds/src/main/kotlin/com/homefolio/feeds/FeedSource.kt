@@ -44,6 +44,16 @@ enum class FeedSource(
         identifiersSent = "stock symbols only (e.g. RELIANCE.NS)",
         enabledByDefaultAfterConsent = false,
     ),
+    BENCHMARK_NIFTY50(
+        displayName = "Nifty 50 benchmark (index fund NAV history)",
+        host = "api.mfapi.in",
+        identifiersSent = "one fixed public scheme code (120716, UTI Nifty 50 " +
+            "Index Fund) — the same for every user, nothing about your holdings",
+        // Fixed public code, not a per-holding lookup: reveals nothing
+        // about the user, so it follows the bulk-file default. See
+        // Benchmark.kt for the source choice.
+        enabledByDefaultAfterConsent = true,
+    ),
 }
 
 enum class ConsentState { NOT_ASKED, GRANTED, DENIED }

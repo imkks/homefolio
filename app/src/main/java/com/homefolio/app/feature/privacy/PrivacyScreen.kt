@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.homefolio.app.feature.backup.BackupSection
 import com.homefolio.app.feature.manual.FormField
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.Hairline
@@ -398,6 +399,8 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Hairline()
             }
 
+            BackupSection(state)
+
             Column {
                 SectionTitle("Your data")
                 Spacer(Modifier.height(12.dp))
@@ -441,8 +444,9 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Hairline()
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Deleting is permanent. Backup is coming later, so " +
-                        "export first if you need a copy.",
+                    text = "Deleting is permanent. Save an encrypted " +
+                        "backup first if you need a copy — a backup file " +
+                        "you already saved cannot be recalled by deleting.",
                     color = HfColors.MutedSlate,
                     fontFamily = HfType.Body,
                     fontSize = 13.sp,

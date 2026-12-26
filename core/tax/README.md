@@ -27,6 +27,9 @@ Locked invariants:
 | `Schedule112A.worksheet(lots, fy)` + `worksheet.toCsv()` | Schedule 112A rows + CSV string |
 | `Harvesting.analyse(openLots, realisedThisFy, asOf)` | LT gain candidates within headroom, loss candidates, becoming-LT-soon |
 | `IncomeSummariser.summarise(events, fy)` | dividends/interest FY summary by tax treatment |
+| `MfTaxClassifier.classify(name, amfiCategory, saleDate)` | MF tax class (equity/specified/other) from AMFI category or scheme name, sale-date aware for the 1 Apr 2025 specified-fund definition change; unsettled names get the class with more tax, labelled a guess |
+| `Fmv2018.lookup(isin)` | bundled 31-Jan-2018 FMV table (3,102 listed ISINs, SHA-256 verified, from Chavanni's NSE/BSE bhavcopy build); MF NAVs are not in it and stay unknown until user-entered |
+| `SgbTranches.lookup(isin, symbol)` + flag helpers | 67 SGB tranches (issue/maturity) for the original-issue + maturity-redemption exemption conditions |
 
 Integration point: this module conceptually depends on `:core:model` and
 `:core:ledger`, but their APIs were not assumed. It defines its own DTOs

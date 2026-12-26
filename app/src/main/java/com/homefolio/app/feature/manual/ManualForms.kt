@@ -793,6 +793,9 @@ fun AddHoldingFormDialog(
 
 // ---------------------------------------------------------------- transaction
 
+/** Choices in the add-transaction flow; bonus/split carry a ratio, not an amount. */
+private enum class TxChoice { BUY, SELL, OPENING_LOT, BONUS, SPLIT }
+
 @Composable
 fun TransactionFormDialog(
     title: String,
@@ -805,6 +808,8 @@ fun TransactionFormDialog(
     initialDate: String = "",
     confirmText: String = "Add",
     note: String? = null,
+    /** Bonus/split choices; off when editing an existing buy/sell. */
+    allowCorporateAction: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (
         type: HomefolioStateHolder.ManualTxType,
@@ -812,18 +817,59 @@ fun TransactionFormDialog(
         amount: BigDecimal?,
         date: LocalDate?,
     ) -> Boolean,
+    onConfirmCorporateAction: ((
+        kind: CorporateActionKind,
+        ratioNumerator: Int,
+        ratioDenominator: Int,
+        date: LocalDate,
+    ) -> Boolean)? = null,
 ) {
-    var type by remember { mutableStateOf(initialType) }
+    var choice by remember {
+        mutableStateOf(
+            when (initialType) {
+                HomefolioStateHolder.ManualTxType.BUY -> TxChoice.BUY
+                HomefolioStateHolder.ManualTxType.SELL -> TxChoice.SELL
+                HomefolioStateHolder.ManualTxType.OPENING_LOT -> TxChoice.OPENING_LOT
+            },
+        )
+    }
     var quantityText by remember { mutableStateOf(initialQuantity) }
     var amountText by remember { mutableStateOf(initialAmount) }
     var dateText by remember { mutableStateOf(initialDate) }
+    var numeratorText by remember { mutableStateOf("") }
+    var denominatorText by remember { mutableStateOf("") }
     var submitError by remember { mutableStateOf<String?>(null) }
 
+    val isCorporateAction = choice == TxChoice.BONUS || choice == TxChoice.SPLIT
+    val corporateKind = if (choice == TxChoice.BONUS) {
+        CorporateActionKind.BONUS
+    } else {
+        CorporateActionKind.SPLIT
+    }
+    val ratio = if (isCorporateAction) {
+        corporateActionRatioOrNull(
+            corporateKind, numeratorText, denominatorText, dateText, heldQuantity,
+        )
+    } else {
+        null
+    }
+    val corporateError = if (isCorporateAction) {
+        corporateActionError(
+            corporateKind, numeratorText, denominatorText, dateText, heldQuantity,
+        )
+    } else {
+        null
+    }
+
     val quantity = parsePositiveDecimal(quantityText)
-    val sellTooMuch = type == HomefolioStateHolder.ManualTxType.SELL &&
+    val sellTooMuch = choice == TxChoice.SELL &&
         quantity != null && quantity > heldQuantity
-    val valid = quantity != null && !sellTooMuch &&
-        isValidOptionalAmount(amountText) && isValidOptionalDate(dateText)
+    val valid = if (isCorporateAction) {
+        ratio != null && onConfirmCorporateAction != null
+    } else {
+        quantity != null && !sellTooMuch &&
+            isValidOptionalAmount(amountText) && isValidOptionalDate(dateText)
+    }
 
     FormDialog(
         title = title,
@@ -831,20 +877,52 @@ fun TransactionFormDialog(
         confirmEnabled = valid,
         onDismiss = onDismiss,
         onConfirm = {
-            val ok = onConfirm(
-                type,
-                quantity ?: BigDecimal.ZERO,
-                parseNonNegativeDecimal(amountText),
-                parseOptionalDate(dateText),
-            )
+            val ok = if (isCorporateAction) {
+                val confirmedRatio = ratio
+                val confirmedDate = parseOptionalDate(dateText)
+                if (confirmedRatio != null && confirmedDate != null) {
+                    onConfirmCorporateAction?.invoke(
+                        confirmedRatio.kind,
+                        confirmedRatio.numerator,
+                        confirmedRatio.denominator,
+                        confirmedDate,
+                    ) ?: false
+                } else {
+                    false
+                }
+            } else {
+                onConfirm(
+                    when (choice) {
+                        TxChoice.BUY -> HomefolioStateHolder.ManualTxType.BUY
+                        TxChoice.SELL -> HomefolioStateHolder.ManualTxType.SELL
+                        TxChoice.OPENING_LOT ->
+                            HomefolioStateHolder.ManualTxType.OPENING_LOT
+                        TxChoice.BONUS, TxChoice.SPLIT ->
+                            HomefolioStateHolder.ManualTxType.BUY
+                    },
+                    quantity ?: BigDecimal.ZERO,
+                    parseNonNegativeDecimal(amountText),
+                    parseOptionalDate(dateText),
+                )
+            }
             if (!ok) {
-                submitError = "That could not be saved. Check the quantity and try again."
+                submitError = if (isCorporateAction) {
+                    "That could not be saved. Check the ratio and date and try again."
+                } else {
+                    "That could not be saved. Check the quantity and try again."
+                }
             }
         },
     ) {
         FormNote(
-            note ?: "Appended to your ledger on this phone. " +
-                "Unknown amount or date stays unknown (—).",
+            note ?: if (isCorporateAction) {
+                "Appended to your ledger on this phone. Quantity is " +
+                    "adjusted from the effective date; total cost stays " +
+                    "the same, so average cost changes instead."
+            } else {
+                "Appended to your ledger on this phone. " +
+                    "Unknown amount or date stays unknown (—)."
+            },
         )
         Text(
             text = holdingName,
@@ -856,55 +934,158 @@ fun TransactionFormDialog(
         )
         ChoiceChips(
             label = "Transaction type",
-            options = listOf(
-                HomefolioStateHolder.ManualTxType.BUY to "Buy",
-                HomefolioStateHolder.ManualTxType.SELL to "Sell",
-                HomefolioStateHolder.ManualTxType.OPENING_LOT to "Opening lot",
-            ),
-            selected = type,
-            onSelect = { type = it },
-        )
-        FormField(
-            value = quantityText,
-            onValueChange = { quantityText = it },
-            label = "Quantity / units",
-            keyboardType = KeyboardType.Decimal,
-            supportingText = "Currently held: " +
-                heldQuantity.stripTrailingZeros().toPlainString(),
-            errorText = when {
-                quantityText.isBlank() -> "Quantity is required"
-                quantity == null -> "Enter a quantity above zero"
-                sellTooMuch -> "You hold less than that — a sale cannot exceed holdings"
-                else -> null
+            options = buildList {
+                add(TxChoice.BUY to "Buy")
+                add(TxChoice.SELL to "Sell")
+                add(TxChoice.OPENING_LOT to "Opening lot")
+                if (allowCorporateAction) {
+                    add(TxChoice.BONUS to "Bonus")
+                    add(TxChoice.SPLIT to "Split")
+                }
             },
+            selected = choice,
+            onSelect = { choice = it; submitError = null },
         )
-        FormField(
-            value = amountText,
-            onValueChange = { amountText = it },
-            label = when (type) {
-                HomefolioStateHolder.ManualTxType.SELL -> "Sale proceeds ₹ (optional)"
-                else -> "Total cost ₹ (optional)"
-            },
-            keyboardType = KeyboardType.Decimal,
-            supportingText = "Blank means unknown — never counted as ₹0",
-            errorText = if (!isValidOptionalAmount(amountText)) {
-                "Enter a valid amount or leave blank"
-            } else {
-                null
-            },
-        )
-        FormField(
-            value = dateText,
-            onValueChange = { dateText = it },
-            label = "Date (optional)",
-            supportingText = "Blank means unknown date. Format yyyy-MM-dd",
-            placeholder = "yyyy-MM-dd",
-            errorText = if (!isValidOptionalDate(dateText)) {
-                "Enter the date as yyyy-MM-dd or leave blank"
-            } else {
-                null
-            },
-        )
+        if (isCorporateAction) {
+            Text(
+                text = if (corporateKind == CorporateActionKind.BONUS) {
+                    "Bonus ratio — free shares for every share held. " +
+                        "1:1 doubles your quantity, 1:2 adds half as many again."
+                } else {
+                    "Split ratio — shares after for every share before. " +
+                        "2:1 doubles your quantity; a reverse split is " +
+                        "entered as 1:10."
+                },
+                color = HfColors.Secondary,
+                fontFamily = HfType.Body,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                FormField(
+                    value = numeratorText,
+                    onValueChange = { numeratorText = it.filter { c -> c.isDigit() } },
+                    label = if (corporateKind == CorporateActionKind.BONUS) {
+                        "Free shares"
+                    } else {
+                        "Shares after"
+                    },
+                    modifier = Modifier.weight(1f),
+                    keyboardType = KeyboardType.Number,
+                    placeholder = if (corporateKind == CorporateActionKind.BONUS) {
+                        "1"
+                    } else {
+                        "2"
+                    },
+                )
+                Text(
+                    text = ":",
+                    modifier = Modifier.padding(top = 48.dp),
+                    color = HfColors.MutedSlate,
+                    fontFamily = HfType.Body,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
+                )
+                FormField(
+                    value = denominatorText,
+                    onValueChange = { denominatorText = it.filter { c -> c.isDigit() } },
+                    label = if (corporateKind == CorporateActionKind.BONUS) {
+                        "For every held"
+                    } else {
+                        "For every before"
+                    },
+                    modifier = Modifier.weight(1f),
+                    keyboardType = KeyboardType.Number,
+                    placeholder = "1",
+                )
+            }
+            FormField(
+                value = dateText,
+                onValueChange = { dateText = it },
+                label = "Effective date",
+                supportingText = "The ex-date from the announcement, as yyyy-MM-dd",
+                placeholder = "yyyy-MM-dd",
+            )
+            // Preview and validation in words, never colour alone. The
+            // preview uses the quantity held now; the ledger applies the
+            // ratio to the lots open on the effective date.
+            val preview = ratio?.let { confirmed ->
+                val held = heldQuantity.stripTrailingZeros().toPlainString()
+                val after = confirmed.resultingQuantity(heldQuantity)
+                    .stripTrailingZeros().toPlainString()
+                "Held now: $held → $after after this " +
+                    (if (corporateKind == CorporateActionKind.BONUS) {
+                        "bonus"
+                    } else {
+                        "split"
+                    }) +
+                    ". Total cost is unchanged."
+            }
+            // A fresh form is calm: the reason appears once the ratio
+            // is being entered, not before anything is typed.
+            val shownError = corporateError?.takeIf {
+                numeratorText.isNotBlank() || denominatorText.isNotBlank() ||
+                    heldQuantity.signum() <= 0
+            }
+            if (preview != null || shownError != null) Text(
+                text = preview ?: shownError.orEmpty(),
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                },
+                color = if (preview != null) HfColors.Champagne else HfColors.LossRose,
+                fontFamily = HfType.Body,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            )
+        } else {
+            FormField(
+                value = quantityText,
+                onValueChange = { quantityText = it },
+                label = "Quantity / units",
+                keyboardType = KeyboardType.Decimal,
+                supportingText = "Currently held: " +
+                    heldQuantity.stripTrailingZeros().toPlainString(),
+                errorText = when {
+                    quantityText.isBlank() -> "Quantity is required"
+                    quantity == null -> "Enter a quantity above zero"
+                    sellTooMuch -> "You hold less than that — a sale cannot exceed holdings"
+                    else -> null
+                },
+            )
+            FormField(
+                value = amountText,
+                onValueChange = { amountText = it },
+                label = if (choice == TxChoice.SELL) {
+                    "Sale proceeds ₹ (optional)"
+                } else {
+                    "Total cost ₹ (optional)"
+                },
+                keyboardType = KeyboardType.Decimal,
+                supportingText = "Blank means unknown — never counted as ₹0",
+                errorText = if (!isValidOptionalAmount(amountText)) {
+                    "Enter a valid amount or leave blank"
+                } else {
+                    null
+                },
+            )
+            FormField(
+                value = dateText,
+                onValueChange = { dateText = it },
+                label = "Date (optional)",
+                supportingText = "Blank means unknown date. Format yyyy-MM-dd",
+                placeholder = "yyyy-MM-dd",
+                errorText = if (!isValidOptionalDate(dateText)) {
+                    "Enter the date as yyyy-MM-dd or leave blank"
+                } else {
+                    null
+                },
+            )
+        }
         if (submitError != null) {
             Text(
                 text = submitError!!,

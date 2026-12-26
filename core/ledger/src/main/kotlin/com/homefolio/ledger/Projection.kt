@@ -101,6 +101,35 @@ data class Holding(
     val quality: DataQuality,
 )
 
+/**
+ * A position that was sold down to quantity zero (no open lots) and has at
+ * least one realised disposal. A position closed only by transfer-out is
+ * not here: that is not a realised gain. A position bought back after
+ * closing is open again and also not here.
+ *
+ * Unknown stays unknown: [proceeds] / [realisedGain] are null when any
+ * contributing sell had unknown proceeds or unknown-cost quantity; they
+ * are never understated as the known-only sum. [costBasisKnown] is the
+ * known-cost portion only, with [unknownCostQuantity] saying what it omits.
+ */
+data class ClosedPosition(
+    val key: HoldingKey,
+    /** Total quantity sold across all sells for this key. */
+    val quantitySold: BigDecimal,
+    /** Null when any sell's proceeds are unknown. */
+    val proceeds: BigDecimal?,
+    /** Cost basis over known-cost quantity only (paisa-rounded). */
+    val costBasisKnown: BigDecimal,
+    /** Sold quantity whose cost is unknown (incl. oversold excess). */
+    val unknownCostQuantity: BigDecimal,
+    /** Null unless every sell's gain is fully known. */
+    val realisedGain: BigDecimal?,
+    val sellCount: Int,
+    val firstSellDate: LocalDate?,
+    val lastSellDate: LocalDate?,
+    val quality: DataQuality,
+)
+
 data class IncomeSummary(
     val dividends: BigDecimal = BigDecimal.ZERO,
     val interest: BigDecimal = BigDecimal.ZERO,
@@ -116,6 +145,8 @@ data class ProjectionIssue(
 data class ProjectionResult(
     /** Open holdings (quantity > 0), sorted by account/instrument for determinism. */
     val holdings: List<Holding>,
+    /** Sold-to-zero positions with realised gain, latest sale first. */
+    val closedPositions: List<ClosedPosition> = emptyList(),
     val realizedGains: List<RealizedGain>,
     val transfersOut: List<TransferOutRecord>,
     val income: IncomeSummary,
@@ -357,8 +388,55 @@ object HoldingsProjector {
             }
             .sortedWith(compareBy({ it.key.accountId.toString() }, { it.key.instrumentId.toString() }))
 
+        // Closed = sold (at least one Sell) and no open quantity left for
+        // that exact key. Corporate actions after closing matched no lots
+        // and already raised CORPORATE_ACTION_UNAPPLIED above; a later
+        // buy reopens the key, so it drops out of this list naturally.
+        val openKeys = holdings.map { it.key }.toSet()
+        val closedPositions = realized
+            .groupBy { it.key }
+            .filterKeys { it !in openKeys }
+            .map { (key, gains) ->
+                val dates = gains.mapNotNull { it.businessDate }
+                ClosedPosition(
+                    key = key,
+                    quantitySold = gains.fold(BigDecimal.ZERO) { acc, g -> acc + g.quantity }
+                        .norm(),
+                    proceeds = if (gains.all { it.proceeds != null }) {
+                        gains.mapNotNull { it.proceeds }
+                            .fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
+                    } else {
+                        null
+                    },
+                    costBasisKnown = gains.fold(BigDecimal.ZERO) { acc, g ->
+                        acc + g.costBasisKnown
+                    }.roundToPaisa(),
+                    unknownCostQuantity = gains.fold(BigDecimal.ZERO) { acc, g ->
+                        acc + g.unknownCostQuantity
+                    }.norm(),
+                    realisedGain = if (gains.all { it.gain != null }) {
+                        gains.mapNotNull { it.gain }
+                            .fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
+                    } else {
+                        null
+                    },
+                    sellCount = gains.size,
+                    firstSellDate = dates.minOrNull(),
+                    lastSellDate = dates.maxOrNull(),
+                    quality = gains.fold(DataQuality.COMPLETE) { acc, g ->
+                        acc.merge(g.quality)
+                    },
+                )
+            }
+            .sortedWith(
+                compareByDescending<ClosedPosition> { it.lastSellDate }
+                    .thenBy { it.key.accountId.toString() }
+                    .thenBy { it.key.instrumentId.toString() },
+            )
+
         return ProjectionResult(
             holdings = holdings,
+            closedPositions = closedPositions,
             realizedGains = realized,
             transfersOut = transfersOut,
             income = income,

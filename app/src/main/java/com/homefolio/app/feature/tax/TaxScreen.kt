@@ -92,12 +92,15 @@ fun TaxScreen(state: HomefolioStateHolder) {
     val scopeId by state.scopeId.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
     val financialYear by state.financialYear.collectAsState()
+    val taxOverrides by state.taxOverrides.collectAsState()
     var yearMenuOpen by remember { mutableStateOf(false) }
     var exportPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
 
-    val tax = remember(data, scope, financialYear) {
+    // taxOverrides is a key so editing a fund's tax class or 2018 value
+    // on its holding page recomputes these figures.
+    val tax = remember(data, scope, financialYear, taxOverrides) {
         state.taxState(data, scope, financialYear)
     }
 
@@ -246,6 +249,17 @@ fun TaxScreen(state: HomefolioStateHolder) {
                     }
                 }
 
+                Text(
+                    text = "Each fund's tax class is worked out from its AMFI " +
+                        "category or scheme name, and 31 Jan 2018 values come " +
+                        "from the exchange table. Anything not verified uses " +
+                        "the class with more tax. Check or change a holding's " +
+                        "tax details on its page.",
+                    color = HfColors.MutedSlate,
+                    fontFamily = HfType.Body,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
                 Text(
                     text = "Estimate only, based on rules checked " +
                         "${tax.rulesCheckedDate.dateText()}. Not tax advice. " +

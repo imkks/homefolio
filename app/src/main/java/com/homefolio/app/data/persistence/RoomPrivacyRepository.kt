@@ -166,6 +166,7 @@ class RoomPrivacyRepository(
                         FeedSource.MFAPI_HISTORY -> "mutual fund NAV history"
                         FeedSource.NSE_BHAVCOPY -> "daily stock closing prices"
                         FeedSource.YAHOO_CHART -> "fallback stock prices"
+                        FeedSource.BENCHMARK_NIFTY50 -> "Nifty 50 benchmark history"
                     },
                     enabledByDefault = source.enabledByDefaultAfterConsent,
                 )

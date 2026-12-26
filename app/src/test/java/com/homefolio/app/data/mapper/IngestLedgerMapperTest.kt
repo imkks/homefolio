@@ -10,12 +10,14 @@ import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.TxType
 import com.homefolio.ledger.AppendOnlyLedger
 import com.homefolio.ledger.AppendResult
+import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
 import com.homefolio.model.EventSource
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.QualityReason
 import com.homefolio.model.Sell
+import com.homefolio.model.Split
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.UUID
@@ -42,6 +44,9 @@ class IngestLedgerMapperTest {
         charges: String? = null,
         currency: String? = null,
         source: SourceKind = SourceKind.CAMS_CAS,
+        rawType: String? = null,
+        notes: String? = null,
+        rawFields: Map<String, String> = emptyMap(),
     ) = ParsedTransaction(
         source = source,
         instrument = InstrumentRef(isin = "INF204K01XI5", name = "Sample Fund"),
@@ -52,6 +57,9 @@ class IngestLedgerMapperTest {
         amount = amount?.let { BigDecimal(it) },
         charges = charges?.let { BigDecimal(it) },
         currency = currency,
+        rawType = rawType,
+        notes = notes,
+        rawFields = rawFields,
     )
 
     private fun mapped(result: MappingResult) =
@@ -206,5 +214,148 @@ class IngestLedgerMapperTest {
         assertEquals(1, results.count { it is MappingResult.NeedsReview })
         val event = mapped(results[0])
         assertEquals(EventSource.BROKER_IMPORT, event.meta.source)
+    }
+
+    @Test
+    fun `bonus row with stated ratio is applied not skipped`() {
+        val parsed = tx(
+            type = TxType.CORPORATE_ACTION,
+            quantity = "50",
+            price = null,
+            amount = "0",
+            rawType = "Bonus 1:2",
+        )
+        val result = IngestLedgerMapper.map(parsed, context)
+        val event = mapped(result) as Bonus
+        assertEquals(1, event.ratioNumerator)
+        assertEquals(2, event.ratioDenominator)
+        assertEquals("ingest:" + parsed.fingerprint(), event.meta.dedupKey)
+        assertTrue(
+            (result as MappingResult.Mapped).warnings
+                .any { it.contains("bonus 1:2") },
+        )
+    }
+
+    @Test
+    fun `split row with for-every and face value wording is applied`() {
+        val forEvery = mapped(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = "100",
+                    price = null,
+                    amount = null,
+                    rawType = "Stock split 2 for 1",
+                ),
+                context,
+            ),
+        ) as Split
+        assertEquals(2, forEvery.ratioNumerator)
+        assertEquals(1, forEvery.ratioDenominator)
+
+        val faceValue = mapped(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = null,
+                    price = null,
+                    amount = null,
+                    notes = "Sub-division of shares, face value Rs 10 to Rs 2",
+                ),
+                context,
+            ),
+        ) as Split
+        assertEquals(5, faceValue.ratioNumerator)
+        assertEquals(1, faceValue.ratioDenominator)
+
+        val ratioColumn = mapped(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = "30",
+                    price = null,
+                    amount = null,
+                    rawType = "Bonus issue",
+                    rawFields = mapOf("Ratio" to "3:2"),
+                ),
+                context,
+            ),
+        ) as Bonus
+        assertEquals(3, ratioColumn.ratioNumerator)
+        assertEquals(2, ratioColumn.ratioDenominator)
+    }
+
+    @Test
+    fun `bonus ratio derived exactly from credited and held quantity`() {
+        val event = mapped(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = "25",
+                    price = null,
+                    amount = "0",
+                    rawType = "Bonus credit",
+                ),
+                context.copy(heldQuantityBefore = BigDecimal("50")),
+            ),
+        ) as Bonus
+        assertEquals(1, event.ratioNumerator)
+        assertEquals(2, event.ratioDenominator)
+    }
+
+    @Test
+    fun `ratio-less bonus split and rights rows need review not a guess`() {
+        // No ratio in wording and no held quantity: never invented.
+        assertTrue(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = "50",
+                    price = null,
+                    amount = "0",
+                    rawType = "Bonus credit",
+                ),
+                context,
+            ) is MappingResult.NeedsReview,
+        )
+        // Split quantity alone is ambiguous (credit vs post-split total).
+        assertTrue(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = "100",
+                    price = null,
+                    amount = null,
+                    rawType = "Split credit",
+                ),
+                context.copy(heldQuantityBefore = BigDecimal("50")),
+            ) is MappingResult.NeedsReview,
+        )
+        // Rights are not a ratio action.
+        assertTrue(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = "10",
+                    price = "500",
+                    amount = "5000",
+                    rawType = "Rights issue 1:4",
+                ),
+                context,
+            ) is MappingResult.NeedsReview,
+        )
+        // A 1:1 "split" changes nothing and is not applied.
+        assertTrue(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = null,
+                    price = null,
+                    amount = null,
+                    rawType = "Split 1:1",
+                ),
+                context,
+            ) is MappingResult.NeedsReview,
+        )
     }
 }

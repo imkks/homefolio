@@ -64,6 +64,7 @@ import com.homefolio.app.ui.state.quantityText
 import com.homefolio.app.ui.state.signedMoneyText
 import com.homefolio.app.ui.state.toLongRupeesOrNull
 import com.homefolio.model.AssetClass
+import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
 import com.homefolio.model.Fee
@@ -72,6 +73,7 @@ import com.homefolio.model.LedgerEvent
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.PanScope
 import com.homefolio.model.Sell
+import com.homefolio.model.Split
 import com.homefolio.model.TransferIn
 import com.homefolio.model.TransferOut
 import java.math.BigDecimal
@@ -129,6 +131,8 @@ fun HoldingDetailScreen(
         }
 
         val row = detail.row
+        val closed = detail.closed
+        val realisedGain = closed?.realisedGain
         val series = remember(data, range, row.instrumentId, row.accountId) {
             state.investedSeries(
                 data = data,
@@ -189,7 +193,11 @@ fun HoldingDetailScreen(
             // The bright moment: value figure and chart in one hero.
             HeroCard(contentPadding = PaddingValues(20.dp)) {
                 Text(
-                    text = "Current value",
+                    text = if (closed != null) {
+                        "Closed position — current value"
+                    } else {
+                        "Current value"
+                    },
                     color = HfColors.MutedSlate,
                     fontFamily = HfType.Body,
                     fontSize = 14.sp,
@@ -244,7 +252,7 @@ fun HoldingDetailScreen(
             // Facts as ledger rows, figures tabular and right-aligned.
             SectionCard(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)) {
                 FactRow(
-                    label = "Invested",
+                    label = if (closed != null) "Cost basis" else "Invested",
                     value = row.invested.moneyText(hidden = amountsHidden),
                 )
                 Hairline()
@@ -271,6 +279,52 @@ fun HoldingDetailScreen(
                     label = "Average cost",
                     value = row.avgCost.moneyText(hidden = amountsHidden, decimals = 2),
                 )
+                if (closed != null) {
+                    Hairline()
+                    FactRow(
+                        label = "Sale proceeds",
+                        value = closed.proceeds
+                            .moneyText(hidden = amountsHidden),
+                    )
+                    Hairline()
+                    FactRow(
+                        label = "Realised gain",
+                        value = when {
+                            amountsHidden || realisedGain == null ->
+                                realisedGain
+                                    .signedMoneyText(hidden = amountsHidden)
+                            realisedGain.signum() >= 0 ->
+                                "▲ " + realisedGain.signedMoneyText()
+                            else ->
+                                "▼ " + realisedGain.signedMoneyText()
+                        },
+                        valueColor = when {
+                            realisedGain == null -> HfColors.Ivory
+                            realisedGain.signum() >= 0 ->
+                                HfColors.Champagne
+                            else -> HfColors.LossRose
+                        },
+                        valueNote = if (realisedGain == null &&
+                            !amountsHidden
+                        ) {
+                            "unknown — cost or proceeds missing"
+                        } else {
+                            null
+                        },
+                    )
+                    Hairline()
+                    FactRow(
+                        label = "Quantity sold",
+                        value = if (amountsHidden) {
+                            "•••••"
+                        } else {
+                            closed.quantitySold.quantityText()
+                        },
+                        valueNote = closed.lastSellDate?.let {
+                            "last sold ${it.dateShortText()}"
+                        },
+                    )
+                }
                 Hairline()
                 val xirr = detail.xirrPercent
                 FactRow(
@@ -288,6 +342,13 @@ fun HoldingDetailScreen(
                     },
                 )
             }
+
+            HoldingTaxSection(
+                instrument = detail.instrument,
+                lots = detail.lots,
+                asOf = state.asOf,
+                amountsHidden = amountsHidden,
+            )
 
             if (detail.lots.isNotEmpty()) {
                 SectionTitle("Lots, oldest first")
@@ -339,17 +400,21 @@ fun HoldingDetailScreen(
                         EventRow(
                             label = eventLabel(event),
                             dateText = event.meta.businessDate.dateText(),
-                            amountText = eventAmount(event)
-                                .signedMoneyText(hidden = amountsHidden),
+                            amountText = eventRatioText(event)
+                                ?: eventAmount(event)
+                                    .signedMoneyText(hidden = amountsHidden),
                             amountColor = when {
+                                eventRatioText(event) != null -> HfColors.Ivory
                                 eventAmount(event) == null -> HfColors.MutedSlate
                                 eventAmount(event)!!.signum() < 0 -> HfColors.LossRose
                                 else -> HfColors.Champagne
                             },
-                            amountSpoken = if (amountsHidden) {
-                                "amount hidden"
-                            } else {
-                                "${eventLabel(event)} " +
+                            amountSpoken = when {
+                                eventRatioText(event) != null ->
+                                    "${eventLabel(event)}, quantity adjusted, " +
+                                        "total cost unchanged"
+                                amountsHidden -> "amount hidden"
+                                else -> "${eventLabel(event)} " +
                                     eventAmount(event).signedMoneyText()
                             },
                             canEdit = event is Buy || event is Sell ||
@@ -376,7 +441,10 @@ fun HoldingDetailScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = if (!row.isIncomplete) {
+                    text = if (closed != null && !row.isIncomplete) {
+                        "This position is fully sold. The realised gain " +
+                            "above uses FIFO; the events below are its history."
+                    } else if (!row.isIncomplete) {
                         "Every lot has a purchase date and cost. " +
                             "Gains and tax use FIFO."
                     } else {
@@ -415,9 +483,20 @@ fun HoldingDetailScreen(
                 holdingName = row.name,
                 heldQuantity = row.quantity,
                 initialDate = state.asOf.toString(),
+                allowCorporateAction = true,
                 onDismiss = { showAddTransaction = false },
                 onConfirm = { type, quantity, amount, date ->
                     val ok = state.addManualTransaction(row, type, quantity, amount, date)
+                    if (ok) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showAddTransaction = false
+                    }
+                    ok
+                },
+                onConfirmCorporateAction = { kind, numerator, denominator, date ->
+                    val ok = state.addCorporateAction(
+                        row, kind, numerator, denominator, date,
+                    )
                     if (ok) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showAddTransaction = false
@@ -864,7 +943,16 @@ private fun eventLabel(event: LedgerEvent): String = when (event) {
     is OpeningLot -> "Opening lot"
     is TransferIn -> "Transfer in"
     is TransferOut -> "Transfer out"
+    is Bonus -> "Bonus ${event.ratioNumerator}:${event.ratioDenominator}"
+    is Split -> "Split ${event.ratioNumerator}:${event.ratioDenominator}"
     else -> "Event"
+}
+
+/** Ratio shown in the amount column for bonus/split; null otherwise. */
+private fun eventRatioText(event: LedgerEvent): String? = when (event) {
+    is Bonus -> "${event.ratioNumerator}:${event.ratioDenominator}"
+    is Split -> "${event.ratioNumerator}:${event.ratioDenominator}"
+    else -> null
 }
 
 /** Signed cash amount where known; null (unknown) renders as "—". */

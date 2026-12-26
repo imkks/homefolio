@@ -1,7 +1,15 @@
 package com.homefolio.app.data.persistence
 
 import androidx.room.withTransaction
+import com.homefolio.app.data.importing.ReconciliationSummary
 import com.homefolio.app.data.importing.StatementIdentityResolver
+import com.homefolio.app.data.importing.ledgerQuantities
+import com.homefolio.app.data.importing.needsReviewRows
+import com.homefolio.app.data.importing.planImportRows
+import com.homefolio.app.data.importing.reconcileStatement
+import com.homefolio.app.data.importing.statementClosingLines
+import com.homefolio.app.data.importing.validateNeedsReviewEdit
+import com.homefolio.app.data.importing.withMeta
 import com.homefolio.app.data.importing.displayMaskedPan
 import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.IngestLedgerMapper
@@ -40,7 +48,15 @@ import kotlinx.coroutines.sync.withLock
  *
  * History and undo survive restart: batches are read from `imports`,
  * undo appends reversals for exactly the events the batch inserted
- * (NEW items, plus conflict rows the user chose to keep).
+ * (NEW items, plus conflict rows the user kept both / replaced with),
+ * and restores any pre-existing row a replace decision reversed.
+ *
+ * Review decisions arrive in [ImportCommitOptions]: per-row conflict
+ * choices, needs-review edits, exclusions. The pure rules live in
+ * data/importing/ImportReviewDecisions.kt; this class only executes
+ * them inside the one commit transaction and derives the
+ * reconciliation summary from the post-commit ledger in the same
+ * transaction, so the summary can never describe a half-import.
  */
 class RoomImportRepository(
     private val db: HomefolioDatabase,
@@ -87,9 +103,7 @@ class RoomImportRepository(
         preview: ImportPreview,
         resolver: ImportIdentityResolver,
     ): ImportBatch = mutex.withLock {
-        val mapped = IngestLedgerMapper.mapBatch(
-            preview.transactions.map { it.transaction }, resolver, clock(),
-        )
+        val needsReviewCount = needsReviewRows(preview, resolver).size
         val batch = ImportBatch(
             id = UUID.randomUUID(),
             source = preview.source,
@@ -99,7 +113,7 @@ class RoomImportRepository(
             newCount = preview.newCount,
             duplicateCount = preview.duplicateCount,
             conflictCount = preview.conflictCount,
-            needsReviewCount = mapped.count { it is MappingResult.NeedsReview },
+            needsReviewCount = needsReviewCount,
             skippedRows = preview.skippedRows,
             panMasked = displayMaskedPan(preview.panMasked),
         )
@@ -119,21 +133,47 @@ class RoomImportRepository(
         val preview = entry.preview
         val now = clock()
 
-        // Rows to insert: New, plus conflicts the user chose to keep.
-        val insertRows = preview.transactions.filter { row ->
-            row.classification is Classification.New ||
-                (options.includeConflicts && row.classification is Classification.Conflict)
+        // Per-row review decisions: conflicts insert only on an
+        // explicit keep-both/replace choice for that row; excluded
+        // rows never insert; duplicates never insert.
+        val excluded = options.excludedIndexes +
+            options.reviewEdits.filterValues { !it.included }.keys
+        val plan = planImportRows(
+            preview, options.conflictChoices, options.includeConflicts, excluded,
+        )
+        // Effective row per index: a valid included edit replaces the
+        // statement row. An invalid edit is counted and skipped here
+        // too (the UI blocks commit first; this is the safety net, so
+        // malformed text can never reach the ledger or crash commit).
+        var invalidEdits = 0
+        val effectiveByIndex = preview.transactions.associate { row ->
+            val edit = options.reviewEdits[row.index]
+            val tx = if (edit != null && edit.included) {
+                val validation = validateNeedsReviewEdit(row.transaction, edit)
+                if (validation.isValid) {
+                    validation.transaction!!
+                } else {
+                    invalidEdits++
+                    null
+                }
+            } else {
+                row.transaction
+            }
+            row.index to tx
         }
         val mappedByIndex = mutableMapOf<Int, MappingResult>()
         val seenFingerprints = mutableMapOf<String, Int>()
         for (row in preview.transactions) {
-            val key = IngestLedgerMapper.dedupKeyFor(row.transaction)
+            val effective = effectiveByIndex[row.index] ?: row.transaction
+            val key = IngestLedgerMapper.dedupKeyFor(effective)
             val occurrence = seenFingerprints[key] ?: 0
             seenFingerprints[key] = occurrence + 1
-            if (row in insertRows) {
+            if (row.index in plan.insertIndexes &&
+                effectiveByIndex[row.index] != null
+            ) {
                 mappedByIndex[row.index] = IngestLedgerMapper.map(
-                    row.transaction,
-                    entry.resolver.resolve(row.transaction),
+                    effective,
+                    entry.resolver.resolve(effective),
                     occurrence,
                     now,
                 )
@@ -160,10 +200,11 @@ class RoomImportRepository(
             .filterIsInstance<MappingResult.Mapped>()
             .map { it.event } + holdingEvents
         val needsReviewSkipped = mappedByIndex.values
-            .count { it is MappingResult.NeedsReview }
+            .count { it is MappingResult.NeedsReview } + invalidEdits
 
         var insertedIds: List<UUID> = emptyList()
         var dedupDuplicates = 0
+        var reconciliation: ReconciliationSummary? = null
         val committedBatch = db.withTransaction {
             // Reference data first (FK targets), INSERT-IGNORE so
             // re-imports and sample rows are reused, never duplicated.
@@ -210,19 +251,52 @@ class RoomImportRepository(
                 ),
             )
 
-            val rowIds = if (eventsToInsert.isEmpty()) {
+            // Replace decisions: reverse the existing ledger row the
+            // statement row corrects, in this same transaction. A row
+            // already reversed (or no longer present) needs no reversal;
+            // the corrected row still inserts.
+            val replaceReversals = plan.replaceExistingIds.values.distinct()
+                .mapNotNull { existingId ->
+                    val original = db.ledgerEventDao().getById(existingId)
+                        ?.let { runCatching { it.toDomain() }.getOrNull() }
+                        ?: return@mapNotNull null
+                    if (original is Reversal ||
+                        db.ledgerEventDao().isReversed(existingId)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    Reversal(
+                        meta = EventMeta(
+                            accountId = original.meta.accountId,
+                            instrumentId = original.meta.instrumentId,
+                            personId = original.meta.personId,
+                            businessDate = BusinessDates.toBusinessDate(now),
+                            recordedAt = now,
+                            dedupKey = "replace:$batchId:${original.id}",
+                            source = EventSource.SYSTEM,
+                        ),
+                        reversesEventId = original.id,
+                        reason = "Replaced by corrected statement row " +
+                            "(${preview.fileName ?: preview.source})",
+                    )
+                }
+            val allToInsert = replaceReversals + eventsToInsert
+            val rowIds = if (allToInsert.isEmpty()) {
                 emptyList()
             } else {
                 db.ledgerEventDao().insertAll(
-                    eventsToInsert.map { it.toEntity(importId = batchId) },
+                    allToInsert.map { it.toEntity(importId = batchId) },
                 )
             }
-            val insertedByEventId = eventsToInsert.zip(rowIds)
+            val insertedByEventId = allToInsert.zip(rowIds)
                 .associate { (event, rowId) -> event.id to (rowId != -1L) }
             insertedIds = eventsToInsert
                 .filter { insertedByEventId[it.id] == true }
                 .map { it.id }
-            dedupDuplicates = rowIds.count { it == -1L }
+            dedupDuplicates = eventsToInsert.count {
+                insertedByEventId[it.id] != true
+            }
+            val anyInserted = rowIds.any { it != -1L }
 
             val items = mutableListOf<ImportItemEntity>()
             for (row in preview.transactions) {
@@ -241,7 +315,9 @@ class RoomImportRepository(
                     classification = classification,
                     sourceRow = row.transaction.sourceRow,
                     externalId = row.transaction.externalId,
-                    dedupKey = IngestLedgerMapper.dedupKeyFor(row.transaction),
+                    dedupKey = IngestLedgerMapper.dedupKeyFor(
+                        effectiveByIndex[row.index] ?: row.transaction,
+                    ),
                     occurrenceIndex = mapped?.event?.meta?.occurrenceIndex,
                 )
             }
@@ -258,9 +334,25 @@ class RoomImportRepository(
                 }
             }
             if (items.isNotEmpty()) db.importDao().insertItems(items)
-            if (insertedIds.isNotEmpty()) {
+            if (anyInserted) {
                 db.settingsDao().incrementLedgerVersion(now)
             }
+            // Reconciliation from the post-commit ledger, still inside
+            // the transaction. A failure here must not fail the import:
+            // the summary is reported as unknown instead.
+            reconciliation = runCatching {
+                val allEvents = db.ledgerEventDao().getAll()
+                    .mapNotNull { runCatching { it.toDomain() }.getOrNull() }
+                reconcileStatement(
+                    closingLines = statementClosingLines(
+                        preview, statementResolver,
+                    ),
+                    ledgerQuantities = ledgerQuantities(allEvents),
+                    skippedRows = preview.skippedRows,
+                    needsReviewSkipped = needsReviewSkipped,
+                    conflictsSkipped = plan.conflictsSkipped,
+                )
+            }.getOrNull()
             entry.batch.copy(
                 status = ImportBatchStatus.COMMITTED,
                 insertedEventIds = insertedIds,
@@ -274,8 +366,14 @@ class RoomImportRepository(
             batch = committedBatch,
             inserted = insertedIds.size,
             duplicatesSkipped = preview.duplicateCount + dedupDuplicates,
-            conflictsSkipped = if (options.includeConflicts) 0 else preview.conflictCount,
+            conflictsSkipped = plan.conflictsSkipped,
             needsReviewSkipped = needsReviewSkipped,
+            conflictsKeptBoth = plan.conflictsKeptBoth,
+            conflictsReplaced = plan.conflictsReplaced,
+            excludedCount = excluded.count { index ->
+                preview.transactions.any { it.index == index }
+            },
+            reconciliation = reconciliation,
         )
     }
 
@@ -304,8 +402,38 @@ class RoomImportRepository(
                     reason = "Import undone (${entity.fileNameSanitised ?: entity.sourceKind})",
                 )
             }
-            if (reversals.isNotEmpty()) {
-                db.ledgerEventDao().insertAll(reversals.map { it.toEntity() })
+            // Rows this batch replaced: the batch reversed a
+            // pre-existing event (dedup key "replace:<batch>:<id>").
+            // Undo restores a copy of each such original so the ledger
+            // returns to its pre-import state, not to neither version.
+            val replaceReversals = db.ledgerEventDao().getAll()
+                .mapNotNull { runCatching { it.toDomain() }.getOrNull() }
+                .filterIsInstance<Reversal>()
+                .filter {
+                    it.meta.dedupKey?.startsWith("replace:$batchId:") == true
+                }
+            val restored = replaceReversals.mapNotNull { replaceReversal ->
+                if (db.ledgerEventDao().isReversed(replaceReversal.id)) {
+                    return@mapNotNull null
+                }
+                val original = db.ledgerEventDao()
+                    .getById(replaceReversal.reversesEventId)
+                    ?.let { runCatching { it.toDomain() }.getOrNull() }
+                    ?: return@mapNotNull null
+                if (original is Reversal) return@mapNotNull null
+                original.withMeta(
+                    original.meta.copy(
+                        id = UUID.randomUUID(),
+                        recordedAt = now,
+                        dedupKey = "undo-restore:$batchId:${original.id}",
+                        occurrenceIndex = 0,
+                        source = EventSource.SYSTEM,
+                    ),
+                )
+            }
+            val undoEvents = reversals + restored
+            if (undoEvents.isNotEmpty()) {
+                db.ledgerEventDao().insertAll(undoEvents.map { it.toEntity() })
                 db.settingsDao().incrementLedgerVersion(now)
             }
             db.importDao().markUndone(batchId, now)

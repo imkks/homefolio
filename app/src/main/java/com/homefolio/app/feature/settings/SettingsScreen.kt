@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.homefolio.app.BuildConfig
+import com.homefolio.app.feature.backup.BackupSection
 import com.homefolio.app.feature.manual.AccountFormDialog
 import com.homefolio.app.feature.manual.PersonFormDialog
 import com.homefolio.app.feature.manual.label
@@ -234,6 +235,8 @@ fun SettingsScreen(
                 Hairline()
             }
 
+            BackupSection(state)
+
             Column {
                 SectionTitle("About")
                 Spacer(Modifier.height(12.dp))
@@ -250,8 +253,9 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     BodyText(
                         "Offline-first: no account, no server, no analytics. " +
-                            "Your ledger lives on this phone. Backup is coming " +
-                            "later, so keep your original statements.",
+                            "Your ledger lives on this phone; the encrypted " +
+                            "backup above is the copy that survives losing it. " +
+                            "Keep your original statements too.",
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
