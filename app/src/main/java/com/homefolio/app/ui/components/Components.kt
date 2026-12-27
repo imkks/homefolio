@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 
 /**
@@ -90,7 +91,7 @@ fun Modifier.hfEntrance(delayMillis: Int = 0): Modifier {
         animationSpec = tween(HfMotion.EntranceMs, easing = HfMotion.Easing),
         label = "hfEntrance",
     )
-    val risePx = with(LocalDensity.current) { 8.dp.toPx() }
+    val risePx = with(LocalDensity.current) { HfSpace.Sm.toPx() }
     return this.then(
         Modifier.graphicsLayer {
             alpha = progress
@@ -346,10 +347,9 @@ fun StatBlock(
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = value,
-            style = HfTextStyles.Figure.copy(
+            style = HfTextStyles.SectionTitle.copy(
                 color = valueColor,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
+                fontFeatureSettings = HfTabularFigures,
             ),
         )
         if (supporting != null) {
@@ -384,7 +384,7 @@ fun ScopeChips(
     ) {
         items(options, key = { it.id }) { option ->
             val selected = option.id == selectedId
-            val shape = RoundedCornerShape(percent = 50)
+            val shape = RoundedCornerShape(HfShape.PillRadius)
             val container by animateColorAsState(
                 targetValue = if (selected) HfColors.Champagne else HfColors.Raised,
                 animationSpec = tween(HfMotion.DurationMs, easing = HfMotion.Easing),
@@ -453,7 +453,7 @@ fun QualityBadge(state: QualityState, modifier: Modifier = Modifier) {
         QualityState.Estimated -> HfColors.Secondary
         QualityState.Incomplete -> HfColors.LossRose
     }
-    val shape = RoundedCornerShape(percent = 50)
+    val shape = RoundedCornerShape(HfShape.PillRadius)
     Row(
         modifier = modifier
             .clip(shape)
@@ -681,11 +681,7 @@ fun BackHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = HfTextStyles.ScreenTitle.copy(
-                    color = HfColors.Ivory,
-                    fontSize = 24.sp,
-                    lineHeight = 28.sp,
-                ),
+                style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
             )
             if (subtitle != null) {
                 Text(
@@ -698,11 +694,7 @@ fun BackHeader(
             Spacer(Modifier.width(HfSpace.Md))
             Text(
                 text = trailingText,
-                style = HfTextStyles.Caption.copy(
-                    color = HfColors.Secondary,
-                    fontSize = 13.sp,
-                    lineHeight = 16.sp,
-                ),
+                style = HfTextStyles.Caption.copy(color = HfColors.Secondary),
             )
         }
     }
@@ -718,7 +710,8 @@ fun PrimaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    destructive: Boolean = false
 ) {
     val haptics = LocalHapticFeedback.current
     Button(
@@ -733,7 +726,7 @@ fun PrimaryButton(
         shape = RoundedCornerShape(HfShape.ControlRadius),
         contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Md),
         colors = ButtonDefaults.buttonColors(
-            containerColor = HfColors.Champagne,
+            containerColor = if (destructive) HfColors.LossRose else HfColors.Champagne,
             contentColor = HfColors.OnChampagne,
             disabledContainerColor = HfColors.Higher,
             disabledContentColor = HfColors.MutedSlate
@@ -777,6 +770,81 @@ fun SecondaryButton(
                 color = if (enabled) HfColors.Ivory else HfColors.MutedSlate,
             ),
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dialog: a ledger leaf lifted off the page — arch top, hairline, flat.
+// The one dialog treatment; feature code never builds a raw AlertDialog.
+// ---------------------------------------------------------------------------
+
+/**
+ * Homefolio dialog. Arch-top shape (32 top / 16 bottom), Raised surface,
+ * hairline border, serif [HfTextStyles.SectionTitle] title, then
+ * [content], then the button row: [SecondaryButton] to dismiss,
+ * [PrimaryButton] to confirm (muted-rose when [destructive]). Both keep
+ * the 56dp button height, so targets stay above the 48dp minimum.
+ *
+ * Pass [confirmText] = null for a single-button dialog (dismiss only,
+ * e.g. "Done" via [dismissText]), or [dismissText] = null when there is
+ * nothing to cancel. Content is the trailing lambda, as everywhere.
+ */
+@Composable
+fun HfDialog(
+    onDismissRequest: () -> Unit,
+    title: String,
+    modifier: Modifier = Modifier,
+    confirmText: String? = null,
+    onConfirm: (() -> Unit)? = null,
+    confirmEnabled: Boolean = true,
+    destructive: Boolean = false,
+    dismissText: String? = "Cancel",
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Dialog(onDismissRequest = onDismissRequest) {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = HfSpace.Lg),
+            shape = RoundedCornerShape(
+                topStart = HfShape.ArchTopRadius,
+                topEnd = HfShape.ArchTopRadius,
+                bottomStart = HfShape.DialogRadius,
+                bottomEnd = HfShape.DialogRadius
+            ),
+            color = HfColors.Raised,
+            border = BorderStroke(1.dp, HfColors.Hairline)
+        ) {
+            Column(modifier = Modifier.padding(HfSpace.CardPadding)) {
+                Text(
+                    text = title,
+                    style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
+                )
+                Spacer(Modifier.height(HfSpace.Md))
+                content()
+                if (dismissText != null || (confirmText != null && onConfirm != null)) {
+                    Spacer(Modifier.height(HfSpace.Xl))
+                    Row(horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+                        if (dismissText != null) {
+                            SecondaryButton(
+                                text = dismissText,
+                                onClick = onDismissRequest,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (confirmText != null && onConfirm != null) {
+                            PrimaryButton(
+                                text = confirmText,
+                                onClick = onConfirm,
+                                modifier = Modifier.weight(1f),
+                                enabled = confirmEnabled,
+                                destructive = destructive,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -844,7 +912,7 @@ fun LedgerLoadingState(message: String, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .width(128.dp)
                 .height(HfSpace.Xs)
-                .clip(RoundedCornerShape(HfSpace.Xs)),
+                .clip(RoundedCornerShape(HfShape.PillRadius)),
             color = HfColors.Champagne,
             trackColor = HfColors.Hairline,
         )
@@ -904,104 +972,140 @@ fun RangeSelector(
  * The crafted chart: one champagne line over a muted ledger grid, a very
  * subtle neutral wash beneath it, an ivory-ringed end dot, no glow and no
  * gradient. Draws itself in once, left to right, when the series changes.
- * [points] are normalised 0f..1f values, oldest first.
+ * [points] are normalised 0f..1f values, oldest first, so the chart itself
+ * knows no amounts or dates: callers that want axis labels pass them
+ * already formatted ([minLabel] / [maxLabel], and [startLabel] /
+ * [endLabel] for the first/last dates). Labels render in mono caption
+ * above and below the plot; with no labels the layout is unchanged.
+ * Prefer ValueChart when real dated values are available — it scrubs.
  */
 @Composable
 fun LineChart(
     points: List<Float>,
     contentDescription: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    minLabel: String? = null,
+    maxLabel: String? = null,
+    startLabel: String? = null,
+    endLabel: String? = null
 ) {
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(points) {
         reveal.snapTo(0f)
         reveal.animateTo(
             targetValue = 1f,
-            animationSpec = tween(300, easing = HfMotion.Easing),
+            animationSpec = tween(HfMotion.EntranceMs, easing = HfMotion.Easing),
         )
     }
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(120.dp)
-            .semantics { this.contentDescription = contentDescription }
-    ) {
-        if (points.size < 2) return@Canvas
-        val topPad = 12.dp.toPx()
-        val bottomPad = 12.dp.toPx()
-        val sidePad = 4.dp.toPx()
-        val usableHeight = size.height - topPad - bottomPad
-        val usableWidth = size.width - sidePad * 2
-        val stepX = usableWidth / (points.size - 1)
-        fun pointAt(index: Int): Offset {
-            val clamped = points[index].coerceIn(0f, 1f)
-            return Offset(sidePad + stepX * index, topPad + (1f - clamped) * usableHeight)
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (maxLabel != null) {
+            Text(
+                text = maxLabel,
+                style = HfTextStyles.MonoCaption.copy(color = HfColors.MutedSlate),
+            )
+            Spacer(Modifier.height(HfSpace.Xs))
         }
-        // Muted ledger grid: three rules and the baseline.
-        listOf(0.25f, 0.5f, 0.75f).forEach { fraction ->
-            val y = topPad + fraction * usableHeight
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .semantics { this.contentDescription = contentDescription }
+        ) {
+            if (points.size < 2) return@Canvas
+            val topPad = HfSpace.Md.toPx()
+            val bottomPad = HfSpace.Md.toPx()
+            val sidePad = HfSpace.Xs.toPx()
+            val usableHeight = size.height - topPad - bottomPad
+            val usableWidth = size.width - sidePad * 2
+            val stepX = usableWidth / (points.size - 1)
+            fun pointAt(index: Int): Offset {
+                val clamped = points[index].coerceIn(0f, 1f)
+                return Offset(sidePad + stepX * index, topPad + (1f - clamped) * usableHeight)
+            }
+            // Muted ledger grid: three rules and the baseline.
+            listOf(0.25f, 0.5f, 0.75f).forEach { fraction ->
+                val y = topPad + fraction * usableHeight
+                drawLine(
+                    color = HfColors.GridLine,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+            val baselineY = size.height - bottomPad / 2f
             drawLine(
-                color = HfColors.Hairline.copy(alpha = 0.55f),
-                start = Offset(0f, y),
-                end = Offset(size.width, y),
+                color = HfColors.Hairline,
+                start = Offset(0f, baselineY),
+                end = Offset(size.width, baselineY),
                 strokeWidth = 1.dp.toPx(),
             )
-        }
-        val baselineY = size.height - bottomPad / 2f
-        drawLine(
-            color = HfColors.Hairline,
-            start = Offset(0f, baselineY),
-            end = Offset(size.width, baselineY),
-            strokeWidth = 1.dp.toPx(),
-        )
-        val line = Path().apply {
-            val first = pointAt(0)
-            moveTo(first.x, first.y)
-            for (i in 1 until points.size) {
-                val previous = pointAt(i - 1)
-                val current = pointAt(i)
-                val midX = (previous.x + current.x) / 2f
-                cubicTo(midX, previous.y, midX, current.y, current.x, current.y)
+            val line = Path().apply {
+                val first = pointAt(0)
+                moveTo(first.x, first.y)
+                for (i in 1 until points.size) {
+                    val previous = pointAt(i - 1)
+                    val current = pointAt(i)
+                    val midX = (previous.x + current.x) / 2f
+                    cubicTo(midX, previous.y, midX, current.y, current.x, current.y)
+                }
+            }
+            val wash = Path().apply {
+                addPath(line)
+                lineTo(pointAt(points.lastIndex).x, baselineY)
+                lineTo(pointAt(0).x, baselineY)
+                close()
+            }
+            clipRect(right = size.width * reveal.value) {
+                drawPath(wash, color = HfColors.IvoryWash)
+                drawPath(
+                    line,
+                    color = HfColors.Champagne,
+                    style = Stroke(
+                        width = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+                )
+            }
+            // Start point, quiet; end point, the one bright detail.
+            drawCircle(
+                color = HfColors.MutedSlate,
+                radius = 2.dp.toPx(),
+                center = pointAt(0),
+            )
+            if (reveal.value > 0.9f) {
+                val end = pointAt(points.lastIndex)
+                drawCircle(
+                    color = HfColors.Champagne,
+                    radius = HfSpace.Xs.toPx(),
+                    center = end,
+                )
+                drawCircle(
+                    color = HfColors.Ivory,
+                    radius = HfSpace.Xs.toPx(),
+                    center = end,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
             }
         }
-        val wash = Path().apply {
-            addPath(line)
-            lineTo(pointAt(points.lastIndex).x, baselineY)
-            lineTo(pointAt(0).x, baselineY)
-            close()
-        }
-        clipRect(right = size.width * reveal.value) {
-            drawPath(wash, color = HfColors.Ivory.copy(alpha = 0.04f))
-            drawPath(
-                line,
-                color = HfColors.Champagne,
-                style = Stroke(
-                    width = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                ),
-            )
-        }
-        // Start point, quiet; end point, the one bright detail.
-        drawCircle(
-            color = HfColors.MutedSlate,
-            radius = 2.dp.toPx(),
-            center = pointAt(0),
-        )
-        if (reveal.value > 0.9f) {
-            val end = pointAt(points.lastIndex)
-            drawCircle(color = HfColors.Raised, radius = 6.dp.toPx(), center = end)
-            drawCircle(
-                color = HfColors.Champagne,
-                radius = 4.dp.toPx(),
-                center = end,
-            )
-            drawCircle(
-                color = HfColors.Ivory,
-                radius = 6.dp.toPx(),
-                center = end,
-                style = Stroke(width = 1.dp.toPx()),
-            )
+        if (minLabel != null || startLabel != null || endLabel != null) {
+            Spacer(Modifier.height(HfSpace.Xs))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                if (minLabel != null) {
+                    Text(
+                        text = minLabel,
+                        style = HfTextStyles.MonoCaption.copy(color = HfColors.MutedSlate),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                val dateLabel = listOfNotNull(startLabel, endLabel).joinToString(" – ")
+                if (dateLabel.isNotEmpty()) {
+                    Text(
+                        text = dateLabel,
+                        style = HfTextStyles.MonoCaption.copy(color = HfColors.MutedSlate),
+                    )
+                }
+            }
         }
     }
 }

@@ -35,15 +35,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.PrimaryButton
 
 /**
@@ -79,50 +78,37 @@ fun LockScreen(
                 .size(width = 72.dp, height = 88.dp)
                 .semantics { contentDescription = "Homefolio is locked" },
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(HfSpace.Xxl))
         Text(
             text = "Homefolio",
             modifier = Modifier.semantics { heading() },
-            color = HfColors.Ivory,
-            fontFamily = HfType.Display,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 32.sp,
-            lineHeight = 40.sp,
+            style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(HfSpace.Sm))
         Text(
             text = "Your family's wealth, kept at home",
-            color = HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontSize = 15.sp,
-            lineHeight = 24.sp,
+            style = HfTextStyles.Body.copy(color = HfColors.Secondary),
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = "Unlock with fingerprint, face or your device PIN",
-            color = HfColors.MutedSlate,
-            fontFamily = HfType.Body,
-            fontSize = 13.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
             textAlign = TextAlign.Center,
         )
         if (errorMessage != null) {
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(HfSpace.Xl))
             Text(
                 text = errorMessage,
                 modifier = Modifier
                     .widthIn(max = 400.dp)
                     .semantics { liveRegion = LiveRegionMode.Assertive },
-                color = HfColors.LossRose,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(HfSpace.Xxxl))
         PrimaryButton(
             text = "Unlock",
             onClick = {

@@ -1,8 +1,8 @@
 package com.homefolio.app.feature.importreview
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,10 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -31,16 +30,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -51,7 +47,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homefolio.app.data.importing.NeedsReviewEdit
 import com.homefolio.app.data.importing.NeedsReviewRow
 import com.homefolio.app.data.importing.ReconciliationStatus
@@ -63,16 +58,20 @@ import com.homefolio.app.ui.components.ArchMark
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.Hairline
-import com.homefolio.app.ui.components.HomefolioSwitch
-import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HfColors
-import com.homefolio.app.ui.components.HfFigureStyles
+import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTabularFigures
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.HomefolioSwitch
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
+import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.ImportPhase
 import com.homefolio.app.ui.state.dateText
@@ -120,7 +119,7 @@ fun ImportReviewScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .hfEntrance()
-                    .padding(top = 24.dp),
+                    .padding(top = HfSpace.Xxl),
                 actionLabel = "Back to Inbox",
                 onAction = onBack,
             )
@@ -143,8 +142,8 @@ fun ImportReviewScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .hfEntrance()
-                .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
         ) {
             when (importState.phase) {
                 ImportPhase.COMMITTED -> {
@@ -152,16 +151,13 @@ fun ImportReviewScreen(
                     val inserted = result?.inserted ?: 0
                     SectionCard {
                         ArchMark(modifier = Modifier.size(36.dp))
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = "Import committed",
                             color = HfColors.Ivory,
-                            fontFamily = HfType.Display,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 24.sp,
-                            lineHeight = 28.sp,
+                            style = HfTextStyles.ScreenTitle,
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(HfSpace.Lg))
                         Row(
                             modifier = Modifier.semantics(mergeDescendants = true) {
                                 contentDescription =
@@ -171,25 +167,18 @@ fun ImportReviewScreen(
                         ) {
                             Text(
                                 text = "$inserted",
-                                style = HfFigureStyles.Serif.copy(
-                                    color = HfColors.Champagne,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 36.sp,
-                                    lineHeight = 40.sp,
-                                ),
+                                style = HfTextStyles.FigureLarge.copy(color = HfColors.Champagne),
                             )
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(HfSpace.Md))
                             Text(
                                 text = "transactions added\nto your ledger",
                                 color = HfColors.Secondary,
-                                fontFamily = HfType.Body,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
+                                style = HfTextStyles.BodySmall,
                             )
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(HfSpace.Lg))
                         Hairline()
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = buildString {
                                 if (result != null) {
@@ -205,16 +194,14 @@ fun ImportReviewScreen(
                                 )
                             },
                             color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.BodySmall,
                         )
                         if (result != null &&
                             (result.conflictsKeptBoth > 0 ||
                                 result.conflictsReplaced > 0 ||
                                 result.excludedCount > 0)
                         ) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(HfSpace.Sm))
                             Text(
                                 text = listOfNotNull(
                                     result.conflictsKeptBoth.takeIf { it > 0 }
@@ -225,19 +212,15 @@ fun ImportReviewScreen(
                                         ?.let { "$it rows excluded by you" },
                                 ).joinToString(". ") + ".",
                                 color = HfColors.MutedSlate,
-                                fontFamily = HfType.Body,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
+                                style = HfTextStyles.BodySmall,
                             )
                         }
                         if (importState.message != null) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(HfSpace.Sm))
                             Text(
                                 text = importState.message!!,
                                 color = HfColors.MutedSlate,
-                                fontFamily = HfType.Body,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
+                                style = HfTextStyles.BodySmall,
                             )
                         }
                     }
@@ -262,23 +245,18 @@ fun ImportReviewScreen(
                 ImportPhase.UNDONE -> {
                     SectionCard {
                         ArchMark(modifier = Modifier.size(36.dp))
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = "Import undone",
                             color = HfColors.Ivory,
-                            fontFamily = HfType.Display,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 24.sp,
-                            lineHeight = 28.sp,
+                            style = HfTextStyles.ScreenTitle,
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(HfSpace.Sm))
                         Text(
                             text = importState.message
                                 ?: "Your ledger is back to how it was before this import.",
                             color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.BodySmall,
                         )
                     }
                     PrimaryButton(
@@ -298,20 +276,18 @@ fun ImportReviewScreen(
                     text = StatementIdentityResolver.sourceLabel(preview.source) +
                         " · Statement",
                     color = HfColors.Ivory,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = preview.fileName ?: "statement.pdf",
                     color = HfColors.Secondary,
-                    fontFamily = HfType.Mono,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall.copy(
+                        fontFamily = HfType.Mono,
+                        fontFeatureSettings = HfTabularFigures,
+                    ),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = buildString {
                         append("Read on this phone")
@@ -327,17 +303,16 @@ fun ImportReviewScreen(
                             append(" · ${preview.skippedRows} rows skipped")
                         }
                     },
-                    style = HfFigureStyles.Sans.copy(
+                    style = HfTextStyles.BodySmall.copy(
+                        fontFeatureSettings = HfTabularFigures,
                         color = HfColors.MutedSlate,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
                     ),
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(HfSpace.Lg))
                 Hairline()
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Hairline()
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(HfSpace.Lg))
                 Row(
                     modifier = Modifier.semantics(mergeDescendants = true) {
                         contentDescription =
@@ -349,23 +324,17 @@ fun ImportReviewScreen(
                         Text(
                             text = "Will be added",
                             color = HfColors.MutedSlate,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
+                            style = HfTextStyles.BodySmall,
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(HfSpace.Xs))
                         Text(
                             text = "${importState.commitCount}",
-                            style = HfFigureStyles.Serif.copy(
-                                color = HfColors.Champagne,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 36.sp,
-                                lineHeight = 40.sp,
-                            ),
+                            style = HfTextStyles.FigureLarge.copy(color = HfColors.Champagne),
                         )
                     }
                     ArchMark(modifier = Modifier.size(36.dp))
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(HfSpace.Lg))
                 Hairline()
                 SummaryRow(
                     label = "Duplicate",
@@ -400,18 +369,20 @@ fun ImportReviewScreen(
             }
 
             SectionTitle("Accounts")
-            SectionCard(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)) {
+            SectionCard(
+                contentPadding = PaddingValues(
+                    horizontal = HfSpace.Xl, vertical = HfSpace.Xs,
+                ),
+            ) {
                 val byHolder = (preview.transactions.map { it.transaction.panMasked } +
                     preview.holdings.map { it.panMasked })
                     .groupingBy { it }.eachCount()
                 if (byHolder.isEmpty()) {
                     Text(
                         text = "No holder identified on this statement.",
-                        modifier = Modifier.padding(vertical = 16.dp),
+                        modifier = Modifier.padding(vertical = HfSpace.Lg),
                         color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
+                        style = HfTextStyles.BodySmall,
                     )
                 }
                 byHolder.entries.forEachIndexed { index, (masked, count) ->
@@ -419,7 +390,7 @@ fun ImportReviewScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 16.dp)
+                            .padding(vertical = HfSpace.Lg)
                             .semantics {
                                 contentDescription = "Holder, PAN ending " +
                                     "${masked?.filter { it.isDigit() }?.takeLast(4) ?: "unknown"}, $count rows"
@@ -437,10 +408,7 @@ fun ImportReviewScreen(
                                 )
                                 if (masked != null) {
                                     withStyle(
-                                        SpanStyle(
-                                            fontFamily = HfType.Mono,
-                                            fontSize = 12.sp,
-                                        ),
+                                        HfTextStyles.MonoCaption.toSpanStyle(),
                                     ) {
                                         append(masked)
                                     }
@@ -448,18 +416,14 @@ fun ImportReviewScreen(
                             },
                             modifier = Modifier.weight(1f),
                             color = HfColors.Ivory,
-                            fontFamily = HfType.Body,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 16.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
                         )
-                        Spacer(Modifier.width(16.dp))
+                        Spacer(Modifier.width(HfSpace.Lg))
                         Text(
                             text = "$count rows",
-                            style = HfFigureStyles.Sans.copy(
+                            style = HfTextStyles.BodySmall.copy(
+                                fontFeatureSettings = HfTabularFigures,
                                 color = HfColors.Secondary,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
                             ),
                             textAlign = TextAlign.End,
                         )
@@ -470,7 +434,7 @@ fun ImportReviewScreen(
             if (preview.warnings.isNotEmpty()) {
                 SectionTitle("Please check")
                 SectionCard(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
                 ) {
                     preview.warnings.distinct().take(6)
                         .forEachIndexed { index, warning ->
@@ -478,18 +442,20 @@ fun ImportReviewScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 16.dp),
+                                    .padding(vertical = HfSpace.Lg),
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                AlertIcon()
-                                Spacer(Modifier.width(12.dp))
+                                HfIcon(
+                                    icon = HfIcons.alert,
+                                    contentDescription = null,
+                                    tint = HfColors.LossRose,
+                                )
+                                Spacer(Modifier.width(HfSpace.Md))
                                 Text(
                                     text = warning,
                                     modifier = Modifier.weight(1f),
                                     color = HfColors.Secondary,
-                                    fontFamily = HfType.Body,
-                                    fontSize = 14.sp,
-                                    lineHeight = 20.sp,
+                                    style = HfTextStyles.BodySmall,
                                 )
                             }
                         }
@@ -499,14 +465,14 @@ fun ImportReviewScreen(
             if (preview.holdings.isNotEmpty()) {
                 SectionTitle("Holdings on this statement")
                 SectionCard(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
                 ) {
                     preview.holdings.forEachIndexed { index, holding ->
                         if (index > 0) Hairline()
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 16.dp),
+                                .padding(vertical = HfSpace.Lg),
                         ) {
                             Row(verticalAlignment = Alignment.Top) {
                                 Text(
@@ -516,25 +482,19 @@ fun ImportReviewScreen(
                                         ?: "Unknown instrument",
                                     modifier = Modifier.weight(1f),
                                     color = HfColors.Ivory,
-                                    fontFamily = HfType.Body,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 16.sp,
-                                    lineHeight = 20.sp,
+                                    style = HfTextStyles.CardTitle.copy(
+                                        fontWeight = FontWeight.Medium,
+                                    ),
                                 )
-                                Spacer(Modifier.width(16.dp))
+                                Spacer(Modifier.width(HfSpace.Lg))
                                 Text(
                                     text = holding.currentValue
                                         .moneyText(hidden = amountsHidden),
-                                    style = HfFigureStyles.Serif.copy(
-                                        color = HfColors.Ivory,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 16.sp,
-                                        lineHeight = 20.sp,
-                                    ),
+                                    style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                                     textAlign = TextAlign.End,
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(HfSpace.Xs))
                             Text(
                                 text = buildString {
                                     holding.quantity?.let {
@@ -557,10 +517,9 @@ fun ImportReviewScreen(
                                         },
                                     )
                                 },
-                                style = HfFigureStyles.Sans.copy(
+                                style = HfTextStyles.BodySmall.copy(
+                                    fontFeatureSettings = HfTabularFigures,
                                     color = HfColors.MutedSlate,
-                                    fontSize = 14.sp,
-                                    lineHeight = 20.sp,
                                 ),
                             )
                         }
@@ -576,20 +535,17 @@ fun ImportReviewScreen(
                         "each row on its own. A row you do not decide " +
                         "keeps the existing ledger row.",
                     color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall,
                 )
                 if (preview.conflictCount > 1) {
                     Column {
                         Text(
                             text = "Apply to all",
                             color = HfColors.MutedSlate,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
+                            style = HfTextStyles.BodySmall,
                         )
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             ApplyAllOption("Keep existing") {
@@ -645,9 +601,7 @@ fun ImportReviewScreen(
                         "row included, or exclude it. Nothing here is " +
                         "added until you commit.",
                     color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall,
                 )
                 if (importState.needsReview.size > 1) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -675,7 +629,7 @@ fun ImportReviewScreen(
             if (preview.transactions.isNotEmpty()) {
                 SectionTitle("Transactions")
                 SectionCard(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
                 ) {
                     val reviewIndexes = importState.needsReview
                         .map { it.index }.toSet()
@@ -715,23 +669,21 @@ fun ImportReviewScreen(
                 Text(
                     text = importState.message!!,
                     color = HfColors.LossRose,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall,
                 )
             }
         }
 
         if (importState.phase == ImportPhase.PREVIEW) {
             Hairline()
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             Hairline()
             Column(
                 modifier = Modifier.padding(
                     horizontal = HfShape.PageMargin,
-                    vertical = 16.dp,
+                    vertical = HfSpace.Lg,
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
             ) {
                 Text(
                     text = if (importState.blockingReviewCount > 0) {
@@ -749,9 +701,7 @@ fun ImportReviewScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall,
                     textAlign = TextAlign.Center,
                 )
                 PrimaryButton(
@@ -791,7 +741,7 @@ private fun SummaryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 16.dp)
+            .padding(vertical = HfSpace.Lg)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$count $label transactions. $note"
             },
@@ -801,29 +751,19 @@ private fun SummaryRow(
             Text(
                 text = label,
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.Medium,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             Text(
                 text = note,
                 color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.BodySmall,
             )
         }
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = "$count",
-            style = HfFigureStyles.Serif.copy(
-                color = countColor,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
-            ),
+            style = HfTextStyles.SectionTitle.copy(color = countColor),
             textAlign = TextAlign.End,
         )
     }
@@ -839,20 +779,19 @@ private fun DecisionOption(
     Box(
         modifier = modifier
             .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(HfShape.SmallRadius))
             .background(if (selected) HfColors.Champagne else Color.Transparent)
             .selectable(selected = selected, role = Role.RadioButton) { onSelect() }
             .semantics { contentDescription = label }
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = HfSpace.Md, vertical = HfSpace.Md),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = if (selected) HfColors.OnChampagne else HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.Label.copy(
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            ),
             textAlign = TextAlign.Center,
         )
     }
@@ -882,7 +821,7 @@ private fun TransactionRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 16.dp)
+            .padding(vertical = HfSpace.Lg)
             .semantics {
                 contentDescription = buildString {
                     append("${tx.instrument.name ?: "Transaction"}, $status, ")
@@ -902,24 +841,16 @@ private fun TransactionRow(
                 text = tx.instrument.name ?: "Unknown instrument",
                 modifier = Modifier.weight(1f),
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.Medium,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
             )
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(HfSpace.Lg))
             Text(
                 text = tx.amount.moneyText(hidden = amountsHidden),
-                style = HfFigureStyles.Serif.copy(
-                    color = HfColors.Ivory,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
-                ),
+                style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                 textAlign = TextAlign.End,
             )
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = buildAnnotatedString {
                 withStyle(
@@ -932,74 +863,20 @@ private fun TransactionRow(
                 if (tx.panMasked != null) {
                     append(" · ")
                     withStyle(
-                        SpanStyle(fontFamily = HfType.Mono, fontSize = 12.sp),
+                        HfTextStyles.MonoCaption.toSpanStyle(),
                     ) {
                         append(tx.panMasked)
                     }
                 }
             },
-            style = HfFigureStyles.Sans.copy(
+            style = HfTextStyles.BodySmall.copy(
+                fontFeatureSettings = HfTabularFigures,
                 color = HfColors.MutedSlate,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
             ),
         )
     }
 }
 
-
-/** Thin-line alert mark, 20dp at 1.5dp stroke, drawn locally. */
-@Composable
-private fun AlertIcon() {
-    Canvas(modifier = Modifier.size(20.dp)) {
-        val stroke = 1.5.dp.toPx()
-        val path = androidx.compose.ui.graphics.Path().apply {
-            moveTo(size.width / 2f, stroke)
-            lineTo(size.width - stroke, size.height - stroke)
-            lineTo(stroke, size.height - stroke)
-            close()
-        }
-        drawPath(
-            path,
-            color = HfColors.LossRose,
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        drawLine(
-            color = HfColors.LossRose,
-            start = Offset(size.width / 2f, size.height * 0.42f),
-            end = Offset(size.width / 2f, size.height * 0.66f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawCircle(
-            color = HfColors.LossRose,
-            radius = stroke * 0.7f,
-            center = Offset(size.width / 2f, size.height * 0.80f),
-        )
-    }
-}
-
-/** Thin-line check, same size and stroke as [AlertIcon]. */
-@Composable
-private fun CheckIcon() {
-    Canvas(modifier = Modifier.size(20.dp)) {
-        val stroke = 1.5.dp.toPx()
-        drawLine(
-            color = HfColors.Champagne,
-            start = Offset(size.width * 0.16f, size.height * 0.54f),
-            end = Offset(size.width * 0.42f, size.height * 0.78f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = HfColors.Champagne,
-            start = Offset(size.width * 0.42f, size.height * 0.78f),
-            end = Offset(size.width * 0.86f, size.height * 0.24f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
-}
 
 /** Quiet text action, 48dp target, used for apply-to-all rows. */
 @Composable
@@ -1008,15 +885,12 @@ private fun ApplyAllOption(label: String, onClick: () -> Unit) {
         text = label,
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) { onClick() }
             .semantics { contentDescription = label }
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = HfSpace.Sm, vertical = HfSpace.Md),
         color = HfColors.Champagne,
-        fontFamily = HfType.Body,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        style = HfTextStyles.Label,
     )
 }
 
@@ -1051,12 +925,9 @@ private fun ConflictRowCard(
             text = tx.instrument.name ?: tx.instrument.symbol
                 ?: "Unknown instrument",
             color = HfColors.Ivory,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.Medium,
-            fontSize = 16.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = buildString {
                 append("Differs in ")
@@ -1068,11 +939,9 @@ private fun ConflictRowCard(
                 append(".")
             },
             color = HfColors.LossRose,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(HfSpace.Md))
         Hairline()
         CompareRow(
             label = "On this statement",
@@ -1095,22 +964,20 @@ private fun ConflictRowCard(
                 text = "The matching row is earlier in this same " +
                     "statement. Replace keeps this row instead of " +
                     "the earlier one.",
-                modifier = Modifier.padding(vertical = 12.dp),
+                modifier = Modifier.padding(vertical = HfSpace.Md),
                 color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.BodySmall,
             )
         }
         Hairline()
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(HfSpace.Lg))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, HfColors.Hairline, RoundedCornerShape(12.dp))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .clip(RoundedCornerShape(HfShape.ControlRadius))
+                .border(1.dp, HfColors.Hairline, RoundedCornerShape(HfShape.ControlRadius))
+                .padding(HfSpace.Xs),
+            horizontalArrangement = Arrangement.spacedBy(HfSpace.Xs),
         ) {
             DecisionOption(
                 label = "Keep existing",
@@ -1131,7 +998,7 @@ private fun ConflictRowCard(
                 modifier = Modifier.weight(1f),
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(HfSpace.Md))
         Text(
             text = when (choice) {
                 RowConflictChoice.KEEP_EXISTING ->
@@ -1147,9 +1014,7 @@ private fun ConflictRowCard(
                         "unless you choose otherwise."
             },
             color = HfColors.MutedSlate,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall,
         )
     }
 }
@@ -1165,7 +1030,7 @@ private fun CompareRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp)
+            .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$label, $date, " +
                     (quantity?.let { "${it.quantityText()} units, " } ?: "") +
@@ -1177,33 +1042,24 @@ private fun CompareRow(
             Text(
                 text = label,
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Label,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             Text(
                 text = buildString {
                     append(date)
                     quantity?.let { append(" · ${it.quantityText()} units") }
                 },
-                style = HfFigureStyles.Sans.copy(
+                style = HfTextStyles.BodySmall.copy(
+                    fontFeatureSettings = HfTabularFigures,
                     color = HfColors.MutedSlate,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
                 ),
             )
         }
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = amount.moneyText(hidden = amountsHidden),
-            style = HfFigureStyles.Serif.copy(
-                color = HfColors.Ivory,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
-            ),
+            style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
             textAlign = TextAlign.End,
         )
     }
@@ -1230,21 +1086,16 @@ private fun NeedsReviewCard(
                     text = tx.instrument.name ?: tx.instrument.symbol
                         ?: "Unknown instrument",
                     color = HfColors.Ivory,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = reviewRow.reasons.joinToString(". ") + ".",
                     color = HfColors.LossRose,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall,
                 )
             }
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(HfSpace.Lg))
             Column(horizontalAlignment = Alignment.End) {
                 HomefolioSwitch(
                     checked = edit.included,
@@ -1256,33 +1107,29 @@ private fun NeedsReviewCard(
                 Text(
                     text = if (edit.included) "Included" else "Excluded",
                     color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    style = HfTextStyles.Caption,
                 )
             }
         }
         if (!reviewRow.fixableByEdit) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(HfSpace.Md))
             Text(
                 text = "Editing the date, quantity or amount cannot " +
                     "fix this row. Exclude it to continue, and add " +
                     "it manually later if it belongs in your ledger.",
                 color = HfColors.Secondary,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.BodySmall,
             )
         } else if (edit.included) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(HfSpace.Lg))
             EditField(
                 label = "Date (dd/mm/yyyy)",
                 value = edit.dateText,
                 keyboardType = KeyboardType.Number,
                 onValueChange = { onEdit(edit.copy(dateText = it)) },
             )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Spacer(Modifier.height(HfSpace.Md))
+            Row(horizontalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
                 Box(modifier = Modifier.weight(1f)) {
                     EditField(
                         label = "Quantity",
@@ -1302,51 +1149,47 @@ private fun NeedsReviewCard(
                 }
             }
             validation.errors.forEach { error ->
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(HfSpace.Sm))
                 Text(
                     text = error,
                     modifier = Modifier.semantics {
                         liveRegion = LiveRegionMode.Assertive
                     },
                     color = HfColors.LossRose,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall,
                 )
             }
             if (validation.isValid) {
                 validation.warnings.forEach { warning ->
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(HfSpace.Sm))
                     Text(
                         text = warning,
                         color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
+                        style = HfTextStyles.BodySmall,
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(HfSpace.Sm))
                 Row(verticalAlignment = Alignment.Top) {
-                    CheckIcon()
-                    Spacer(Modifier.width(8.dp))
+                    HfIcon(
+                        icon = HfIcons.check,
+                        contentDescription = null,
+                        tint = HfColors.Champagne,
+                    )
+                    Spacer(Modifier.width(HfSpace.Sm))
                     Text(
                         text = "Ready to add with these values.",
                         modifier = Modifier.weight(1f),
                         color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
+                        style = HfTextStyles.BodySmall,
                     )
                 }
             }
         } else {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(HfSpace.Md))
             Text(
                 text = "This row will not be added.",
                 color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.BodySmall,
             )
         }
     }
@@ -1364,12 +1207,9 @@ private fun EditField(
         Text(
             text = label,
             color = HfColors.Ivory,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.Label,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(HfSpace.Sm))
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
@@ -1380,15 +1220,16 @@ private fun EditField(
             } else {
                 VisualTransformation.None
             },
-            textStyle = HfFigureStyles.Sans.copy(
-                fontSize = 16.sp,
+            textStyle = HfTextStyles.CardTitle.copy(
+                fontWeight = FontWeight.Normal,
+                fontFeatureSettings = HfTabularFigures,
                 color = HfColors.Ivory,
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
                 .semantics { contentDescription = label },
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(HfShape.ControlRadius),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = HfColors.Background,
                 unfocusedContainerColor = HfColors.Background,
@@ -1416,12 +1257,9 @@ private fun ReconciliationCard(
         Text(
             text = "Reconciliation",
             color = HfColors.Ivory,
-            fontFamily = HfType.Display,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 20.sp,
-            lineHeight = 24.sp,
+            style = HfTextStyles.SectionTitle,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = when (reconciliation.status) {
                 ReconciliationStatus.MATCHED -> "Matches the statement"
@@ -1433,15 +1271,12 @@ private fun ReconciliationCard(
                 ReconciliationStatus.DIFFERS -> HfColors.LossRose
                 ReconciliationStatus.UNKNOWN -> HfColors.MutedSlate
             },
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.Label,
         )
         if (reconciliation.statementTotal != null ||
             reconciliation.ledgerTotal != null
         ) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(HfSpace.Md))
             Hairline()
             TotalRow(
                 label = "Statement closing total",
@@ -1458,7 +1293,7 @@ private fun ReconciliationCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp)
+                    .padding(vertical = HfSpace.Md)
                     .semantics(mergeDescendants = true) {
                         contentDescription = "Difference, " +
                             if (amountsHidden) {
@@ -1473,27 +1308,19 @@ private fun ReconciliationCard(
                     text = "Difference",
                     modifier = Modifier.weight(1f),
                     color = HfColors.Ivory,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.Label,
                 )
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(HfSpace.Lg))
                 Text(
                     text = reconciliation.difference
                         .signedMoneyText(hidden = amountsHidden),
-                    style = HfFigureStyles.Serif.copy(
-                        color = if (reconciliation.status ==
+                    style = HfTextStyles.Figure.copy(color = if (reconciliation.status ==
                             ReconciliationStatus.DIFFERS
                         ) {
                             HfColors.LossRose
                         } else {
                             HfColors.Champagne
-                        },
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp,
-                        lineHeight = 20.sp,
-                    ),
+                        }),
                     textAlign = TextAlign.End,
                 )
             }
@@ -1501,70 +1328,57 @@ private fun ReconciliationCard(
                 text = "Ledger values use the statement's own prices, " +
                     "so a price move cannot create a difference.",
                 color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                style = HfTextStyles.Caption,
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(HfSpace.Md))
         Text(
             text = reconciliation.explanation,
             color = HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall,
         )
         val differing = reconciliation.lines.filter { it.differs }
         if (differing.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(HfSpace.Md))
             Hairline()
             differing.forEachIndexed { index, line ->
                 if (index > 0) Hairline()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = HfSpace.Md),
                 ) {
                     Row(verticalAlignment = Alignment.Top) {
                         Text(
                             text = line.name,
                             modifier = Modifier.weight(1f),
                             color = HfColors.Ivory,
-                            fontFamily = HfType.Body,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.Label,
                         )
-                        Spacer(Modifier.width(16.dp))
+                        Spacer(Modifier.width(HfSpace.Lg))
                         Text(
                             text = line.valueDifference
                                 .signedMoneyText(hidden = amountsHidden),
-                            style = HfFigureStyles.Serif.copy(
-                                color = HfColors.LossRose,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                            ),
+                            style = HfTextStyles.Figure.copy(color = HfColors.LossRose),
                             textAlign = TextAlign.End,
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(HfSpace.Xs))
                     Text(
                         text = "Statement " +
                             (line.statementQuantity?.quantityText() ?: "—") +
                             " units · ledger " +
                             (line.ledgerQuantity?.quantityText() ?: "—") +
                             " units",
-                        style = HfFigureStyles.Sans.copy(
+                        style = HfTextStyles.BodySmall.copy(
+                            fontFeatureSettings = HfTabularFigures,
                             color = HfColors.MutedSlate,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
                         ),
                     )
                 }
             }
             if (reconciliation.matchedCount > 0) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(HfSpace.Sm))
                 Text(
                     text = "${reconciliation.matchedCount} other " +
                         (if (reconciliation.matchedCount == 1) {
@@ -1573,9 +1387,7 @@ private fun ReconciliationCard(
                             "holdings match."
                         }),
                     color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall,
                 )
             }
         }
@@ -1591,7 +1403,7 @@ private fun TotalRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp)
+            .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$label, " +
                     if (amountsHidden) "amount hidden" else amount.moneyText()
@@ -1602,19 +1414,12 @@ private fun TotalRow(
             text = label,
             modifier = Modifier.weight(1f),
             color = HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall,
         )
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = amount.moneyText(hidden = amountsHidden),
-            style = HfFigureStyles.Serif.copy(
-                color = HfColors.Ivory,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
-            ),
+            style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
             textAlign = TextAlign.End,
         )
     }

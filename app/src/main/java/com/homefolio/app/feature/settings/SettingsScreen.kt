@@ -18,9 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,27 +37,29 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homefolio.app.BuildConfig
-import com.homefolio.app.feature.backup.BackupSection
 import com.homefolio.app.feature.manual.AccountFormDialog
 import com.homefolio.app.feature.manual.PersonFormDialog
 import com.homefolio.app.feature.manual.label
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
-import com.homefolio.app.ui.components.HfFigureStyles
+import com.homefolio.app.ui.components.HfDialog
+import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTabularFigures
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.HomefolioSwitch
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionTitle
+import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.dateText
 import com.homefolio.model.Account
@@ -103,12 +103,12 @@ fun SettingsScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(28.dp),
+                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
         ) {
-            Column {
+            Column(modifier = Modifier.hfEntrance()) {
                 SectionTitle("People")
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 if (data.people.isEmpty()) {
                     EmptyGroup(
@@ -137,16 +137,16 @@ fun SettingsScreen(
                     }
                 }
                 Hairline()
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(HfSpace.Lg))
                 PrimaryButton(
                     text = "Add person",
                     onClick = { personForm = PersonFormRequest(null) },
                 )
             }
 
-            Column {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 40)) {
                 SectionTitle("Accounts")
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 if (data.accounts.isEmpty()) {
                     EmptyGroup(
@@ -178,16 +178,16 @@ fun SettingsScreen(
                     }
                 }
                 Hairline()
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(HfSpace.Lg))
                 SecondaryButton(
                     text = "Add account",
                     onClick = { accountForm = AccountFormRequest(null) },
                 )
             }
 
-            Column {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 80)) {
                 SectionTitle("Display")
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 SwitchRow(
                     title = "Hide amounts on open",
@@ -205,9 +205,9 @@ fun SettingsScreen(
                 Hairline()
             }
 
-            Column {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 120)) {
                 SectionTitle("Protection and price feeds")
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 NavRow(
                     title = "App lock and auto-lock",
@@ -235,34 +235,42 @@ fun SettingsScreen(
                 Hairline()
             }
 
-            BackupSection(state)
-
-            Column {
-                SectionTitle("About")
-                Spacer(Modifier.height(12.dp))
+            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+                SectionTitle("Encrypted backup")
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
-                Column(modifier = Modifier.padding(vertical = 16.dp)) {
+                NavRow(
+                    title = "Save or restore a backup",
+                    subtitle = "Encrypted backup lives in Privacy centre",
+                    onClick = onOpenPrivacy,
+                )
+                Hairline()
+            }
+
+            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+                SectionTitle("About")
+                Spacer(Modifier.height(HfSpace.Md))
+                Hairline()
+                Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
                     Text(
                         text = "Homefolio — a private family portfolio ledger",
                         color = HfColors.Ivory,
-                        fontFamily = HfType.Display,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 17.sp,
-                        lineHeight = 24.sp,
+                        style = HfTextStyles.Figure,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(HfSpace.Sm))
                     BodyText(
                         "Offline-first: no account, no server, no analytics. " +
                             "Your ledger lives on this phone; the encrypted " +
-                            "backup above is the copy that survives losing it. " +
+                            "backup in Privacy centre is the copy that survives " +
+                            "losing it. " +
                             "Keep your original statements too.",
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(HfSpace.Md))
                     Text(
                         text = "Version ${BuildConfig.VERSION_NAME} " +
                             "(${BuildConfig.VERSION_CODE})",
                         color = HfColors.MutedSlate,
-                        style = HfFigureStyles.Mono.copy(fontSize = 12.sp),
+                        style = HfTextStyles.MonoCaption,
                     )
                 }
                 Hairline()
@@ -274,23 +282,23 @@ fun SettingsScreen(
                 Hairline()
             }
 
-            Column {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
                 SectionTitle("Tax estimates")
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
-                Column(modifier = Modifier.padding(vertical = 16.dp)) {
+                Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
                     BodyText(TaxDisclaimer.ESTIMATE_ONLY)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(HfSpace.Sm))
                     Text(
                         text = "Tax rules checked on " +
                             "${TaxRulesCatalog.RULES_CHECKED_DATE.dateText()}",
                         color = HfColors.MutedSlate,
-                        style = HfFigureStyles.Sans.copy(fontSize = 13.sp),
+                        style = HfTextStyles.Caption.copy(fontFeatureSettings = HfTabularFigures),
                     )
                 }
                 Hairline()
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(HfSpace.Sm))
         }
     }
 
@@ -312,37 +320,15 @@ fun SettingsScreen(
         )
     }
     if (archiveMessage != null) {
-        AlertDialog(
+        HfDialog(
             onDismissRequest = { archiveMessage = null },
-            containerColor = HfColors.Raised,
-            shape = RoundedCornerShape(24.dp),
-            title = {
-                Text(
-                    text = "Cannot archive yet",
-                    modifier = Modifier.semantics { heading() },
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Display,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
-                )
-            },
-            text = { BodyText(archiveMessage!!) },
-            confirmButton = {
-                TextButton(
-                    onClick = { archiveMessage = null },
-                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                ) {
-                    Text(
-                        "Close",
-                        color = HfColors.Champagne,
-                        fontFamily = HfType.Body,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                    )
-                }
-            },
-        )
+            title = "Cannot archive yet",
+            confirmText = "Close",
+            onConfirm = { archiveMessage = null },
+            dismissText = null,
+        ) {
+            BodyText(archiveMessage!!)
+        }
     }
 }
 
@@ -354,9 +340,7 @@ private fun BodyText(text: String) {
     Text(
         text = text,
         color = HfColors.Secondary,
-        fontFamily = HfType.Body,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        style = HfTextStyles.BodySmall,
     )
 }
 
@@ -365,27 +349,22 @@ private fun EmptyGroup(title: String, body: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 24.dp),
+            .padding(vertical = HfSpace.Xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         DoubleArchMark(modifier = Modifier.size(width = 36.dp, height = 44.dp))
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(HfSpace.Md))
         Text(
             text = title,
             color = HfColors.Ivory,
-            fontFamily = HfType.Display,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 17.sp,
-            lineHeight = 24.sp,
+            style = HfTextStyles.Figure,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = body,
             color = HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall,
             textAlign = TextAlign.Center,
         )
     }
@@ -407,29 +386,23 @@ private fun ManageRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .padding(vertical = 8.dp),
+            .padding(vertical = HfSpace.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Body.copy(fontWeight = FontWeight.SemiBold),
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             Text(
                 text = subtitle,
                 color = HfColors.MutedSlate,
-                style = HfFigureStyles.Sans.copy(
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                ),
+                style = HfTextStyles.Caption.copy(fontFeatureSettings = HfTabularFigures),
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(HfSpace.Sm))
         RowAction(
             label = "Archive",
             color = HfColors.LossRose,
@@ -455,18 +428,16 @@ private fun RowAction(
     Box(
         modifier = Modifier
             .heightIn(min = HfShape.MinTouchTarget)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) { onClick() }
             .semantics { this.contentDescription = contentDescription }
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = HfSpace.Sm, vertical = HfSpace.Md),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = color,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
+            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
         )
     }
 }
@@ -477,33 +448,33 @@ private fun NavRow(title: String, subtitle: String, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) { onClick() }
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $subtitle"
             }
-            .padding(vertical = 12.dp),
+            .padding(vertical = HfSpace.Md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Body,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             Text(
                 text = subtitle,
                 color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Caption,
             )
         }
-        Spacer(Modifier.width(12.dp))
-        ChevronRightIcon()
+        Spacer(Modifier.width(HfSpace.Md))
+        HfIcon(
+            icon = HfIcons.chevronRight,
+            contentDescription = null,
+            tint = HfColors.MutedSlate,
+        )
     }
 }
 
@@ -519,27 +490,23 @@ private fun SwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .padding(vertical = 12.dp),
+            .padding(vertical = HfSpace.Md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Body,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             Text(
                 text = subtitle,
                 color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Caption,
             )
         }
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(HfSpace.Lg))
         HomefolioSwitch(
             checked = checked,
             onCheckedChange = { value ->
@@ -610,7 +577,8 @@ fun LicencesScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
+                .hfEntrance()
+                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
         ) {
             BodyText(
                 "Homefolio is built with these open-source fonts and libraries. " +
@@ -618,14 +586,14 @@ fun LicencesScreen(onBack: () -> Unit) {
                     "subsetted for size with names adjusted where the OFL " +
                     "reserved-name terms require it.",
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(HfSpace.Xl))
             Hairline()
             licenceEntries.forEachIndexed { index, entry ->
                 if (index > 0) Hairline()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp)
+                        .padding(vertical = HfSpace.Md)
                         .semantics(mergeDescendants = true) {
                             contentDescription =
                                 "${entry.name}. ${entry.usedFor}. ${entry.licence}"
@@ -634,29 +602,24 @@ fun LicencesScreen(onBack: () -> Unit) {
                     Text(
                         text = entry.name,
                         color = HfColors.Ivory,
-                        fontFamily = HfType.Body,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp,
+                        style = HfTextStyles.Body.copy(fontWeight = FontWeight.SemiBold),
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(HfSpace.Xs))
                     Text(
                         text = entry.usedFor,
                         color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
+                        style = HfTextStyles.Caption,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(HfSpace.Xs))
                     Text(
                         text = entry.licence,
                         color = HfColors.MutedSlate,
-                        style = HfFigureStyles.Mono.copy(fontSize = 12.sp),
+                        style = HfTextStyles.MonoCaption,
                     )
                 }
             }
             Hairline()
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(HfSpace.Sm))
         }
     }
 }
@@ -684,27 +647,6 @@ private fun DoubleArchMark(modifier: Modifier = Modifier) {
             color = HfColors.Champagne,
             radius = 3.dp.toPx(),
             center = Offset(size.width / 2f, size.height * 0.60f),
-        )
-    }
-}
-
-@Composable
-private fun ChevronRightIcon() {
-    Canvas(modifier = Modifier.size(16.dp)) {
-        val stroke = 1.5.dp.toPx()
-        drawLine(
-            color = HfColors.MutedSlate,
-            start = Offset(size.width * 0.36f, size.height * 0.20f),
-            end = Offset(size.width * 0.64f, size.height * 0.50f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = HfColors.MutedSlate,
-            start = Offset(size.width * 0.64f, size.height * 0.50f),
-            end = Offset(size.width * 0.36f, size.height * 0.80f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
         )
     }
 }

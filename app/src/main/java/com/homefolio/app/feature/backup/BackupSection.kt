@@ -16,14 +16,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,15 +36,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.homefolio.app.data.backup.BackupException
 import com.homefolio.app.data.backup.BackupFormat
@@ -54,8 +50,10 @@ import com.homefolio.app.data.backup.MergePlan
 import com.homefolio.app.data.backup.RestoreMode
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionTitle
@@ -69,7 +67,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Encrypted backup section, shared by Settings and the Privacy centre.
+ * Encrypted backup section. Its home is the Privacy centre;
+ * Settings links here instead of duplicating the section.
  *
  * Export: password (entered twice) → AES-256-GCM file → SAF save or
  * share sheet. Restore: SAF picker → password → preview counts →
@@ -80,7 +79,7 @@ import kotlinx.coroutines.withContext
  * handed to the store as a wiped CharArray; they are never logged.
  *
  * Unslop: hairline ledger group, one champagne primary, sentence
- * case, no green, 4dp spacing, 16dp dialog / 12dp control radii.
+ * case, no green, HfSpace/HfShape tokens, HfDialog dialogs.
  */
 @Composable
 fun BackupSection(state: HomefolioStateHolder) {
@@ -148,9 +147,9 @@ fun BackupSection(state: HomefolioStateHolder) {
 
     Column {
         SectionTitle("Encrypted backup")
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(HfSpace.Md))
         Hairline()
-        Column(modifier = Modifier.padding(vertical = 16.dp)) {
+        Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
             BodyText(
                 "Save your whole ledger — people, accounts, holdings, " +
                     "entries and prices — as one password-encrypted file " +
@@ -158,43 +157,41 @@ fun BackupSection(state: HomefolioStateHolder) {
                     "so this file is the only copy that survives losing " +
                     "this phone.",
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(HfSpace.Sm))
             MutedText(
                 "Saved statement passwords and price-feed consent are " +
                     "never in the backup. A restored phone asks for both " +
                     "again. PANs stay masked, as everywhere in Homefolio.",
             )
             if (data.isSample) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(HfSpace.Sm))
                 MutedText(
                     "Sample data is on this phone right now. Restoring " +
                         "with Replace removes it; merging would keep the " +
                         "sample rows mixed into your ledger.",
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(HfSpace.Lg))
             PrimaryButton(
                 text = if (busy) "Working…" else "Save encrypted backup",
                 onClick = { exportDialogShown = true },
                 enabled = !busy,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(HfSpace.Md))
             SecondaryButton(
                 text = "Restore from backup",
                 onClick = { openLauncher.launch(arrayOf("*/*")) },
                 enabled = !busy,
             )
             if (status != null) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Text(
                     text = status!!,
                     modifier = Modifier.semantics {
                         liveRegion = LiveRegionMode.Polite
                     },
                     color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall,
                 )
             }
         }
@@ -474,79 +471,42 @@ private fun ExportDialog(
         }
     }
 
-    AlertDialog(
+    // Three actions (save / share / cancel): HfDialog carries save and
+    // cancel; share sits in the content as a quiet secondary action.
+    HfDialog(
         onDismissRequest = onDismiss,
-        containerColor = HfColors.Raised,
-        shape = RoundedCornerShape(16.dp),
-        title = { DialogTitle("Backup password") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                BodyText(
-                    "This password encrypts the backup file. Homefolio " +
-                        "never sees it again and cannot recover it — if " +
-                        "you forget it, the backup is unreadable forever.",
-                )
-                PasswordField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = "Backup password",
-                )
-                PasswordField(
-                    value = confirm,
-                    onValueChange = { confirm = it },
-                    label = "Same password again",
-                )
-                if (error != null) ErrorText(error!!)
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { validated(onSave) },
+        title = "Backup password",
+        confirmText = if (busy) "Working…" else "Save file",
+        onConfirm = { validated(onSave) },
+        confirmEnabled = !busy,
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
+        ) {
+            BodyText(
+                "This password encrypts the backup file. Homefolio " +
+                    "never sees it again and cannot recover it — if " +
+                    "you forget it, the backup is unreadable forever.",
+            )
+            PasswordField(
+                value = password,
+                onValueChange = { password = it },
+                label = "Backup password",
+            )
+            PasswordField(
+                value = confirm,
+                onValueChange = { confirm = it },
+                label = "Same password again",
+            )
+            if (error != null) ErrorText(error!!)
+            SecondaryButton(
+                text = "Share",
+                onClick = { validated(onShare) },
                 enabled = !busy,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    if (busy) "Working…" else "Save file",
-                    color = HfColors.Champagne,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                )
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(
-                    onClick = { validated(onShare) },
-                    enabled = !busy,
-                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                ) {
-                    Text(
-                        "Share",
-                        color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                    )
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    enabled = !busy,
-                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                ) {
-                    Text(
-                        "Cancel",
-                        color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
-                    )
-                }
-            }
-        },
-    )
+            )
+        }
+    }
 }
 
 @Composable
@@ -557,64 +517,35 @@ private fun RestorePasswordDialog(
 ) {
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
+    HfDialog(
         onDismissRequest = onDismiss,
-        containerColor = HfColors.Raised,
-        shape = RoundedCornerShape(16.dp),
-        title = { DialogTitle("Open backup") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                BodyText(
-                    "Enter the password this backup was saved with. It " +
-                        "is used on this phone only.",
-                )
-                PasswordField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = "Backup password",
-                )
-                if (error != null) ErrorText(error!!)
+        title = "Open backup",
+        confirmText = if (busy) "Opening…" else "Open backup",
+        onConfirm = {
+            if (password.isEmpty()) {
+                error = "Enter the backup password."
+            } else {
+                error = null
+                val chars = password.toCharArray()
+                password = ""
+                onSubmit(chars) { message -> error = message }
             }
         },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (password.isEmpty()) {
-                        error = "Enter the backup password."
-                    } else {
-                        error = null
-                        val chars = password.toCharArray()
-                        password = ""
-                        onSubmit(chars) { message -> error = message }
-                    }
-                },
-                enabled = !busy,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    if (busy) "Opening…" else "Open backup",
-                    color = HfColors.Champagne,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !busy,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    "Cancel",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                )
-            }
-        },
-    )
+        confirmEnabled = !busy,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+            BodyText(
+                "Enter the password this backup was saved with. It " +
+                    "is used on this phone only.",
+            )
+            PasswordField(
+                value = password,
+                onValueChange = { password = it },
+                label = "Backup password",
+            )
+            if (error != null) ErrorText(error!!)
+        }
+    }
 }
 
 @Composable
@@ -639,94 +570,62 @@ private fun RestorePreviewDialog(
         payload.exportedAt.atZone(ZoneId.of("Asia/Kolkata"))
             .format(DateTimeFormatter.ofPattern("d MMM yyyy"))
     }
-    AlertDialog(
+    HfDialog(
         onDismissRequest = onDismiss,
-        containerColor = HfColors.Raised,
-        shape = RoundedCornerShape(16.dp),
-        title = { DialogTitle("Restore this backup") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                BodyText(
-                    "Saved on $exportedDate. It holds " +
-                        "${payload.counts.describe()}.",
-                )
-                BodyText(
-                    "This phone now holds $currentPeople " +
-                        "${if (currentPeople == 1) "person" else "people"}, " +
-                        "$currentAccounts " +
-                        "${if (currentAccounts == 1) "account" else "accounts"} and " +
-                        "$currentEvents ledger " +
-                        "${if (currentEvents == 1) "entry" else "entries"}.",
-                )
-                ModeRow(
-                    title = "Merge into this phone",
-                    body = "Adds ${plan.newEvents} new ledger " +
-                        "${if (plan.newEvents == 1) "entry" else "entries"}; " +
-                        "${plan.duplicateEvents} already here are skipped, " +
-                        "and nothing is deleted. Your settings stay. " +
-                        "People and accounts from another phone may " +
-                        "appear as extra rows, because masked PANs are " +
-                        "never used to guess identity.",
-                    selected = mode == RestoreMode.MERGE,
-                    onSelect = { mode = RestoreMode.MERGE },
-                )
-                ModeRow(
-                    title = "Replace everything",
-                    body = "Deletes the ledger, prices and request log " +
-                        "on this phone, then restores the backup exactly, " +
-                        "including its display and app-lock settings. " +
-                        "Price-feed consent resets and must be allowed " +
-                        "again. This cannot be undone.",
-                    selected = mode == RestoreMode.REPLACE,
-                    onSelect = { mode = RestoreMode.REPLACE },
-                )
-                MutedText(
-                    "Either way, saved statement passwords are not " +
-                        "restored — they were never in the backup.",
-                )
-            }
+        title = "Restore this backup",
+        confirmText = when {
+            busy -> "Restoring…"
+            mode == RestoreMode.REPLACE -> "Replace everything"
+            else -> "Merge backup"
         },
-        confirmButton = {
-            TextButton(
-                onClick = { onRestore(mode) },
-                enabled = !busy,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    when {
-                        busy -> "Restoring…"
-                        mode == RestoreMode.REPLACE -> "Replace everything"
-                        else -> "Merge backup"
-                    },
-                    color = if (mode == RestoreMode.REPLACE) {
-                        HfColors.LossRose
-                    } else {
-                        HfColors.Champagne
-                    },
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !busy,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    "Cancel",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                )
-            }
-        },
-    )
+        onConfirm = { onRestore(mode) },
+        confirmEnabled = !busy,
+        destructive = mode == RestoreMode.REPLACE,
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
+        ) {
+            BodyText(
+                "Saved on $exportedDate. It holds " +
+                    "${payload.counts.describe()}.",
+            )
+            BodyText(
+                "This phone now holds $currentPeople " +
+                    "${if (currentPeople == 1) "person" else "people"}, " +
+                    "$currentAccounts " +
+                    "${if (currentAccounts == 1) "account" else "accounts"} and " +
+                    "$currentEvents ledger " +
+                    "${if (currentEvents == 1) "entry" else "entries"}.",
+            )
+            ModeRow(
+                title = "Merge into this phone",
+                body = "Adds ${plan.newEvents} new ledger " +
+                    "${if (plan.newEvents == 1) "entry" else "entries"}; " +
+                    "${plan.duplicateEvents} already here are skipped, " +
+                    "and nothing is deleted. Your settings stay. " +
+                    "People and accounts from another phone may " +
+                    "appear as extra rows, because masked PANs are " +
+                    "never used to guess identity.",
+                selected = mode == RestoreMode.MERGE,
+                onSelect = { mode = RestoreMode.MERGE },
+            )
+            ModeRow(
+                title = "Replace everything",
+                body = "Deletes the ledger, prices and request log " +
+                    "on this phone, then restores the backup exactly, " +
+                    "including its display and app-lock settings. " +
+                    "Price-feed consent resets and must be allowed " +
+                    "again. This cannot be undone.",
+                selected = mode == RestoreMode.REPLACE,
+                onSelect = { mode = RestoreMode.REPLACE },
+            )
+            MutedText(
+                "Either way, saved statement passwords are not " +
+                    "restored — they were never in the backup.",
+            )
+        }
+    }
 }
 
 @Composable
@@ -739,9 +638,9 @@ private fun ModeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
             .selectable(selected = selected, role = Role.RadioButton) { onSelect() }
-            .padding(vertical = 8.dp),
+            .padding(vertical = HfSpace.Sm),
         verticalAlignment = Alignment.Top,
     ) {
         RadioButton(
@@ -752,17 +651,14 @@ private fun ModeRow(
                 unselectedColor = HfColors.MutedSlate,
             ),
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(HfSpace.Sm))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             MutedText(body)
         }
     }
@@ -771,26 +667,11 @@ private fun ModeRow(
 // ------------------------------------------------------------------- pieces
 
 @Composable
-private fun DialogTitle(text: String) {
-    Text(
-        text = text,
-        modifier = Modifier.semantics { heading() },
-        color = HfColors.Ivory,
-        fontFamily = HfType.Display,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 24.sp,
-    )
-}
-
-@Composable
 private fun BodyText(text: String) {
     Text(
         text = text,
         color = HfColors.Secondary,
-        fontFamily = HfType.Body,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        style = HfTextStyles.BodySmall,
     )
 }
 
@@ -799,9 +680,7 @@ private fun MutedText(text: String) {
     Text(
         text = text,
         color = HfColors.MutedSlate,
-        fontFamily = HfType.Body,
-        fontSize = 13.sp,
-        lineHeight = 20.sp,
+        style = HfTextStyles.Caption,
     )
 }
 
@@ -811,9 +690,7 @@ private fun ErrorText(text: String) {
         text = text,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         color = HfColors.LossRose,
-        fontFamily = HfType.Body,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        style = HfTextStyles.BodySmall,
     )
 }
 
@@ -827,10 +704,11 @@ private fun PasswordField(
         value = value,
         onValueChange = onValueChange,
         label = {
-            Text(text = label, fontFamily = HfType.Body, fontSize = 14.sp)
+            Text(text = label,
+    style = HfTextStyles.BodySmall)
         },
         singleLine = true,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(HfShape.ControlRadius),
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         colors = OutlinedTextFieldDefaults.colors(

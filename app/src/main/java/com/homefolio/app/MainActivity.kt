@@ -21,13 +21,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -48,7 +46,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import com.homefolio.app.feature.backup.BackupRestoreHost
 import com.homefolio.app.feature.datahealth.DataHealthEntryRow
@@ -67,6 +64,9 @@ import com.homefolio.app.feature.tax.TaxScreen
 import com.homefolio.app.ui.components.ArchMark
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfDialog
+import com.homefolio.app.ui.components.HfTabularFigures
+import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
@@ -116,7 +116,7 @@ private val HomefolioTypography = Typography(
     headlineMedium = HfTextStyles.ScreenTitle.copy(color = Ivory),
     titleLarge = HfTextStyles.SectionTitle.copy(color = Ivory),
     titleMedium = HfTextStyles.CardTitle.copy(color = Ivory),
-    bodyLarge = HfTextStyles.Body.copy(color = Ivory, fontSize = 16.sp, lineHeight = 24.sp),
+    bodyLarge = HfTextStyles.Body.copy(color = Ivory),
     bodyMedium = HfTextStyles.Body.copy(color = Ivory),
     bodySmall = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
     labelLarge = HfTextStyles.Label.copy(color = Ivory, fontWeight = FontWeight.SemiBold),
@@ -339,34 +339,18 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                 return@Surface
             }
             lockUnavailable?.let { message ->
-                AlertDialog(
+                HfDialog(
                     onDismissRequest = { lockUnavailable = null },
-                    containerColor = HfColors.Raised,
-                    shape = RoundedCornerShape(HfShape.CardRadius),
-                    title = {
-                        Text(
-                            text = "App lock unavailable",
-                            style = HfTextStyles.SectionTitle.copy(color = Ivory),
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = message,
-                            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = { lockUnavailable = null },
-                            modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                        ) {
-                            Text(
-                                text = "Got it",
-                                style = HfTextStyles.Label.copy(color = Champagne),
-                            )
-                        }
-                    },
-                )
+                    title = "App lock unavailable",
+                    confirmText = "Got it",
+                    onConfirm = { lockUnavailable = null },
+                    dismissText = null,
+                ) {
+                    Text(
+                        text = message,
+                        style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                    )
+                }
             }
             when (val r = route) {
                 Route.FirstRun -> BackupRestoreHost(
@@ -458,7 +442,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                             onSettings = { route = Route.Settings },
                             onTax = { route = Route.Tax },
                             onPrivacy = { route = Route.Privacy },
-                            onStartOver = { route = Route.FirstRun },
+                            onFirstRunOptions = { route = Route.FirstRun },
                         )
                     }
                 }
@@ -522,7 +506,7 @@ private fun MorePlaceholder(
     onSettings: () -> Unit,
     onTax: () -> Unit,
     onPrivacy: () -> Unit,
-    onStartOver: () -> Unit,
+    onFirstRunOptions: () -> Unit,
 ) {
     Column(
         Modifier
@@ -532,40 +516,54 @@ private fun MorePlaceholder(
         ScreenHeader(title = "More", showArchMark = true)
         Hairline()
         Column(Modifier.padding(horizontal = HfShape.PageMargin)) {
-            DataHealthEntryRow(state = state, onClick = onDataHealth)
+            DataHealthEntryRow(
+                state = state,
+                onClick = onDataHealth,
+                modifier = Modifier.hfEntrance(),
+            )
             MoreRow(
                 HfIcons.settings,
                 "Settings",
                 "People, accounts, display, licences, about",
-                onSettings,
+                modifier = Modifier.hfEntrance(delayMillis = 40),
+                onClick = onSettings,
             )
             MoreRow(
                 HfIcons.doc,
                 "Tax",
                 "Realised gains, 112A headroom, harvesting",
-                onTax,
+                modifier = Modifier.hfEntrance(delayMillis = 80),
+                onClick = onTax,
             )
             MoreRow(
                 HfIcons.shield,
                 "Privacy centre",
                 "What left this phone, app lock, delete data",
-                onPrivacy,
+                modifier = Modifier.hfEntrance(delayMillis = 120),
+                onClick = onPrivacy,
             )
             MoreRow(
                 HfIcons.refresh,
-                "Start over",
-                "Sample data, import, or start manually",
-                onStartOver,
+                "First-run options",
+                "Sample data, import, manual or restore — your holdings stay",
+                modifier = Modifier.hfEntrance(delayMillis = 160),
+                onClick = onFirstRunOptions,
             )
         }
     }
 }
 
 @Composable
-private fun MoreRow(icon: ImageVector, title: String, sub: String, onClick: () -> Unit) {
+private fun MoreRow(
+    icon: ImageVector,
+    title: String,
+    sub: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val haptics = LocalHapticFeedback.current
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clickable(role = Role.Button) {
@@ -591,7 +589,7 @@ private fun MoreRow(icon: ImageVector, title: String, sub: String, onClick: () -
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                style = HfTextStyles.CardTitle.copy(color = Ivory, fontSize = 17.sp),
+                style = HfTextStyles.CardTitle.copy(color = Ivory),
             )
             Spacer(Modifier.height(HfSpace.Xs))
             Text(
@@ -614,7 +612,7 @@ private fun LoadingScreen(checkpoint: String = "") {
                 Spacer(Modifier.height(HfSpace.Xxl))
                 Text(
                     "Homefolio",
-                    style = HfTextStyles.ScreenTitle.copy(color = Ivory, fontSize = 32.sp),
+                    style = HfTextStyles.FigureLarge.copy(color = Ivory),
                 )
                 Spacer(Modifier.height(HfSpace.Sm))
                 Text(
@@ -657,7 +655,7 @@ private fun StartupErrorScreen(error: Throwable, checkpoint: String = "") {
             Spacer(Modifier.height(HfSpace.Lg))
             Text(
                 "Homefolio could not start",
-                style = HfTextStyles.SectionTitle.copy(color = Ivory, fontSize = 24.sp),
+                style = HfTextStyles.ScreenTitle.copy(color = Ivory),
             )
             Spacer(Modifier.height(HfSpace.Md))
             Text(
@@ -682,16 +680,12 @@ private fun CrashReportScreen(report: String, onDismiss: () -> Unit) {
             Spacer(Modifier.height(HfSpace.Lg))
             Text(
                 "Homefolio crashed last time",
-                style = HfTextStyles.SectionTitle.copy(color = Ivory, fontSize = 24.sp),
+                style = HfTextStyles.ScreenTitle.copy(color = Ivory),
             )
             Spacer(Modifier.height(HfSpace.Md))
             Text(
                 report.take(2000),
-                style = HfTextStyles.MonoCaption.copy(
-                    color = HfColors.Secondary,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                ),
+                style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
             )
             Spacer(Modifier.height(HfSpace.Xl))
             PrimaryButton(text = "Continue", onClick = onDismiss)
@@ -719,7 +713,7 @@ private fun LastLaunchStoppedScreen(
                 } else {
                     "Homefolio stopped last launch"
                 },
-                style = HfTextStyles.SectionTitle.copy(color = Ivory, fontSize = 24.sp),
+                style = HfTextStyles.ScreenTitle.copy(color = Ivory),
             )
             Spacer(Modifier.height(HfSpace.Lg))
             Text(
@@ -729,10 +723,9 @@ private fun LastLaunchStoppedScreen(
             Spacer(Modifier.height(HfSpace.Sm))
             Text(
                 checkpoint,
-                style = HfTextStyles.Figure.copy(
+                style = HfTextStyles.SectionTitle.copy(
                     color = Champagne,
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
+                    fontFeatureSettings = HfTabularFigures,
                 ),
             )
             Spacer(Modifier.height(HfSpace.Md))
@@ -744,11 +737,7 @@ private fun LastLaunchStoppedScreen(
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(
                     crashReport.take(1500),
-                    style = HfTextStyles.MonoCaption.copy(
-                        color = HfColors.Secondary,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                    ),
+                    style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
                 )
             }
             Spacer(Modifier.height(HfSpace.Xxl))

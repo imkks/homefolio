@@ -13,9 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,13 +28,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homefolio.app.feature.manual.TransactionFormDialog
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.DeltaText
@@ -45,9 +41,11 @@ import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
-import com.homefolio.app.ui.components.HfFigureStyles
+import com.homefolio.app.ui.components.HfDialog
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTabularFigures
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
 import com.homefolio.app.ui.components.LineChart
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.RangeSelector
@@ -125,7 +123,7 @@ fun HoldingDetailScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .hfEntrance()
-                    .padding(top = 24.dp),
+                    .padding(top = HfSpace.Xxl),
                 actionLabel = "Back to holdings",
                 onAction = onBack,
             )
@@ -172,7 +170,7 @@ fun HoldingDetailScreen(
             text = buildAnnotatedString {
                 append("${row.personName ?: "Family"} ")
                 if (row.maskedIdentifier != null) {
-                    withStyle(SpanStyle(fontFamily = HfType.Mono, fontSize = 12.sp)) {
+                    withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
                         append(row.maskedIdentifier)
                     }
                     append(" · ")
@@ -181,13 +179,13 @@ fun HoldingDetailScreen(
                 detail.account?.institution?.let { append(" · $it") }
                 detail.instrument?.symbol?.let { symbol ->
                     append(" · ")
-                    withStyle(SpanStyle(fontFamily = HfType.Mono, fontSize = 12.sp)) {
+                    withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
                         append(symbol)
                     }
                 }
                 detail.instrument?.schemeCode?.let { schemeCode ->
                     append(" · Scheme ")
-                    withStyle(SpanStyle(fontFamily = HfType.Mono, fontSize = 12.sp)) {
+                    withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
                         append(schemeCode)
                     }
                 }
@@ -195,12 +193,9 @@ fun HoldingDetailScreen(
             modifier = Modifier.padding(
                 start = 56.dp,
                 end = HfShape.PageMargin,
-                bottom = 12.dp,
+                bottom = HfSpace.Md,
             ),
-            color = HfColors.MutedSlate,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
         )
         Hairline()
 
@@ -209,22 +204,20 @@ fun HoldingDetailScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .hfEntrance()
-                .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
         ) {
             // The bright moment: value figure and chart in one hero.
-            HeroCard(contentPadding = PaddingValues(20.dp)) {
+            HeroCard(contentPadding = PaddingValues(HfSpace.Xl)) {
                 Text(
                     text = if (closed != null) {
                         "Closed position — current value"
                     } else {
                         "Current value"
                     },
-                    color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = row.marketValue.moneyText(hidden = amountsHidden),
                     modifier = Modifier.semantics {
@@ -234,53 +227,51 @@ fun HoldingDetailScreen(
                             "Current value ${row.marketValue.moneyText()}"
                         }
                     },
-                    style = HfFigureStyles.Serif.copy(
-                        color = HfColors.Ivory,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 36.sp,
-                        lineHeight = 40.sp,
-                    ),
+                    style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
                 )
                 if (row.gain != null || row.gainPercent != null) {
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(HfSpace.Xs))
                     DeltaText(
                         amount = row.gain.toLongRupeesOrNull(),
                         percent = row.gainPercent?.toDouble(),
                         hidden = amountsHidden,
-                        fontSize = 14,
+                        fontSize = HfTextStyles.BodySmall.fontSize.value.toInt(),
                     )
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(HfSpace.Lg))
                 if (valueSeries.isNotEmpty()) {
                     val hasGaps = valueSeries.any { it.knownValue == null }
                     com.homefolio.app.feature.summary.ValueChart(
                         points = valueSeries,
                         benchmark = emptyList(),
+                        amountsHidden = amountsHidden,
                         contentDescription = "${row.name} value over $range" +
                             if (hasGaps) ". Gaps where no price was stored." else "",
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(HfSpace.Sm))
                     Text(
                         text = "Value from stored prices" +
                             if (hasGaps) " · gaps where no price was stored" else "",
-                        color = HfColors.MutedSlate,
-                        fontFamily = HfType.Body,
-                        fontSize = 12.sp,
+                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    )
+                    val priceDate = data.prices[row.instrumentId]?.asOfDate
+                        ?: familySnapshot.asOf
+                    Text(
+                        text = "Price as of ${priceDate.dateShortText()}",
+                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                     )
                 } else {
                     LineChart(
                         points = series,
                         contentDescription = "${row.name} invested over $range",
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(HfSpace.Sm))
                     Text(
                         text = "Invested over time · value history builds as prices are stored",
-                        color = HfColors.MutedSlate,
-                        fontFamily = HfType.Body,
-                        fontSize = 12.sp,
+                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 RangeSelector(
                     options = listOf("1M", "6M", "1Y", "All"),
@@ -290,7 +281,12 @@ fun HoldingDetailScreen(
             }
 
             // Facts as ledger rows, figures tabular and right-aligned.
-            SectionCard(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)) {
+            SectionCard(
+                contentPadding = PaddingValues(
+                    horizontal = HfSpace.Xl,
+                    vertical = HfSpace.Xs,
+                ),
+            ) {
                 FactRow(
                     label = if (closed != null) "Cost basis" else "Invested",
                     value = row.invested.moneyText(hidden = amountsHidden),
@@ -396,7 +392,7 @@ fun HoldingDetailScreen(
             if (detail.lots.isNotEmpty()) {
                 SectionTitle("Lots, oldest first")
                 SectionCard(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
                 ) {
                     LotHeaderRow(
                         quantityLabel = if (row.assetClass == AssetClass.MUTUAL_FUND) {
@@ -435,7 +431,7 @@ fun HoldingDetailScreen(
             if (detail.events.isNotEmpty()) {
                 SectionTitle(if (showAllEvents) "All events" else "Recent events")
                 SectionCard(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
                 ) {
                     val displayed = if (showAllEvents) detail.events else detail.events.take(10)
                     displayed.forEachIndexed { index, event ->
@@ -480,10 +476,9 @@ fun HoldingDetailScreen(
                                 } else {
                                     "Show all ${detail.events.size} events"
                                 },
-                                color = HfColors.Champagne,
-                                fontFamily = HfType.Body,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp,
+                                style = HfTextStyles.Label.copy(
+                                    color = HfColors.Champagne,
+                                ),
                             )
                         }
                     }
@@ -494,16 +489,15 @@ fun HoldingDetailScreen(
             SectionCard {
                 Text(
                     text = if (row.isIncomplete) "Incomplete" else "Complete",
-                    color = if (row.isIncomplete) {
-                        HfColors.LossRose
-                    } else {
-                        HfColors.Champagne
-                    },
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
+                    style = HfTextStyles.Label.copy(
+                        color = if (row.isIncomplete) {
+                            HfColors.LossRose
+                        } else {
+                            HfColors.Champagne
+                        },
+                    ),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = if (closed != null && !row.isIncomplete) {
                         "This position is fully sold. The realised gain " +
@@ -523,10 +517,7 @@ fun HoldingDetailScreen(
                             "Unknown values show as — and are excluded from " +
                             "totals, never counted as ₹0."
                     },
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                 )
             }
 
@@ -538,7 +529,7 @@ fun HoldingDetailScreen(
                 text = "View statement source",
                 onClick = { showSource = true },
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(HfSpace.Sm))
         }
 
         if (showAddTransaction) {
@@ -620,166 +611,86 @@ fun HoldingDetailScreen(
             )
         }
         deletingEvent?.let { event ->
-            AlertDialog(
+            HfDialog(
                 onDismissRequest = { deletingEvent = null },
-                containerColor = HfColors.Raised,
-                shape = RoundedCornerShape(16.dp),
-                title = {
-                    Text(
-                        text = "Remove this entry?",
-                        color = HfColors.Ivory,
-                        fontFamily = HfType.Display,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 20.sp,
-                        lineHeight = 24.sp,
-                    )
+                title = "Remove this entry?",
+                confirmText = "Remove",
+                onConfirm = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    state.reverseEvent(event)
+                    deletingEvent = null
                 },
-                text = {
-                    Text(
-                        text = "${eventLabel(event)} · ${event.meta.businessDate.dateText()} " +
-                            "will be reversed in your ledger. The original entry " +
-                            "stays in history; totals update immediately.",
-                        color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            state.reverseEvent(event)
-                            deletingEvent = null
-                        },
-                        modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                    ) {
-                        Text(
-                            text = "Remove",
-                            color = HfColors.LossRose,
-                            fontFamily = HfType.Body,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = { deletingEvent = null },
-                        modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                    ) {
-                        Text(
-                            text = "Keep",
-                            color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                        )
-                    }
-                },
-            )
+                destructive = true,
+                dismissText = "Keep",
+            ) {
+                Text(
+                    text = "${eventLabel(event)} · ${event.meta.businessDate.dateText()} " +
+                        "will be reversed in your ledger. The original entry " +
+                        "stays in history; totals update immediately.",
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                )
+            }
         }
         if (showSource) {
-            AlertDialog(
+            HfDialog(
                 onDismissRequest = { showSource = false },
-                containerColor = HfColors.Raised,
-                shape = RoundedCornerShape(16.dp),
-                title = {
+                title = "Statement source",
+                confirmText = "Close",
+                onConfirm = { showSource = false },
+                dismissText = null,
+            ) {
+                Text(
+                    text = buildString {
+                        append("Account: ${detail.account?.label ?: "—"}")
+                        detail.account?.institution?.let { append(" · $it") }
+                        row.maskedIdentifier?.let { append(" · $it") }
+                    },
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                )
+                Spacer(Modifier.height(HfSpace.Md))
+                if (detail.events.isEmpty()) {
                     Text(
-                        text = "Statement source",
-                        color = HfColors.Ivory,
-                        fontFamily = HfType.Display,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 20.sp,
-                        lineHeight = 24.sp,
+                        text = "No ledger events recorded for this holding yet.",
+                        style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                     )
-                },
-                text = {
-                    Column {
-                        Text(
-                            text = buildString {
-                                append("Account: ${detail.account?.label ?: "—"}")
-                                detail.account?.institution?.let { append(" · $it") }
-                                row.maskedIdentifier?.let { append(" · $it") }
-                            },
-                            color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        if (detail.events.isEmpty()) {
-                            Text(
-                                text = "No ledger events recorded for this holding yet.",
-                                color = HfColors.Secondary,
-                                fontFamily = HfType.Body,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                            )
-                        } else {
-                            detail.events.take(10).forEachIndexed { index, event ->
-                                if (index > 0) Hairline()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 12.dp),
-                                    verticalAlignment = Alignment.Top,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = eventLabel(event),
-                                            color = HfColors.Ivory,
-                                            fontFamily = HfType.Body,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 14.sp,
-                                            lineHeight = 20.sp,
-                                        )
-                                        Text(
-                                            text = event.meta.businessDate.dateText(),
-                                            style = HfFigureStyles.Sans.copy(
-                                                color = HfColors.MutedSlate,
-                                                fontSize = 12.sp,
-                                                lineHeight = 16.sp,
-                                            ),
-                                        )
-                                    }
-                                    Spacer(Modifier.width(16.dp))
-                                    Text(
-                                        text = sourceLabel(event),
-                                        color = HfColors.Secondary,
-                                        fontFamily = HfType.Body,
-                                        fontSize = 14.sp,
-                                        lineHeight = 20.sp,
-                                        textAlign = TextAlign.End,
-                                    )
-                                }
+                } else {
+                    detail.events.take(10).forEachIndexed { index, event ->
+                        if (index > 0) Hairline()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = HfSpace.Md),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = eventLabel(event),
+                                    style = HfTextStyles.Label.copy(color = HfColors.Ivory),
+                                )
+                                Text(
+                                    text = event.meta.businessDate.dateText(),
+                                    style = HfTextStyles.Caption.copy(
+                                        color = HfColors.MutedSlate,
+                                        fontFeatureSettings = HfTabularFigures,
+                                    ),
+                                )
                             }
+                            Spacer(Modifier.width(HfSpace.Lg))
+                            Text(
+                                text = sourceLabel(event),
+                                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                                textAlign = TextAlign.End,
+                            )
                         }
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Original statement files are not kept by Homefolio; " +
-                                "the ledger events above are the record.",
-                            color = HfColors.MutedSlate,
-                            fontFamily = HfType.Body,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                        )
                     }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = { showSource = false },
-                        modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                    ) {
-                        Text(
-                            text = "Close",
-                            color = HfColors.Champagne,
-                            fontFamily = HfType.Body,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                        )
-                    }
-                },
-            )
+                }
+                Spacer(Modifier.height(HfSpace.Md))
+                Text(
+                    text = "Original statement files are not kept by Homefolio; " +
+                        "the ledger events above are the record.",
+                    style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                )
+            }
         }
     }
 }
@@ -795,36 +706,25 @@ private fun FactRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 16.dp),
+            .padding(vertical = HfSpace.Lg),
         verticalAlignment = Alignment.Top,
     ) {
         Text(
             text = label,
             modifier = Modifier.weight(1f),
-            color = HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
         )
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(HfSpace.Lg))
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = value,
-                style = HfFigureStyles.Serif.copy(
-                    color = valueColor,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
-                ),
+                style = HfTextStyles.Figure.copy(color = valueColor),
                 textAlign = TextAlign.End,
             )
             if (valueNote != null) {
                 Text(
                     text = valueNote,
-                    color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                     textAlign = TextAlign.End,
                 )
             }
@@ -838,14 +738,14 @@ private fun LotHeaderRow(quantityLabel: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .padding(vertical = HfSpace.Md),
     ) {
         LotCell(text = "Bought", weight = 1.2f, header = true)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(HfSpace.Sm))
         LotCell(text = quantityLabel, weight = 0.9f, header = true, end = true)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(HfSpace.Sm))
         LotCell(text = "Cost", weight = 1.1f, header = true, end = true)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(HfSpace.Sm))
         LotCell(text = "Term", weight = 0.9f, header = true, end = true)
     }
 }
@@ -861,16 +761,16 @@ private fun LotRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 16.dp)
+            .padding(vertical = HfSpace.Lg)
             .semantics(mergeDescendants = true) { contentDescription = spoken },
         verticalAlignment = Alignment.Top,
     ) {
         LotCell(text = acquiredText, weight = 1.2f)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(HfSpace.Sm))
         LotCell(text = quantityText, weight = 0.9f, end = true)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(HfSpace.Sm))
         LotCell(text = costText, weight = 1.1f, end = true, strong = true)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(HfSpace.Sm))
         LotCell(
             text = termText,
             weight = 0.9f,
@@ -898,11 +798,10 @@ private fun androidx.compose.foundation.layout.RowScope.LotCell(
     Text(
         text = text,
         modifier = Modifier.weight(weight),
-        style = HfFigureStyles.Sans.copy(
+        style = (if (header) HfTextStyles.Caption else HfTextStyles.BodySmall).copy(
             color = color,
             fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal,
-            fontSize = if (header) 12.sp else 14.sp,
-            lineHeight = if (header) 16.sp else 20.sp,
+            fontFeatureSettings = HfTabularFigures,
         ),
         textAlign = if (end) TextAlign.End else TextAlign.Start,
     )
@@ -924,38 +823,31 @@ private fun EventRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 16.dp),
+                .padding(top = HfSpace.Lg),
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.CardTitle.copy(
+                        color = HfColors.Ivory,
+                        fontWeight = FontWeight.Medium,
+                    ),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = dateText,
-                    style = HfFigureStyles.Sans.copy(
+                    style = HfTextStyles.BodySmall.copy(
                         color = HfColors.MutedSlate,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
+                        fontFeatureSettings = HfTabularFigures,
                     ),
                 )
             }
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(HfSpace.Lg))
             Text(
                 text = amountText,
                 modifier = Modifier.semantics { contentDescription = amountSpoken },
-                style = HfFigureStyles.Serif.copy(
-                    color = amountColor,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
-                ),
+                style = HfTextStyles.Figure.copy(color = amountColor),
                 textAlign = TextAlign.End,
             )
         }
@@ -968,32 +860,26 @@ private fun EventRow(
                 TextButton(
                     onClick = onEdit,
                     modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = HfSpace.Md, vertical = HfSpace.Sm),
                 ) {
                     Text(
                         text = "Edit",
-                        color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp,
+                        style = HfTextStyles.Label.copy(color = HfColors.Secondary),
                     )
                 }
             }
             TextButton(
                 onClick = onRemove,
                 modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = HfSpace.Md, vertical = HfSpace.Sm),
             ) {
                 Text(
                     text = "Remove",
-                    color = HfColors.LossRose,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
+                    style = HfTextStyles.Label.copy(color = HfColors.LossRose),
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(HfSpace.Xs))
     }
 }
 

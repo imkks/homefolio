@@ -13,16 +13,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,21 +34,21 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homefolio.app.data.mapper.LedgerTaxMapper
 import com.homefolio.app.data.mapper.TaxClassSource
 import com.homefolio.app.data.mapper.TaxInstrumentInfo
 import com.homefolio.app.data.mapper.TaxOverride
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfDialog
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
@@ -96,7 +95,7 @@ fun HoldingTaxSection(
     var editing by remember { mutableStateOf(false) }
 
     SectionTitle("Tax")
-    SectionCard(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)) {
+    SectionCard(contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs)) {
         TaxFactRow(
             label = "Tax class",
             value = taxClassLabel(resolved.taxAssetClass),
@@ -195,184 +194,137 @@ private fun TaxDetailsDialog(
         ?.let { runCatching { BigDecimal(it) }.getOrNull() }
     val fmvInvalid = fmvText.isNotBlank() && (fmv == null || fmv.signum() <= 0)
 
-    AlertDialog(
+    HfDialog(
         onDismissRequest = onDismiss,
-        containerColor = HfColors.Raised,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                text = "Tax details",
-                modifier = Modifier.semantics { heading() },
-                color = HfColors.Ivory,
-                fontFamily = HfType.Display,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
+        title = "Tax details",
+        confirmText = "Save",
+        onConfirm = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onSave(
+                TaxOverride(
+                    key = TaxOverride.keyFor(instrument),
+                    taxAssetClass = taxClass,
+                    fmv31Jan2018PerUnit = fmv,
+                    sttPaidOnAcquisition = sttAcq,
+                    sttPaidOnTransfer = sttTransfer,
+                    sgbHeldFromOriginalIssue = sgbIssue,
+                    sgbRedeemedAtMaturity = sgbMaturity,
+                ),
             )
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text = "Your answers win over the automatic ones. " +
-                        "Leave a field on Automatic if you are not sure.",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+        confirmEnabled = !fmvInvalid,
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+        ) {
+            Text(
+                text = "Your answers win over the automatic ones. " +
+                    "Leave a field on Automatic if you are not sure.",
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+            )
+            if (instrument.assetClass == AssetClass.MUTUAL_FUND) {
+                ChoiceGroup(
+                    title = "Fund tax class",
+                    options = listOf(
+                        null to "Automatic",
+                        TaxAssetClass.EQUITY_MF to "Equity-oriented fund",
+                        TaxAssetClass.DEBT_MF_SPECIFIED to "Specified fund (mostly debt)",
+                        TaxAssetClass.MF_OTHER to "Other fund (hybrid, gold, overseas)",
+                    ),
+                    selected = taxClass,
+                    onSelect = { taxClass = it },
                 )
-                if (instrument.assetClass == AssetClass.MUTUAL_FUND) {
-                    ChoiceGroup(
-                        title = "Fund tax class",
-                        options = listOf(
-                            null to "Automatic",
-                            TaxAssetClass.EQUITY_MF to "Equity-oriented fund",
-                            TaxAssetClass.DEBT_MF_SPECIFIED to "Specified fund (mostly debt)",
-                            TaxAssetClass.MF_OTHER to "Other fund (hybrid, gold, overseas)",
-                        ),
-                        selected = taxClass,
-                        onSelect = { taxClass = it },
+            }
+            if (instrument.assetClass == AssetClass.EQUITY ||
+                instrument.assetClass == AssetClass.MUTUAL_FUND
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+                    Text(
+                        text = "Value per unit on 31 Jan 2018 (₹)",
+                        style = HfTextStyles.Label.copy(color = HfColors.Ivory),
                     )
-                }
-                if (instrument.assetClass == AssetClass.EQUITY ||
-                    instrument.assetClass == AssetClass.MUTUAL_FUND
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Value per unit on 31 Jan 2018 (₹)",
-                            color = HfColors.Ivory,
-                            fontFamily = HfType.Body,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                        )
-                        OutlinedTextField(
-                            value = fmvText,
-                            onValueChange = { fmvText = it },
-                            placeholder = {
-                                Text(
-                                    "Blank means automatic",
-                                    color = HfColors.MutedSlate,
-                                    fontFamily = HfType.Body,
-                                    fontSize = 14.sp,
-                                )
-                            },
-                            singleLine = true,
-                            isError = fmvInvalid,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .semantics {
-                                    contentDescription =
-                                        "Value per unit on 31 January 2018 in rupees"
-                                },
-                            shape = RoundedCornerShape(HfShape.ControlRadius),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = HfColors.Background,
-                                unfocusedContainerColor = HfColors.Background,
-                                focusedBorderColor = HfColors.Champagne,
-                                unfocusedBorderColor = HfColors.Hairline,
-                                focusedTextColor = HfColors.Ivory,
-                                unfocusedTextColor = HfColors.Ivory,
-                                cursorColor = HfColors.Champagne,
-                                errorBorderColor = HfColors.LossRose,
-                            ),
-                        )
-                        if (fmvInvalid) {
+                    OutlinedTextField(
+                        value = fmvText,
+                        onValueChange = { fmvText = it },
+                        placeholder = {
                             Text(
-                                text = "Enter a value above zero, or leave it blank.",
-                                color = HfColors.LossRose,
-                                fontFamily = HfType.Body,
-                                fontSize = 12.sp,
+                                "Blank means automatic",
+                                style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                             )
-                        }
+                        },
+                        singleLine = true,
+                        isError = fmvInvalid,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .semantics {
+                                contentDescription =
+                                    "Value per unit on 31 January 2018 in rupees"
+                            },
+                        shape = RoundedCornerShape(HfShape.ControlRadius),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = HfColors.Background,
+                            unfocusedContainerColor = HfColors.Background,
+                            focusedBorderColor = HfColors.Champagne,
+                            unfocusedBorderColor = HfColors.Hairline,
+                            focusedTextColor = HfColors.Ivory,
+                            unfocusedTextColor = HfColors.Ivory,
+                            cursorColor = HfColors.Champagne,
+                            errorBorderColor = HfColors.LossRose,
+                        ),
+                    )
+                    if (fmvInvalid) {
+                        Text(
+                            text = "Enter a value above zero, or leave it blank.",
+                            style = HfTextStyles.Caption.copy(color = HfColors.LossRose),
+                        )
                     }
                 }
-                if (instrument.assetClass == AssetClass.EQUITY) {
-                    ChoiceGroup(
-                        title = "STT paid when you bought",
-                        options = flagOptions(),
-                        selected = sttAcq,
-                        onSelect = { sttAcq = it },
-                    )
-                }
-                if (instrument.assetClass == AssetClass.EQUITY ||
-                    instrument.assetClass == AssetClass.MUTUAL_FUND
-                ) {
-                    ChoiceGroup(
-                        title = if (instrument.assetClass == AssetClass.EQUITY) {
-                            "STT paid when you sell"
-                        } else {
-                            "STT paid when you redeem"
-                        },
-                        options = flagOptions(),
-                        selected = sttTransfer,
-                        onSelect = { sttTransfer = it },
-                    )
-                }
-                if (instrument.assetClass == AssetClass.SGB) {
-                    ChoiceGroup(
-                        title = "Held from the original issue",
-                        options = flagOptions(),
-                        selected = sgbIssue,
-                        onSelect = { sgbIssue = it },
-                    )
-                    ChoiceGroup(
-                        title = "Redeemed at maturity",
-                        options = flagOptions(),
-                        selected = sgbMaturity,
-                        onSelect = { sgbMaturity = it },
-                    )
-                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val edited = TaxOverride(
-                        key = TaxOverride.keyFor(instrument),
-                        taxAssetClass = taxClass,
-                        fmv31Jan2018PerUnit = fmv,
-                        sttPaidOnAcquisition = sttAcq,
-                        sttPaidOnTransfer = sttTransfer,
-                        sgbHeldFromOriginalIssue = sgbIssue,
-                        sgbRedeemedAtMaturity = sgbMaturity,
-                    )
-                    onSave(edited)
-                },
-                enabled = !fmvInvalid,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    "Save",
-                    color = if (fmvInvalid) HfColors.MutedSlate else HfColors.Champagne,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
+            if (instrument.assetClass == AssetClass.EQUITY) {
+                ChoiceGroup(
+                    title = "STT paid when you bought",
+                    options = flagOptions(),
+                    selected = sttAcq,
+                    onSelect = { sttAcq = it },
                 )
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
+            if (instrument.assetClass == AssetClass.EQUITY ||
+                instrument.assetClass == AssetClass.MUTUAL_FUND
             ) {
-                Text(
-                    "Cancel",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 14.sp,
+                ChoiceGroup(
+                    title = if (instrument.assetClass == AssetClass.EQUITY) {
+                        "STT paid when you sell"
+                    } else {
+                        "STT paid when you redeem"
+                    },
+                    options = flagOptions(),
+                    selected = sttTransfer,
+                    onSelect = { sttTransfer = it },
                 )
             }
-        },
-    )
+            if (instrument.assetClass == AssetClass.SGB) {
+                ChoiceGroup(
+                    title = "Held from the original issue",
+                    options = flagOptions(),
+                    selected = sgbIssue,
+                    onSelect = { sgbIssue = it },
+                )
+                ChoiceGroup(
+                    title = "Redeemed at maturity",
+                    options = flagOptions(),
+                    selected = sgbMaturity,
+                    onSelect = { sgbMaturity = it },
+                )
+            }
+        }
+    }
 }
 
 private fun flagOptions(): List<Pair<Boolean?, String>> = listOf(
@@ -389,13 +341,10 @@ private fun <T> ChoiceGroup(
     onSelect: (T) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Xs)) {
         Text(
             text = title,
-            color = HfColors.Ivory,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp,
+            style = HfTextStyles.Label.copy(color = HfColors.Ivory),
         )
         options.forEach { (value, label) ->
             val isSelected = value == selected
@@ -412,13 +361,13 @@ private fun <T> ChoiceGroup(
                         this.selected = isSelected
                         contentDescription = "$title: $label"
                     }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = HfSpace.Md, vertical = HfSpace.Sm),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(HfSpace.Md),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(HfShape.IconSize)
                         .clip(CircleShape)
                         .border(
                             1.dp,
@@ -430,7 +379,7 @@ private fun <T> ChoiceGroup(
                     if (isSelected) {
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
+                                .size(HfSpace.Md)
                                 .clip(CircleShape)
                                 .background(HfColors.Champagne),
                         )
@@ -438,11 +387,14 @@ private fun <T> ChoiceGroup(
                 }
                 Text(
                     text = label,
-                    color = if (isSelected) HfColors.Ivory else HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.BodySmall.copy(
+                        color = if (isSelected) HfColors.Ivory else HfColors.Secondary,
+                        fontWeight = if (isSelected) {
+                            FontWeight.Medium
+                        } else {
+                            FontWeight.Normal
+                        },
+                    ),
                 )
             }
         }
@@ -454,11 +406,11 @@ private fun TaxFactRow(label: String, value: String, note: String?) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp)
+            .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) {
                 contentDescription = listOfNotNull(label, value, note).joinToString(". ")
             },
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(HfSpace.Xs),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -467,26 +419,18 @@ private fun TaxFactRow(label: String, value: String, note: String?) {
         ) {
             Text(
                 text = label,
-                color = HfColors.Secondary,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
             )
-            Spacer(Modifier.size(16.dp))
+            Spacer(Modifier.width(HfSpace.Lg))
             Text(
                 text = value,
-                color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
+                style = HfTextStyles.Label.copy(color = HfColors.Ivory),
             )
         }
         if (!note.isNullOrBlank()) {
             Text(
                 text = note,
-                color = HfColors.MutedSlate,
-                fontFamily = HfType.Body,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
             )
         }
     }

@@ -7,12 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -22,9 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -34,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -52,19 +51,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homefolio.app.feature.backup.BackupSection
 import com.homefolio.app.feature.manual.FormField
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
-import com.homefolio.app.ui.components.HfFigureStyles
+import com.homefolio.app.ui.components.HfDialog
+import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.HomefolioSwitch
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionTitle
+import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.instantText
 import com.homefolio.app.ui.state.shareText
@@ -113,30 +115,25 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(28.dp),
+                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
         ) {
-            Column {
+            Column(modifier = Modifier.hfEntrance()) {
                 DoubleArchMark(modifier = Modifier.size(width = 36.dp, height = 44.dp))
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(HfSpace.Lg))
                 Text(
                     text = "Nothing personal leaves this phone",
                     modifier = Modifier.semantics { heading() },
                     color = HfColors.Ivory,
-                    fontFamily = HfType.Display,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 28.sp,
-                    lineHeight = 36.sp,
+                    style = HfTextStyles.ScreenTitle,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(HfSpace.Sm))
                 Text(
                     text = "No account, no server and no analytics. Price requests " +
                         "are the only thing that can leave, they carry no PAN, " +
                         "holdings or amounts, and every one is listed below.",
                     color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 15.sp,
-                    lineHeight = 24.sp,
+                    style = HfTextStyles.Body,
                 )
             }
 
@@ -144,47 +141,42 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 StatusNote(statusMessage!!)
             }
 
-            Column {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 40)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionTitle("What left this phone", modifier = Modifier.weight(1f))
                     if (privacy.requestLog.isNotEmpty()) {
                         Text(
                             text = "${privacy.requestLog.size} logged",
                             color = HfColors.MutedSlate,
-                            style = HfFigureStyles.Mono.copy(fontSize = 12.sp),
+                            style = HfTextStyles.MonoCaption,
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 if (privacy.requestLog.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 24.dp),
+                            .padding(vertical = HfSpace.Xxl),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         DoubleArchMark(
                             modifier = Modifier.size(width = 44.dp, height = 52.dp),
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = "Nothing has left yet",
                             color = HfColors.Champagne,
-                            fontFamily = HfType.Display,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 20.sp,
-                            lineHeight = 24.sp,
+                            style = HfTextStyles.SectionTitle,
                             textAlign = TextAlign.Center,
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(HfSpace.Sm))
                         Text(
                             text = "When price feeds run, every request is written " +
                                 "here — what was sent, and what came back.",
                             color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.BodySmall,
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -205,7 +197,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = HfShape.MinTouchTarget)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(HfShape.ControlRadius))
                                 .clickable(role = Role.Button) {
                                     fullLogShown = !fullLogShown
                                 }
@@ -216,7 +208,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                                         "See full request log, ${entries.size} requests"
                                     }
                                 }
-                                .padding(vertical = 12.dp),
+                                .padding(vertical = HfSpace.Md),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -227,34 +219,39 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                                 },
                                 modifier = Modifier.weight(1f),
                                 color = HfColors.Champagne,
-                                fontFamily = HfType.Body,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
+                                style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
                             )
-                            ChevronIcon(up = fullLogShown)
+                            HfIcon(
+                                icon = HfIcons.chevronDown,
+                                contentDescription = null,
+                                modifier = if (fullLogShown) {
+                                    Modifier.rotate(180f)
+                                } else {
+                                    Modifier
+                                },
+                                tint = HfColors.Champagne,
+                            )
                         }
                     }
                 }
                 Hairline()
             }
 
-            Column {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 80)) {
                 SectionTitle("Price feeds")
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 if (consent.state != ConsentState.GRANTED) {
-                    Column(modifier = Modifier.padding(vertical = 16.dp)) {
+                    Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
                         Text(
                             text = "Price feeds are off until you allow them. " +
                                 "Requests carry no PAN, holdings or amounts — " +
                                 "bulk public files, plus scheme codes or symbols " +
                                 "only if you turn on per-holding lookups.",
                             color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.BodySmall,
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(HfSpace.Lg))
                         PrimaryButton(
                             text = "Allow price feeds",
                             onClick = { state.grantFeedConsent() },
@@ -300,7 +297,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 if (consent.state == ConsentState.GRANTED) {
                     Hairline()
                     val refresh by state.priceRefresh.collectAsState()
-                    Column(modifier = Modifier.padding(vertical = 16.dp)) {
+                    Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
                         SecondaryButton(
                             text = if (refresh.running) {
                                 "Refreshing prices…"
@@ -311,27 +308,23 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                             enabled = !refresh.running,
                         )
                         if (refresh.message != null) {
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(HfSpace.Md))
                             Text(
                                 text = refresh.message!!,
                                 modifier = Modifier.semantics {
                                     liveRegion = LiveRegionMode.Polite
                                 },
                                 color = HfColors.Secondary,
-                                fontFamily = HfType.Body,
-                                fontSize = 13.sp,
-                                lineHeight = 20.sp,
+                                style = HfTextStyles.Caption,
                             )
                         }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(HfSpace.Md))
                         Text(
                             text = "Automatic refresh runs about twice a day when " +
                                 "connected. Bulk files only, unless per-holding " +
                                 "lookups are on.",
                             color = HfColors.MutedSlate,
-                            fontFamily = HfType.Body,
-                            fontSize = 13.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.Caption,
                         )
                     }
                     Hairline()
@@ -345,9 +338,9 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Hairline()
             }
 
-            Column {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 120)) {
                 SectionTitle("Protection")
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 SwitchRow(
                     label = "App lock",
@@ -361,24 +354,20 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 )
                 if (privacy.appLockPolicy.isEnabled) {
                     Hairline()
-                    Column(modifier = Modifier.padding(vertical = 16.dp)) {
+                    Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
                         Text(
                             text = "Auto-lock",
                             color = HfColors.Ivory,
-                            fontFamily = HfType.Body,
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.Body,
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(HfSpace.Xs))
                         Text(
                             text = "Lock again after Homefolio has been in the " +
                                 "background for",
                             color = HfColors.MutedSlate,
-                            fontFamily = HfType.Body,
-                            fontSize = 13.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.Caption,
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(HfSpace.Md))
                         AutoLockSelector(
                             selectedSeconds = privacy.appLockPolicy.autoLockAfter.seconds,
                             onSelect = { state.setAutoLockTimeout(it) },
@@ -409,11 +398,13 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Hairline()
             }
 
-            BackupSection(state)
+            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+                BackupSection(state)
+            }
 
-            Column {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
                 SectionTitle("Your data")
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 NavRow(
                     label = "Export ledger (CSV)",
@@ -452,84 +443,42 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     },
                 )
                 Hairline()
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(HfSpace.Md))
                 Text(
                     text = "Deleting is permanent. Save an encrypted " +
                         "backup first if you need a copy — a backup file " +
                         "you already saved cannot be recalled by deleting.",
                     color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.Caption,
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(HfSpace.Sm))
         }
     }
 
     exportPreview?.let { csv ->
-        AlertDialog(
+        HfDialog(
             onDismissRequest = { exportPreview = null },
-            containerColor = HfColors.Raised,
-            shape = RoundedCornerShape(24.dp),
-            title = {
+            title = "Ledger export (CSV)",
+            confirmText = "Share CSV",
+            onConfirm = {
+                shareText(context, "Homefolio ledger export", csv)
+                exportPreview = null
+            },
+            dismissText = "Close",
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(
-                    text = "Ledger export (CSV)",
-                    modifier = Modifier.semantics { heading() },
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Display,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
+                    text = csv,
+                    color = HfColors.Secondary,
+                    style = HfTextStyles.MonoCaption,
                 )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text = csv,
-                        color = HfColors.Secondary,
-                        style = HfFigureStyles.Mono.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                        ),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        shareText(context, "Homefolio ledger export", csv)
-                        exportPreview = null
-                    },
-                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                ) {
-                    Text(
-                        "Share CSV",
-                        color = HfColors.Champagne,
-                        fontFamily = HfType.Body,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { exportPreview = null },
-                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                ) {
-                    Text(
-                        "Close",
-                        color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 15.sp,
-                    )
-                }
-            },
-        )
+            }
+        }
     }
 
     deleteRequest?.let { plan ->
@@ -564,71 +513,32 @@ private fun DeleteDialog(
 ) {
     var typed by remember { mutableStateOf("") }
     val confirmed = plan.isConfirmed(typed)
-    AlertDialog(
+    HfDialog(
         onDismissRequest = onDismiss,
-        containerColor = HfColors.Raised,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                text = "Delete data",
-                modifier = Modifier.semantics { heading() },
-                color = HfColors.Ivory,
-                fontFamily = HfType.Display,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                plan.summaryLines().forEach { line ->
-                    Text(
-                        text = line,
-                        color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    )
-                }
-                FormField(
-                    value = typed,
-                    onValueChange = { typed = it },
-                    label = "Type ${plan.confirmationPhrase} to confirm",
-                    keyboardType = KeyboardType.Text,
-                    supportingText = "Deleting is permanent and cannot be undone. " +
-                        "The Delete button turns on when the word matches",
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { if (confirmed) onConfirm(typed) },
-                enabled = confirmed,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
+        title = "Delete data",
+        confirmText = "Delete",
+        onConfirm = { if (confirmed) onConfirm(typed) },
+        confirmEnabled = confirmed,
+        destructive = true,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+            plan.summaryLines().forEach { line ->
                 Text(
-                    "Delete",
-                    color = if (confirmed) HfColors.LossRose else HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    "Cancel",
+                    text = line,
                     color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 15.sp,
+                    style = HfTextStyles.BodySmall,
                 )
             }
-        },
-    )
+            FormField(
+                value = typed,
+                onValueChange = { typed = it },
+                label = "Type ${plan.confirmationPhrase} to confirm",
+                keyboardType = KeyboardType.Text,
+                supportingText = "Deleting is permanent and cannot be undone. " +
+                    "The Delete button turns on when the word matches",
+            )
+        }
+    }
 }
 
 // -------------------------------------------------------------------- rows
@@ -648,17 +558,15 @@ private fun StatusNote(message: String) {
             modifier = Modifier
                 .width(4.dp)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(2.dp))
+                .clip(RoundedCornerShape(HfShape.PillRadius))
                 .background(HfColors.Champagne),
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(HfSpace.Md))
         Text(
             text = message,
             modifier = Modifier.weight(1f),
             color = HfColors.Ivory,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall,
         )
     }
 }
@@ -668,7 +576,7 @@ private fun LogRow(source: String, time: String, detail: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp)
+            .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$time, $source, sent $detail"
             },
@@ -678,26 +586,20 @@ private fun LogRow(source: String, time: String, detail: String) {
                 text = source,
                 modifier = Modifier.weight(1f),
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Body.copy(fontWeight = FontWeight.SemiBold),
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(HfSpace.Md))
             Text(
                 text = time,
                 color = HfColors.MutedSlate,
-                style = HfFigureStyles.Mono.copy(fontSize = 12.sp),
+                style = HfTextStyles.MonoCaption,
             )
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = "Sent: $detail",
             color = HfColors.Secondary,
-            style = HfFigureStyles.Mono.copy(
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-            ),
+            style = HfTextStyles.MonoCaption,
         )
     }
 }
@@ -714,29 +616,25 @@ private fun SwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .padding(vertical = 12.dp),
+            .padding(vertical = HfSpace.Md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = label,
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Body,
             )
             if (subtitle != null) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = subtitle,
                     color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.Caption,
                 )
             }
         }
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(HfSpace.Lg))
         HomefolioSwitch(
             checked = checked,
             onCheckedChange = { value ->
@@ -754,8 +652,8 @@ private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, HfColors.Hairline, RoundedCornerShape(12.dp)),
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .border(1.dp, HfColors.Hairline, RoundedCornerShape(HfShape.ControlRadius)),
     ) {
         listOf(
             0L to "Now",
@@ -787,20 +685,17 @@ private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
                             "Auto-lock ${if (seconds == 0L) "immediately" else label}" +
                                 if (selected) ", selected" else ""
                     }
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                    .padding(horizontal = HfSpace.Xs, vertical = HfSpace.Md),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
                     color = if (selected) HfColors.Champagne else HfColors.Secondary,
-                    style = HfFigureStyles.Sans.copy(
-                        fontWeight = if (selected) {
+                    style = HfTextStyles.Label.copy(fontWeight = if (selected) {
                             FontWeight.SemiBold
                         } else {
                             FontWeight.Normal
-                        },
-                        fontSize = 13.sp,
-                    ),
+                        }),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -814,35 +709,35 @@ private fun NavRow(label: String, onClick: () -> Unit, subtitle: String? = null)
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) { onClick() }
             .semantics(mergeDescendants = true) {
                 contentDescription = if (subtitle != null) "$label. $subtitle" else label
             }
-            .padding(vertical = 12.dp),
+            .padding(vertical = HfSpace.Md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = label,
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.Body,
             )
             if (subtitle != null) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = subtitle,
                     color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
+                    style = HfTextStyles.Caption,
                 )
             }
         }
-        Spacer(Modifier.width(12.dp))
-        ChevronRightIcon()
+        Spacer(Modifier.width(HfSpace.Md))
+        HfIcon(
+            icon = HfIcons.chevronRight,
+            contentDescription = null,
+            tint = HfColors.MutedSlate,
+        )
     }
 }
 
@@ -857,28 +752,23 @@ private fun DestructiveRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) { onClick() }
             .semantics(mergeDescendants = true) {
                 this.contentDescription = contentDescription
             }
-            .padding(vertical = 12.dp),
+            .padding(vertical = HfSpace.Md),
     ) {
         Text(
             text = label,
             color = HfColors.LossRose,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 15.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.Body.copy(fontWeight = FontWeight.SemiBold),
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = subtitle,
             color = HfColors.MutedSlate,
-            fontFamily = HfType.Body,
-            fontSize = 13.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.Caption,
         )
     }
 }
@@ -906,50 +796,6 @@ private fun DoubleArchMark(modifier: Modifier = Modifier) {
             color = HfColors.Champagne,
             radius = 3.dp.toPx(),
             center = Offset(size.width / 2f, size.height * 0.60f),
-        )
-    }
-}
-
-@Composable
-private fun ChevronRightIcon() {
-    Canvas(modifier = Modifier.size(16.dp)) {
-        val stroke = 1.5.dp.toPx()
-        drawLine(
-            color = HfColors.MutedSlate,
-            start = Offset(size.width * 0.36f, size.height * 0.20f),
-            end = Offset(size.width * 0.64f, size.height * 0.50f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = HfColors.MutedSlate,
-            start = Offset(size.width * 0.64f, size.height * 0.50f),
-            end = Offset(size.width * 0.36f, size.height * 0.80f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
-}
-
-@Composable
-private fun ChevronIcon(up: Boolean) {
-    Canvas(modifier = Modifier.size(16.dp)) {
-        val stroke = 1.5.dp.toPx()
-        val top = if (up) size.height * 0.36f else size.height * 0.64f
-        val bottom = if (up) size.height * 0.64f else size.height * 0.36f
-        drawLine(
-            color = HfColors.Champagne,
-            start = Offset(size.width * 0.20f, bottom),
-            end = Offset(size.width * 0.50f, top),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = HfColors.Champagne,
-            start = Offset(size.width * 0.50f, top),
-            end = Offset(size.width * 0.80f, bottom),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
         )
     }
 }

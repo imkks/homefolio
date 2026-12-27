@@ -30,7 +30,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
@@ -84,20 +83,12 @@ fun FirstRunScreen(
             HeroCard(modifier = Modifier.hfEntrance()) {
                 Text(
                     text = "Your family's wealth, kept at home — on this phone",
-                    style = HfTextStyles.ScreenTitle.copy(
-                        color = HfColors.Ivory,
-                        fontSize = 32.sp,
-                        lineHeight = 40.sp,
-                    ),
+                    style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
                 )
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(
                     text = "No account. No server. Your PAN, statements and amounts stay on this device.",
-                    style = HfTextStyles.Body.copy(
-                        color = HfColors.Secondary,
-                        fontSize = 16.sp,
-                        lineHeight = 24.sp,
-                    ),
+                    style = HfTextStyles.Body.copy(color = HfColors.Secondary),
                 )
             }
 
@@ -161,11 +152,7 @@ fun FirstRunScreen(
                 Spacer(Modifier.height(HfSpace.Md))
                 Text(
                     text = "Nothing personal, ever",
-                    style = HfTextStyles.SectionTitle.copy(
-                        color = HfColors.Ivory,
-                        fontSize = 24.sp,
-                        lineHeight = 28.sp,
-                    ),
+                    style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
                 )
                 Spacer(Modifier.height(HfSpace.Sm))
                 Text(
@@ -249,10 +236,7 @@ private fun FirstRunOption(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = HfTextStyles.CardTitle.copy(
-                        color = titleColor,
-                        fontSize = 17.sp,
-                    ),
+                    style = HfTextStyles.CardTitle.copy(color = titleColor),
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
                 // Subtitles wrap in full; never ellipsised like the Stitch mock.

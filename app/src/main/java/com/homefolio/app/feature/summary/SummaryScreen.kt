@@ -20,11 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,6 +42,8 @@ import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfDialog
+import com.homefolio.app.ui.components.HfTabularFigures
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfMotion
@@ -65,7 +65,6 @@ import com.homefolio.app.ui.components.SectionHeader
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.dateShortText
-import com.homefolio.app.ui.state.dateText
 import com.homefolio.app.ui.state.label
 import com.homefolio.app.ui.state.moneyText
 import com.homefolio.app.ui.state.percentPointsText
@@ -221,60 +220,33 @@ fun SummaryScreen(
                 )
             }
             if (showConsentDialog) {
-                AlertDialog(
+                HfDialog(
                     onDismissRequest = { showConsentDialog = false },
-                    containerColor = HfColors.Raised,
-                    shape = RoundedCornerShape(HfShape.CardRadius),
-                    title = {
-                        Text(
-                            text = "Allow price feeds?",
-                            style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
-                        )
+                    title = "Allow price feeds?",
+                    confirmText = "Allow and refresh",
+                    onConfirm = {
+                        showConsentDialog = false
+                        state.grantConsentAndRefresh()
                     },
-                    text = {
-                        Text(
-                            text = "Homefolio downloads bulk public files — AMFI " +
-                                "mutual fund NAVs and NSE closing prices — plus " +
-                                "Nifty 50 benchmark history under one fixed public " +
-                                "scheme code, the same for every user. Nothing " +
-                                "about you is sent: no PAN, holdings or amounts. " +
-                                "Every request is listed in Privacy centre. " +
-                                "Per-holding lookups stay off unless you turn " +
-                                "them on there.",
-                            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                showConsentDialog = false
-                                state.grantConsentAndRefresh()
-                            },
-                            modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                        ) {
-                            Text(
-                                "Allow and refresh",
-                                style = HfTextStyles.Label.copy(color = HfColors.Champagne),
-                            )
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { showConsentDialog = false },
-                            modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                        ) {
-                            Text(
-                                "Not now",
-                                style = HfTextStyles.Label.copy(color = HfColors.Secondary),
-                            )
-                        }
-                    },
-                )
+                    dismissText = "Not now",
+                ) {
+                    Text(
+                        text = "Homefolio downloads bulk public files — AMFI " +
+                            "mutual fund NAVs and NSE closing prices — plus " +
+                            "Nifty 50 benchmark history under one fixed public " +
+                            "scheme code, the same for every user. Nothing " +
+                            "about you is sent: no PAN, holdings or amounts. " +
+                            "Every request is listed in Privacy centre. " +
+                            "Per-holding lookups stay off unless you turn " +
+                            "them on there.",
+                        style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                    )
+                }
             }
 
             Column(
                 modifier = Modifier.padding(horizontal = HfShape.PageMargin),
-                verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+                verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
             ) {
                 if (snapshot.holdings.isEmpty()) {
                     SectionCard(modifier = Modifier.hfEntrance()) {
@@ -348,6 +320,7 @@ fun SummaryScreen(
                             ValueChart(
                                 points = currentAnalytics.valuePoints,
                                 benchmark = currentAnalytics.benchmarkScaled,
+                                amountsHidden = amountsHidden,
                                 contentDescription = "Portfolio value over " +
                                     "${currentAnalytics.range}, " +
                                     if (amountsHidden) {
@@ -423,7 +396,10 @@ fun SummaryScreen(
                         )
                     }
 
-                    // Invested / gain / returns, all derived from the ledger.
+                    // One ledger sheet: invested/gain/returns, performance
+                    // and asset mix as hairline-separated sections. The
+                    // hero above stays the only arch card; data health
+                    // below keeps its own card (it is an action row).
                     SectionCard(
                         modifier = Modifier.hfEntrance(delayMillis = 40),
                         contentPadding = PaddingValues(
@@ -453,7 +429,7 @@ fun SummaryScreen(
                                     amount = snapshot.gain.toLongRupeesOrNull(),
                                     percent = snapshot.gainPercent?.toDouble(),
                                     hidden = amountsHidden,
-                                    fontSize = 16,
+                                    fontSize = HfTextStyles.Figure.fontSize.value.toInt(),
                                 )
                             } else {
                                 Text(
@@ -481,18 +457,13 @@ fun SummaryScreen(
                             },
                             valueSerif = false,
                         )
-                    }
 
-                    // Performance: TWR vs Nifty 50 proxy over the selected
-                    // range, aligned to the same actual window. Unknown
-                    // stays "—" with the reason in plain words below.
-                    SectionCard(
-                        modifier = Modifier.hfEntrance(delayMillis = 60),
-                        contentPadding = PaddingValues(
-                            horizontal = HfSpace.CardPadding,
-                            vertical = HfSpace.Sm,
-                        ),
-                    ) {
+                        // Performance: TWR vs Nifty 50 proxy over the
+                        // selected range, aligned to the same actual
+                        // window. Unknown stays "—" with the reason in
+                        // plain words below.
+                        Spacer(Modifier.height(HfSpace.Md))
+                        Hairline()
                         val perf = analytics
                             ?.takeIf { it.scope == scope && it.range == range }
                         val twrRate = perf?.twr?.rate
@@ -562,12 +533,13 @@ fun SummaryScreen(
                             )
                         }
                         Spacer(Modifier.height(HfSpace.Md))
-                    }
 
-                    // Asset mix: one stacked bar (ivory, champagne, slate,
-                    // mauve) with a ranked legend, never a second chart.
-                    if (snapshot.assetMix.isNotEmpty()) {
-                        SectionCard(modifier = Modifier.hfEntrance(delayMillis = 80)) {
+                        // Asset mix: one stacked bar (ivory, champagne,
+                        // slate, mauve) with a ranked legend, never a
+                        // second chart.
+                        if (snapshot.assetMix.isNotEmpty()) {
+                            Hairline()
+                            Spacer(Modifier.height(HfSpace.Lg))
                             SectionHeader("Asset mix")
                             Spacer(Modifier.height(HfSpace.Lg))
                             val segmentColors = listOf(
@@ -623,9 +595,9 @@ fun SummaryScreen(
                                                 text = slice.sharePercent
                                                     .percentPointsText(decimals = 0)
                                                     .removePrefix("+"),
-                                                style = HfTextStyles.FigureSmall.copy(
+                                                style = HfTextStyles.Label.copy(
                                                     color = HfColors.Ivory,
-                                                    fontSize = HfTextStyles.BodySmall.fontSize,
+                                                    fontFeatureSettings = HfTabularFigures,
                                                 ),
                                             )
                                         }
@@ -633,6 +605,7 @@ fun SummaryScreen(
                                     if (pair.size == 1) Spacer(Modifier.weight(1f))
                                 }
                             }
+                            Spacer(Modifier.height(HfSpace.Md))
                         }
                     }
 

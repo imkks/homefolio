@@ -20,13 +20,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,23 +48,24 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.repository.ImportBatch
 import com.homefolio.app.data.repository.ImportBatchStatus
 import com.homefolio.app.ui.components.ArchMark
 import com.homefolio.app.ui.components.Hairline
-import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
-import com.homefolio.app.ui.components.HfFigureStyles
+import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTabularFigures
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
+import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.ImportPhase
 import com.homefolio.app.ui.state.instantText
@@ -107,143 +106,99 @@ fun StatementImportHost(
     prompt?.let { current ->
         var password by remember(current.fileName) { mutableStateOf("") }
         var rememberPassword by remember(current.fileName) { mutableStateOf(false) }
-        AlertDialog(
+        HfDialog(
             onDismissRequest = { state.cancelPasswordPrompt() },
-            containerColor = HfColors.Raised,
-            shape = RoundedCornerShape(16.dp),
-            title = {
-                Text(
-                    text = "Statement password",
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Display,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
+            title = "Statement password",
+            confirmText = if (current.busy) "Opening…" else "Open statement",
+            onConfirm = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                state.submitImportPassword(
+                    password.toCharArray(),
+                    rememberPassword,
                 )
+                password = ""
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(
-                        text = "${current.fileName} is password-protected. " +
-                            "The password is used on this phone only and " +
-                            "never leaves it.",
-                        color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = {
-                            Text(
-                                text = "PDF password",
-                                fontFamily = HfType.Body,
-                                fontSize = 14.sp,
-                            )
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                        ),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = HfColors.Background,
-                            unfocusedContainerColor = HfColors.Background,
-                            focusedTextColor = HfColors.Ivory,
-                            unfocusedTextColor = HfColors.Ivory,
-                            focusedBorderColor = HfColors.Champagne,
-                            unfocusedBorderColor = HfColors.Hairline,
-                            focusedLabelColor = HfColors.Champagne,
-                            unfocusedLabelColor = HfColors.MutedSlate,
-                            cursorColor = HfColors.Champagne,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp),
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = HfShape.MinTouchTarget)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.Checkbox) {
-                                rememberPassword = !rememberPassword
-                            }
-                            .semantics {
-                                contentDescription =
-                                    "Remember password on this phone, encrypted"
-                            }
-                            .padding(end = 8.dp),
-                    ) {
-                        Checkbox(
-                            checked = rememberPassword,
-                            onCheckedChange = { rememberPassword = it },
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = HfColors.Champagne,
-                                checkmarkColor = HfColors.OnChampagne,
-                                uncheckedColor = HfColors.MutedSlate,
-                            ),
-                        )
-                        Spacer(Modifier.width(8.dp))
+            confirmEnabled = password.isNotEmpty() && !current.busy,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
+                Text(
+                    text = "${current.fileName} is password-protected. " +
+                        "The password is used on this phone only and " +
+                        "never leaves it.",
+                    color = HfColors.Secondary,
+                    style = HfTextStyles.BodySmall,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = {
                         Text(
-                            text = "Remember on this phone (encrypted, " +
-                                "deletable in Privacy)",
-                            color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            text = "PDF password",
+                            style = HfTextStyles.BodySmall,
                         )
-                    }
-                    if (current.error != null) {
-                        Text(
-                            text = current.error,
-                            color = HfColors.LossRose,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        state.submitImportPassword(
-                            password.toCharArray(),
-                            rememberPassword,
-                        )
-                        password = ""
                     },
-                    enabled = password.isNotEmpty() && !current.busy,
-                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
+                    singleLine = true,
+                    shape = RoundedCornerShape(HfShape.ControlRadius),
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = HfColors.Background,
+                        unfocusedContainerColor = HfColors.Background,
+                        focusedTextColor = HfColors.Ivory,
+                        unfocusedTextColor = HfColors.Ivory,
+                        focusedBorderColor = HfColors.Champagne,
+                        unfocusedBorderColor = HfColors.Hairline,
+                        focusedLabelColor = HfColors.Champagne,
+                        unfocusedLabelColor = HfColors.MutedSlate,
+                        cursorColor = HfColors.Champagne,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = HfShape.MinTouchTarget)
+                        .clip(RoundedCornerShape(HfShape.ControlRadius))
+                        .clickable(role = Role.Checkbox) {
+                            rememberPassword = !rememberPassword
+                        }
+                        .semantics {
+                            contentDescription =
+                                "Remember password on this phone, encrypted"
+                        }
+                        .padding(end = HfSpace.Sm),
                 ) {
-                    Text(
-                        text = if (current.busy) "Opening…" else "Open statement",
-                        color = HfColors.Champagne,
-                        fontFamily = HfType.Body,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp,
+                    Checkbox(
+                        checked = rememberPassword,
+                        onCheckedChange = { rememberPassword = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = HfColors.Champagne,
+                            checkmarkColor = HfColors.OnChampagne,
+                            uncheckedColor = HfColors.MutedSlate,
+                        ),
                     )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { state.cancelPasswordPrompt() },
-                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                ) {
+                    Spacer(Modifier.width(HfSpace.Sm))
                     Text(
-                        text = "Cancel",
+                        text = "Remember on this phone (encrypted, " +
+                            "deletable in Privacy)",
                         color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
+                        style = HfTextStyles.BodySmall,
                     )
                 }
-            },
-        )
+                if (current.error != null) {
+                    Text(
+                        text = current.error,
+                        color = HfColors.LossRose,
+                        style = HfTextStyles.BodySmall,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -278,33 +233,30 @@ fun InboxScreen(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .hfEntrance()
-                    .padding(horizontal = HfShape.PageMargin, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
+                verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
             ) {
-                HeroCard(contentPadding = PaddingValues(20.dp)) {
+                HeroCard(
+                    modifier = Modifier.hfEntrance(),
+                    contentPadding = PaddingValues(HfSpace.Xl),
+                ) {
                     ArchMark(modifier = Modifier.size(36.dp))
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(HfSpace.Lg))
                     Text(
                         text = "Import a statement",
                         color = HfColors.Ivory,
-                        fontFamily = HfType.Display,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 24.sp,
-                        lineHeight = 28.sp,
+                        style = HfTextStyles.ScreenTitle,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(HfSpace.Sm))
                     Text(
                         text = "CAMS, KFintech or MFCentral CAS, NSDL/CDSL CAS, " +
                             "or a Zerodha, Groww, Kuvera or Upstox export " +
                             "(PDF, CSV or XLSX). Read on this phone; you " +
                             "review every row before anything is added.",
                         color = HfColors.Secondary,
-                        fontFamily = HfType.Body,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
+                        style = HfTextStyles.BodySmall,
                     )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(HfSpace.Lg))
                     PrimaryButton(
                         text = if (importState.busy) {
                             "Reading statement…"
@@ -319,47 +271,44 @@ fun InboxScreen(
                 if (importState.message != null &&
                     importState.phase != ImportPhase.PREVIEW
                 ) {
-                    SectionCard {
+                    SectionCard(modifier = Modifier.hfEntrance(delayMillis = 40)) {
                         Text(
                             text = importState.message!!,
                             color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.BodySmall,
                         )
                     }
                 }
 
-                SectionTitle("Import history")
+                SectionTitle(
+                    "Import history",
+                    modifier = Modifier.hfEntrance(delayMillis = 80),
+                )
                 if (batches.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 24.dp),
+                            .hfEntrance(delayMillis = 120)
+                            .padding(vertical = HfSpace.Xxl),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         ArchMark(modifier = Modifier.size(44.dp))
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = "No imports yet",
                             color = HfColors.Ivory,
-                            fontFamily = HfType.Display,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 20.sp,
-                            lineHeight = 24.sp,
+                            style = HfTextStyles.SectionTitle,
                             textAlign = TextAlign.Center,
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(HfSpace.Sm))
                         Text(
                             text = "Statements you commit will appear here, " +
                                 "and each one can be undone.",
                             color = HfColors.Secondary,
-                            fontFamily = HfType.Body,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = HfTextStyles.BodySmall,
                             textAlign = TextAlign.Center,
                         )
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(HfSpace.Xl))
                         SecondaryButton(
                             text = "Choose statement file",
                             onClick = launchPicker,
@@ -368,16 +317,17 @@ fun InboxScreen(
                     }
                 } else {
                     SectionCard(
+                        modifier = Modifier.hfEntrance(delayMillis = 120),
                         contentPadding = PaddingValues(
-                            horizontal = 20.dp,
-                            vertical = 4.dp,
+                            horizontal = HfSpace.Xl,
+                            vertical = HfSpace.Xs,
                         ),
                     ) {
                         // Summary figure: what imports have added so far.
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 16.dp)
+                                .padding(vertical = HfSpace.Lg)
                                 .semantics(mergeDescendants = true) {
                                     contentDescription =
                                         "$addedTotal transactions added from " +
@@ -389,28 +339,20 @@ fun InboxScreen(
                                 Text(
                                     text = "Transactions added",
                                     color = HfColors.MutedSlate,
-                                    fontFamily = HfType.Body,
-                                    fontSize = 14.sp,
+                                    style = HfTextStyles.BodySmall,
                                 )
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(HfSpace.Xs))
                                 Text(
                                     text = "$addedTotal",
-                                    style = HfFigureStyles.Serif.copy(
-                                        color = HfColors.Ivory,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 32.sp,
-                                        lineHeight = 36.sp,
-                                    ),
+                                    style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
                                 )
                             }
-                            Spacer(Modifier.width(16.dp))
+                            Spacer(Modifier.width(HfSpace.Lg))
                             Text(
                                 text = "from ${committed.size} committed " +
                                     if (committed.size == 1) "import" else "imports",
                                 color = HfColors.Secondary,
-                                fontFamily = HfType.Body,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
+                                style = HfTextStyles.BodySmall,
                                 textAlign = TextAlign.End,
                             )
                         }
@@ -429,7 +371,7 @@ fun InboxScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(HfSpace.Sm))
             }
         }
     }
@@ -456,7 +398,7 @@ private fun ImportHistoryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 16.dp),
+            .padding(vertical = HfSpace.Lg),
         verticalAlignment = Alignment.Top,
     ) {
         Column(
@@ -470,32 +412,28 @@ private fun ImportHistoryRow(
             Text(
                 text = batch.fileName ?: "$sourceLabel statement",
                 color = HfColors.Ivory,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.Medium,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             Text(
                 text = buildAnnotatedString {
                     append(sourceLabel)
                     if (batch.panMasked != null) {
                         append(" · ")
                         withStyle(
-                            SpanStyle(fontFamily = HfType.Mono, fontSize = 12.sp),
+                            HfTextStyles.MonoCaption.toSpanStyle(),
                         ) {
                             append(batch.panMasked)
                         }
                     }
                     append(" · ${batch.createdAt.instantText()}")
                 },
-                style = HfFigureStyles.Sans.copy(
+                style = HfTextStyles.BodySmall.copy(
+                    fontFeatureSettings = HfTabularFigures,
                     color = HfColors.MutedSlate,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
                 ),
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(HfSpace.Xs))
             Text(
                 text = buildAnnotatedString {
                     withStyle(
@@ -509,30 +447,27 @@ private fun ImportHistoryRow(
                             "${batch.conflictCount} conflict",
                     )
                 },
-                style = HfFigureStyles.Sans.copy(
+                style = HfTextStyles.BodySmall.copy(
+                    fontFeatureSettings = HfTabularFigures,
                     color = HfColors.Secondary,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
                 ),
             )
         }
         if (batch.status == ImportBatchStatus.COMMITTED) {
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(HfSpace.Md))
             Text(
                 text = "Undo",
                 modifier = Modifier
                     .heightIn(min = HfShape.MinTouchTarget)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(HfShape.ControlRadius))
                     .clickable(role = Role.Button, enabled = !busy) { onUndo() }
                     .semantics {
                         contentDescription =
                             "Undo ${batch.fileName ?: sourceLabel} import"
                     }
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(horizontal = HfSpace.Md, vertical = HfSpace.Md),
                 color = if (busy) HfColors.MutedSlate else HfColors.LossRose,
-                fontFamily = HfType.Body,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
+                style = HfTextStyles.Label,
             )
         }
     }

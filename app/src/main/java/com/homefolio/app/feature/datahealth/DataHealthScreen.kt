@@ -50,8 +50,6 @@ import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.dateText
 import com.homefolio.app.ui.state.quantityText
-import java.time.LocalDate
-import java.time.ZoneId
 
 /**
  * Data Health centre: every reason a total, gain or tax figure is less
@@ -398,7 +396,7 @@ private fun HealthRow(
             }
             Spacer(Modifier.width(HfSpace.Md))
             HfIcon(
-                icon = HfIcons.chevron,
+                icon = HfIcons.chevronRight,
                 contentDescription = null,
                 tint = HfColors.MutedSlate,
             )
@@ -540,7 +538,7 @@ fun DataHealthEntryRow(
             }
             Spacer(Modifier.width(HfSpace.Md))
             HfIcon(
-                icon = HfIcons.chevron,
+                icon = HfIcons.chevronRight,
                 contentDescription = null,
                 tint = HfColors.MutedSlate,
             )

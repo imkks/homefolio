@@ -84,20 +84,37 @@ object HfFigureStyles {
 }
 
 /**
- * The type scale: seven steps, two weights in practice (400/500, 600 only
- * for figures and titles), hierarchy from size and colour. Sentence case
- * everywhere; no uppercase tracked labels, no italic, no negative tracking
- * below display size. Figures are serif and tabular — the ledger voice.
- * Colour is left to the call site via [TextStyle.copy].
+ * The type scale: eight steps (40 / 32 / 28 / 20 / 16 / 15 / 14 / 12),
+ * two weights in practice (400/500, 600 only for figures and titles),
+ * hierarchy from size and colour. Sentence case everywhere; no uppercase
+ * tracked labels, no italic, no negative tracking below display size.
+ * Figures are serif and tabular — the ledger voice. [DisplayFigure] is
+ * reserved for the one Summary hero; Detail, Tax and FirstRun heroes use
+ * [FigureLarge] so the Summary figure stays the biggest in the app.
+ * Colour is left to the call site via [TextStyle.copy]. Never set a raw
+ * `fontSize` at a call site — pick the nearest step here instead.
  */
 object HfTextStyles {
-    /** The one big figure on a screen, e.g. net worth. */
+    /** The one big figure on a screen, e.g. net worth. Summary hero only. */
     val DisplayFigure: TextStyle = TextStyle(
         fontFamily = HomefolioSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 40.sp,
         lineHeight = 44.sp,
         letterSpacing = (-0.5).sp,
+        fontFeatureSettings = HfTabularFigures,
+    )
+
+    /**
+     * Hero figure for Detail, Tax and FirstRun screens: one step below
+     * [DisplayFigure], serif and tabular like every ledger figure.
+     */
+    val FigureLarge: TextStyle = TextStyle(
+        fontFamily = HomefolioSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 32.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.25).sp,
         fontFeatureSettings = HfTabularFigures,
     )
 
@@ -176,6 +193,18 @@ object HfTextStyles {
     val MonoCaption: TextStyle = TextStyle(
         fontFamily = HomefolioMono,
         fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontFeatureSettings = HfTabularFigures,
+    )
+
+    /**
+     * Emphasised mono label: chart readouts, axis values that matter,
+     * selected codes. Same size as [MonoCaption], one weight up.
+     */
+    val MonoLabel: TextStyle = TextStyle(
+        fontFamily = HomefolioMono,
+        fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         fontFeatureSettings = HfTabularFigures,

@@ -1,6 +1,5 @@
 package com.homefolio.app.feature.manual
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -8,26 +7,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,11 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -49,16 +40,19 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homefolio.app.data.model.PortfolioData
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
-import com.homefolio.app.ui.components.HfFigureStyles
+import com.homefolio.app.ui.components.HfDialog
+import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
+import com.homefolio.app.ui.components.HfSpace
+import com.homefolio.app.ui.components.HfTabularFigures
+import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.HfType
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.label
@@ -106,12 +100,9 @@ fun FormField(
         Text(
             text = label,
             color = HfColors.Ivory,
-            fontFamily = HfType.Body,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(HfSpace.Sm))
         OutlinedTextField(
             value = value,
             onValueChange = { newValue ->
@@ -124,9 +115,12 @@ fun FormField(
                         text = hint,
                         color = HfColors.MutedSlate,
                         style = if (numeric) {
-                            HfFigureStyles.Sans.copy(fontSize = 16.sp)
+                            HfTextStyles.CardTitle.copy(
+                                fontWeight = FontWeight.Normal,
+                                fontFeatureSettings = HfTabularFigures,
+                            )
                         } else {
-                            TextStyle(fontFamily = HfType.Body, fontSize = 16.sp)
+                            HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Normal)
                         },
                     )
                 }
@@ -135,13 +129,13 @@ fun FormField(
             isError = showError,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             textStyle = if (numeric) {
-                HfFigureStyles.Sans.copy(fontSize = 16.sp, color = HfColors.Ivory)
-            } else {
-                TextStyle(
-                    fontFamily = HfType.Body,
-                    fontSize = 16.sp,
+                HfTextStyles.CardTitle.copy(
+                    fontWeight = FontWeight.Normal,
+                    fontFeatureSettings = HfTabularFigures,
                     color = HfColors.Ivory,
                 )
+            } else {
+                HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Normal, color = HfColors.Ivory)
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -150,7 +144,7 @@ fun FormField(
                     contentDescription = label +
                         if (showError) ". Error: $errorText" else ""
                 },
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(HfShape.ControlRadius),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = HfColors.Background,
                 unfocusedContainerColor = HfColors.Background,
@@ -172,15 +166,12 @@ fun FormField(
             Text(
                 text = note,
                 modifier = Modifier
-                    .padding(top = 8.dp)
+                    .padding(top = HfSpace.Sm)
                     .semantics {
                         if (showError) liveRegion = LiveRegionMode.Assertive
                     },
                 color = if (showError) HfColors.LossRose else HfColors.MutedSlate,
-                style = HfFigureStyles.Sans.copy(
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                ),
+                style = HfTextStyles.Caption.copy(fontFeatureSettings = HfTabularFigures),
             )
         }
     }
@@ -195,22 +186,19 @@ fun <T> ChoiceChips(
     onSelect: (T) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
         Text(
             text = label,
             color = HfColors.Ivory,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
         )
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Sm),
         ) {
             options.forEach { (value, text) ->
                 val isSelected = value == selected
-                val shape = RoundedCornerShape(12.dp)
+                val shape = RoundedCornerShape(HfShape.ControlRadius)
                 Row(
                     modifier = Modifier
                         .heightIn(min = HfShape.MinTouchTarget)
@@ -238,12 +226,16 @@ fun <T> ChoiceChips(
                             contentDescription = "$label: $text" +
                                 if (isSelected) ", selected" else ""
                         }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (isSelected) {
-                        CheckIcon()
-                        Spacer(Modifier.width(8.dp))
+                        HfIcon(
+                            icon = HfIcons.check,
+                            contentDescription = null,
+                            tint = HfColors.Champagne,
+                        )
+                        Spacer(Modifier.width(HfSpace.Sm))
                     }
                     Text(
                         text = text,
@@ -252,13 +244,11 @@ fun <T> ChoiceChips(
                         } else {
                             HfColors.Secondary
                         },
-                        fontFamily = HfType.Body,
-                        fontWeight = if (isSelected) {
+                        style = HfTextStyles.Label.copy(fontWeight = if (isSelected) {
                             FontWeight.SemiBold
                         } else {
                             FontWeight.Normal
-                        },
-                        fontSize = 14.sp,
+                        }),
                     )
                 }
             }
@@ -276,67 +266,21 @@ private fun FormDialog(
     content: @Composable () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    AlertDialog(
+    HfDialog(
         onDismissRequest = onDismiss,
-        containerColor = HfColors.Raised,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DoubleArchMark(modifier = Modifier.size(width = 24.dp, height = 28.dp))
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = title,
-                    modifier = Modifier.semantics { heading() },
-                    color = HfColors.Ivory,
-                    fontFamily = HfType.Display,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 22.sp,
-                    lineHeight = 28.sp,
-                )
-            }
+        title = title,
+        confirmText = confirmText,
+        onConfirm = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onConfirm()
         },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) { content() }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onConfirm()
-                },
-                enabled = confirmEnabled,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    confirmText,
-                    color = if (confirmEnabled) {
-                        HfColors.Champagne
-                    } else {
-                        HfColors.MutedSlate
-                    },
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-            ) {
-                Text(
-                    "Cancel",
-                    color = HfColors.Secondary,
-                    fontFamily = HfType.Body,
-                    fontSize = 15.sp,
-                )
-            }
-        },
-    )
+        confirmEnabled = confirmEnabled,
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+        ) { content() }
+    }
 }
 
 @Composable
@@ -350,17 +294,15 @@ private fun FormNote(text: String) {
             modifier = Modifier
                 .width(4.dp)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(2.dp))
+                .clip(RoundedCornerShape(HfShape.PillRadius))
                 .background(HfColors.Champagne),
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(HfSpace.Md))
         Text(
             text = text,
             modifier = Modifier.weight(1f),
             color = HfColors.Secondary,
-            fontFamily = HfType.Body,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            style = HfTextStyles.BodySmall,
         )
     }
 }
@@ -373,12 +315,9 @@ private fun FormSection(title: String) {
             text = title,
             modifier = Modifier.semantics { heading() },
             color = HfColors.Ivory,
-            fontFamily = HfType.Display,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 17.sp,
-            lineHeight = 24.sp,
+            style = HfTextStyles.Figure,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(HfSpace.Sm))
         Hairline()
     }
 }
@@ -928,10 +867,7 @@ fun TransactionFormDialog(
         Text(
             text = holdingName,
             color = HfColors.Ivory,
-            fontFamily = HfType.Display,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 20.sp,
-            lineHeight = 24.sp,
+            style = HfTextStyles.SectionTitle,
         )
         ChoiceChips(
             label = "Transaction type",
@@ -958,13 +894,11 @@ fun TransactionFormDialog(
                         "entered as 1:10."
                 },
                 color = HfColors.Secondary,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.BodySmall,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(HfSpace.Md),
                 verticalAlignment = Alignment.Top,
             ) {
                 FormField(
@@ -987,10 +921,7 @@ fun TransactionFormDialog(
                     text = ":",
                     modifier = Modifier.padding(top = 48.dp),
                     color = HfColors.MutedSlate,
-                    fontFamily = HfType.Body,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
+                    style = HfTextStyles.SectionTitle.copy(fontFamily = HfType.Body),
                 )
                 FormField(
                     value = denominatorText,
@@ -1039,9 +970,7 @@ fun TransactionFormDialog(
                     liveRegion = LiveRegionMode.Polite
                 },
                 color = if (preview != null) HfColors.Champagne else HfColors.LossRose,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.BodySmall,
             )
         } else {
             FormField(
@@ -1094,58 +1023,9 @@ fun TransactionFormDialog(
                     liveRegion = LiveRegionMode.Assertive
                 },
                 color = HfColors.LossRose,
-                fontFamily = HfType.Body,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = HfTextStyles.BodySmall,
             )
         }
     }
 }
 
-// ------------------------------------------------- local thin-line marks
-
-/** Signature double arch with a champagne lamp dot, drawn locally. */
-@Composable
-private fun DoubleArchMark(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val stroke = 2.dp.toPx()
-        fun arch(inset: Float, color: Color) {
-            val path = Path().apply {
-                moveTo(inset, size.height - stroke)
-                lineTo(inset, size.height * 0.44f)
-                quadraticTo(inset, inset, size.width / 2f, inset)
-                quadraticTo(size.width - inset, inset, size.width - inset, size.height * 0.44f)
-                lineTo(size.width - inset, size.height - stroke)
-            }
-            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
-        }
-        arch(stroke, HfColors.Champagne)
-        arch(size.width * 0.18f, HfColors.Hairline)
-        drawCircle(
-            color = HfColors.Champagne,
-            radius = 3.dp.toPx(),
-            center = Offset(size.width / 2f, size.height * 0.60f),
-        )
-    }
-}
-
-@Composable
-private fun CheckIcon() {
-    Canvas(modifier = Modifier.size(16.dp)) {
-        val stroke = 1.5.dp.toPx()
-        drawLine(
-            color = HfColors.Champagne,
-            start = Offset(size.width * 0.16f, size.height * 0.54f),
-            end = Offset(size.width * 0.42f, size.height * 0.78f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = HfColors.Champagne,
-            start = Offset(size.width * 0.42f, size.height * 0.78f),
-            end = Offset(size.width * 0.84f, size.height * 0.24f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
-}

@@ -196,10 +196,32 @@ object HfIcons {
         circle(7.5f, 17f, 2.2f)
     }
 
+    /** Right-pointing chevron: this row goes somewhere. */
     val chevron: ImageVector = hfIcon("chevron") {
         moveTo(9f, 5f)
         lineTo(16f, 12f)
         lineTo(9f, 19f)
+    }
+
+    /** Same mark as [chevron], named for call sites that pair it with [chevronDown]. */
+    val chevronRight: ImageVector = chevron
+
+    /** Down-pointing chevron: this row expands in place. */
+    val chevronDown: ImageVector = hfIcon("chevronDown") {
+        moveTo(5f, 9f)
+        lineTo(12f, 16f)
+        lineTo(19f, 9f)
+    }
+
+    /** Quiet warning: an arch-topped marker with a dot, never a filled triangle. */
+    val alert: ImageVector = hfIcon("alert") {
+        moveTo(12f, 4f)
+        lineTo(20.5f, 19f)
+        horizontalLineTo(3.5f)
+        close()
+        moveTo(12f, 10f)
+        verticalLineTo(14.5f)
+        circle(12f, 17.2f, 0.9f)
     }
 
     val check: ImageVector = hfIcon("check") {
