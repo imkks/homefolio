@@ -107,3 +107,46 @@ proven by code audit + unit tests + a successful assemble, not by an
 on-device launch. First on-device check: fresh install should reach
 first-run with no biometric prompt; an upgraded install with existing data
 should reach Summary (or the lock screen if app lock was enabled).
+
+## v0.3.4 file-picker crash (27 Dec 2026) — fixed in v0.3.5
+
+**Symptom:** tapping statement import crashed instantly:
+`IllegalArgumentException: Can only use lower 16 bits for requestCode`
+at `FragmentActivity.checkForValidRequestCode`, via
+`ActivityResultRegistry` launch from
+`InboxScreen.StatementImportHost` (line 105). First real on-device tap
+of a file picker; import had only ever been unit-tested with fixtures.
+
+**Proven root cause (dependency + bytecode inspection):**
+- `MainActivity : FragmentActivity()` (required for BiometricPrompt).
+- No fragment dependency was declared anywhere. `androidx.biometric:biometric:1.1.0`'s
+  POM depends on `androidx.fragment:fragment:1.2.5` (2020), and that was
+  the only fragment in the resolved graph / Gradle cache.
+- `androidx.activity:activity:1.9.3`'s `ActivityResultRegistry.generateRandomNumber()`
+  returns `65536 + Random.nextInt(2147418112)` — request codes are
+  **always** above 0xFFFF, by design, to avoid colliding with fragment
+  request codes.
+- Fragment 1.2.5's `FragmentActivity.startActivityForResult` (javap-verified)
+  calls `checkForValidRequestCode`, which throws for any code > 0xFFFF.
+  It predates ActivityResultRegistry cooperation (added in fragment 1.3).
+- Result: **every** `rememberLauncherForActivityResult` launch crashed —
+  statement import (`InboxScreen.kt`), backup export + restore and
+  first-run restore (`BackupSection.kt`, 3 launchers). 4 launcher sites,
+  all affected, all fixed by the same dependency change.
+
+**Why tests didn't catch it:** 358 unit tests, none launches an
+ActivityResultLauncher or instantiates FragmentActivity; no Robolectric
+in the project. The version skew (activity 1.9.3 vs fragment 1.2.5) was
+invisible until a picker was tapped on hardware.
+
+**Fix (v0.3.5 / versionCode 10):** explicit
+`androidx.fragment:fragment-ktx:1.8.5` (aligns with activity 1.9.3,
+lifecycle 2.8.7, compileSdk 35), declared in `gradle/libs.versions.toml`
++ `app/build.gradle.kts` with warning comments. Biometric stays 1.1.0
+(no newer stable); it works against fragment 1.8.5. No reflection, no
+`startActivityForResult` override. Regression guard:
+`FragmentVersionRegressionTest` fails if the explicit fragment
+dependency is removed or downgraded below 1.6.
+
+**Not yet verified:** the picker itself still needs an on-device tap
+(import, backup export, backup restore) — compile + unit tests only.
