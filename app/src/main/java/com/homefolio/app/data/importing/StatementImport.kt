@@ -1,7 +1,6 @@
 package com.homefolio.app.data.importing
 
 import com.homefolio.app.data.mapper.ImportIdentityResolver
-import com.homefolio.app.data.mapper.IngestLedgerMapper
 import com.homefolio.app.data.mapper.MappingContext
 import com.homefolio.app.data.model.PortfolioData
 import com.homefolio.ingest.CasTextParsers
@@ -143,7 +142,9 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
             }
             ExistingTransaction(
                 id = event.id.toString(),
-                source = sourceKindOf(event.meta.dedupKey),
+                // Source is not recoverable from the dedup key; the
+                // fingerprint match is what near-match rules rely on.
+                source = SourceKind.UNKNOWN,
                 instrument = InstrumentRef(
                     isin = instrument?.isin,
                     symbol = instrument?.symbol,
@@ -168,9 +169,6 @@ private data class Quad(
     val price: java.math.BigDecimal?,
     val amount: java.math.BigDecimal?,
 )
-
-/** Best-effort source for near-match rules; fingerprint match is primary. */
-private fun sourceKindOf(dedupKey: String?): SourceKind = SourceKind.UNKNOWN
 
 /** Last four PAN digits from any masked form (XXXXX1234F, ••••••4821). */
 internal fun maskedPanSuffix(masked: String?): String? =

@@ -41,7 +41,7 @@ are `BigDecimal`; the only `Double` in the module is the solved XIRR *rate*.
 | API | Use |
 |---|---|
 | `AppendOnlyLedger(initial)` · `append/appendAll → AppendResult` | ingest writes here; check `Appended/Duplicate/Rejected(reason)` |
-| `ledger.events` / `ledger.effectiveEvents(asOf?)` / `isReversed(id)` | audit vs effective view |
+| `ledger.events` / `isReversed(id)` | audit view / reversal check |
 | `HoldingsProjector.project(events, asOf?, scope) → ProjectionResult` | the one projection entry point |
 | `ProjectionResult.holdings: List<Holding>` | qty, `investedKnown`, `unknownCostQuantity`, `totalInvested?`, `avgCost?`, open `lots`, `quality` |
 | `ProjectionResult.realizedGains: List<RealizedGain>` | per-sell proceeds/cost/gain + `LotConsumption`s (acquiredDate, holdingDays, costBasis?, gain?) — tax input |

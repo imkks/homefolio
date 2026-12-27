@@ -63,12 +63,6 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE archived_at IS NULL ORDER BY label ASC")
     fun observeActive(): Flow<List<AccountEntity>>
 
-    @Query(
-        "SELECT * FROM accounts WHERE person_id = :personId AND archived_at IS NULL " +
-            "ORDER BY label ASC",
-    )
-    fun observeActiveByPerson(personId: UUID): Flow<List<AccountEntity>>
-
     @Query("SELECT * FROM accounts WHERE id = :id")
     suspend fun getById(id: UUID): AccountEntity?
 
@@ -104,20 +98,6 @@ interface InstrumentDao {
 
     @Query("SELECT * FROM instruments WHERE id = :id")
     suspend fun getById(id: UUID): InstrumentEntity?
-
-    /** Identity lookup for import matching: ISIN wins when present. */
-    @Query("SELECT * FROM instruments WHERE isin = :isin")
-    suspend fun findByIsin(isin: String): InstrumentEntity?
-
-    @Query(
-        "SELECT * FROM instruments WHERE asset_class = :assetClass AND scheme_code = :schemeCode",
-    )
-    suspend fun findBySchemeCode(assetClass: String, schemeCode: String): List<InstrumentEntity>
-
-    @Query(
-        "SELECT * FROM instruments WHERE asset_class = :assetClass AND symbol = :symbol",
-    )
-    suspend fun findBySymbol(assetClass: String, symbol: String): List<InstrumentEntity>
 
     /**
      * ABORT on conflict: a duplicate ISIN means the caller should have
@@ -173,38 +153,6 @@ interface PriceDao {
         currency: String,
     )
 
-    /** Latest observation for one instrument across sources (newest as-of, then newest fetch). */
-    @Query(
-        "SELECT * FROM prices WHERE instrument_id = :instrumentId " +
-            "ORDER BY as_of DESC, fetched_at DESC LIMIT 1",
-    )
-    fun observeLatest(instrumentId: UUID): Flow<PriceEntity?>
-
-    /**
-     * Latest-as-of rows for every instrument. Ties across sources on the
-     * same as-of date return multiple rows; the repository picks the
-     * winner (newest fetched_at / source priority, mirroring
-     * core:feeds PriceCache.bestFor). A missing instrument here means
-     * "no price" — valuation must be NULL, never cost or zero.
-     */
-    @Query(
-        """
-        SELECT p.* FROM prices p
-        WHERE p.as_of = (SELECT MAX(as_of) FROM prices WHERE instrument_id = p.instrument_id)
-        """,
-    )
-    fun observeLatestForAll(): Flow<List<PriceEntity>>
-
-    /** Price history for one instrument, newest first (charts, TWR periods). */
-    @Query(
-        "SELECT * FROM prices WHERE instrument_id = :instrumentId " +
-            "ORDER BY as_of DESC, fetched_at DESC",
-    )
-    fun observeHistory(instrumentId: UUID): Flow<List<PriceEntity>>
-
-    @Query("SELECT COUNT(*) FROM prices")
-    suspend fun count(): Int
-
     /** All observations; repository derives latest + previous per instrument. */
     @Query("SELECT * FROM prices ORDER BY instrument_id ASC, as_of ASC, fetched_at ASC")
     fun observeAll(): Flow<List<PriceEntity>>
@@ -237,12 +185,6 @@ interface RequestLogDao {
 
     @Query("SELECT * FROM request_log ORDER BY timestamp DESC, id DESC LIMIT :limit")
     fun observeRecent(limit: Int): Flow<List<RequestLogEntity>>
-
-    @Query(
-        "SELECT * FROM request_log WHERE source = :source " +
-            "ORDER BY timestamp DESC, id DESC LIMIT :limit",
-    )
-    fun observeRecentForSource(source: String, limit: Int): Flow<List<RequestLogEntity>>
 
     @Query("SELECT COALESCE(SUM(response_bytes), 0) FROM request_log")
     suspend fun totalResponseBytes(): Long
@@ -295,13 +237,6 @@ interface ImportDao {
 
     @Query("SELECT * FROM imports WHERE id = :id")
     suspend fun getById(id: UUID): ImportEntity?
-
-    /** "You already imported this file" check by content hash. */
-    @Query("SELECT * FROM imports WHERE file_hash = :fileHash ORDER BY committed_at DESC")
-    suspend fun findByFileHash(fileHash: String): List<ImportEntity>
-
-    @Query("SELECT * FROM import_items WHERE import_id = :importId ORDER BY source_row ASC")
-    suspend fun itemsForImport(importId: UUID): List<ImportItemEntity>
 
     /** One-shot snapshots of every batch/item, for encrypted backup export. */
     @Query("SELECT * FROM imports ORDER BY committed_at ASC")

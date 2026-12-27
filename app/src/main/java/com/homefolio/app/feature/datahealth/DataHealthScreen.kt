@@ -2,7 +2,6 @@ package com.homefolio.app.feature.datahealth
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -134,8 +134,7 @@ fun DataHealthScreen(
                     "totals still leave unknown values out.",
                 modifier = Modifier
                     .fillMaxSize()
-                    .hfEntrance()
-                    .padding(horizontal = HfShape.PageMargin),
+                    .hfEntrance(),
                 actionLabel = "Back",
                 onAction = onBack,
             )
@@ -146,15 +145,13 @@ fun DataHealthScreen(
                     "anything missing or stale will be listed here.",
                 modifier = Modifier
                     .fillMaxSize()
-                    .hfEntrance()
-                    .padding(horizontal = HfShape.PageMargin),
+                    .hfEntrance(),
             )
 
             report.isAllClear -> Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .hfEntrance()
-                    .padding(horizontal = HfShape.PageMargin),
+                    .hfEntrance(),
             ) {
                 EmptyState(
                     title = "Nothing needs attention",
@@ -162,19 +159,28 @@ fun DataHealthScreen(
                         "cost and a current price, and no duplicates or " +
                         "missing identifiers were found.",
                 )
-                HealthFooter(isSample = report.isSample)
+                Column(
+                    modifier = Modifier.padding(
+                        horizontal = HfShape.PageMargin,
+                    ),
+                ) {
+                    HealthFooter(isSample = report.isSample)
+                }
             }
 
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     horizontal = HfShape.PageMargin,
-                    vertical = HfSpace.Md,
+                    vertical = HfSpace.Xl,
                 ),
-                verticalArrangement = Arrangement.spacedBy(HfSpace.Xl),
             ) {
                 item(key = "hero") {
-                    HeroCard(modifier = Modifier.hfEntrance()) {
+                    HeroCard(
+                        modifier = Modifier
+                            .hfEntrance()
+                            .padding(bottom = HfSpace.SectionGap),
+                    ) {
                         Text(
                             text = "Things to review · ${state.scopeName(data, scope)}",
                             style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
@@ -246,9 +252,19 @@ fun DataHealthScreen(
                 report.groups.forEachIndexed { groupIndex, group ->
                     item(key = "group:${group.kind.name}") {
                         Column(
-                            modifier = Modifier.hfEntrance(
-                                delayMillis = (40 * (groupIndex + 1)).coerceAtMost(160),
-                            ),
+                            modifier = Modifier
+                                .hfEntrance(
+                                    delayMillis = (40 * (groupIndex + 1)).coerceAtMost(160),
+                                )
+                                .padding(
+                                    start = HfSpace.Xl,
+                                    end = HfSpace.Xl,
+                                    top = if (groupIndex == 0) {
+                                        0.dp
+                                    } else {
+                                        HfSpace.SectionGap
+                                    },
+                                ),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -278,14 +294,14 @@ fun DataHealthScreen(
                                     textAlign = TextAlign.End,
                                 )
                             }
-                            Spacer(Modifier.height(HfSpace.Xs))
+                            Spacer(Modifier.height(HfSpace.Md))
                             Text(
                                 text = group.kind.explanation,
                                 style = HfTextStyles.BodySmall.copy(
                                     color = HfColors.Secondary,
                                 ),
                             )
-                            Spacer(Modifier.height(HfSpace.Sm))
+                            Spacer(Modifier.height(HfSpace.Md))
                             Hairline()
                         }
                     }
@@ -308,7 +324,11 @@ fun DataHealthScreen(
                 }
 
                 item(key = "footer") {
-                    HealthFooter(isSample = report.isSample)
+                    Column(
+                        modifier = Modifier.padding(top = HfSpace.SectionGap),
+                    ) {
+                        HealthFooter(isSample = report.isSample)
+                    }
                 }
             }
         }
@@ -352,11 +372,14 @@ private fun HealthRow(
         item.fixHint,
     ).joinToString(". ")
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = HfSpace.Xl),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = HfShape.MinTouchTarget)
                 .clip(RoundedCornerShape(HfShape.ControlRadius))
                 .clickable(role = Role.Button) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -378,7 +401,7 @@ private fun HealthRow(
                         style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                     )
                 }
-                Spacer(Modifier.height(HfSpace.Xs))
+                Spacer(Modifier.height(HfSpace.Sm))
                 Text(
                     text = item.detail,
                     style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
@@ -392,7 +415,7 @@ private fun HealthRow(
                         style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                     )
                 }
-                Spacer(Modifier.height(HfSpace.Xs))
+                Spacer(Modifier.height(HfSpace.Md))
                 Text(
                     text = item.fixHint,
                     style = HfTextStyles.BodySmall.copy(
@@ -405,6 +428,7 @@ private fun HealthRow(
             HfIcon(
                 icon = HfIcons.chevronRight,
                 contentDescription = null,
+                modifier = Modifier.offset(y = (-3).dp),
                 tint = HfColors.MutedSlate,
             )
         }
@@ -414,7 +438,9 @@ private fun HealthRow(
 
 @Composable
 private fun HealthFooter(isSample: Boolean) {
-    Column(modifier = Modifier.padding(vertical = HfSpace.Sm)) {
+    // Xl here plus the caller's 20dp page margin puts the arch mark on
+    // the same 40dp edge as the hero text and the group rows.
+    Column(modifier = Modifier.padding(horizontal = HfSpace.Xl)) {
         Row(verticalAlignment = Alignment.Top) {
             ArchMark(modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(HfSpace.Md))
@@ -426,7 +452,6 @@ private fun HealthFooter(isSample: Boolean) {
                 style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
             )
         }
-        Spacer(Modifier.height(HfSpace.Sm))
     }
 }
 
@@ -547,6 +572,7 @@ fun DataHealthEntryRow(
             HfIcon(
                 icon = HfIcons.chevronRight,
                 contentDescription = null,
+                modifier = Modifier.offset(y = (-3).dp),
                 tint = HfColors.MutedSlate,
             )
         }

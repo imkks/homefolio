@@ -125,12 +125,8 @@ data class DataHealthItem(
      *  An amount for privacy purposes: mask it when amounts are hidden. */
     val quantityAffected: BigDecimal? = null,
     val quantityTotal: BigDecimal? = null,
-    /** Open lots affected, where that is the natural count. */
-    val lotCount: Int? = null,
     /** Price date for stale items; null when the price has no date. */
     val priceAsOf: LocalDate? = null,
-    /** Age of the price in days; negative means future-dated. */
-    val priceAgeDays: Long? = null,
     /** Entry date for duplicate clusters; null when unknown. */
     val eventDate: LocalDate? = null,
     /** Entries in a duplicate cluster. */
@@ -234,9 +230,7 @@ object DataHealth {
             fixHint: String,
             quantityAffected: BigDecimal? = null,
             quantityTotal: BigDecimal? = null,
-            lotCount: Int? = null,
             priceAsOf: LocalDate? = null,
-            priceAgeDays: Long? = null,
         ): DataHealthItem = DataHealthItem(
             id = "${kind.name}:${holdingIdOf(holding)}:${holding.key.personId}",
             kind = kind,
@@ -249,9 +243,7 @@ object DataHealth {
             accountId = holding.key.accountId,
             quantityAffected = quantityAffected,
             quantityTotal = quantityTotal,
-            lotCount = lotCount,
             priceAsOf = priceAsOf,
-            priceAgeDays = priceAgeDays,
         )
 
         val items = mutableListOf<DataHealthItem>()
@@ -304,7 +296,6 @@ object DataHealth {
                             "$undatedLots lots have no purchase date."
                         },
                         fixHint = "Open the holding and edit the entry to add its date.",
-                        lotCount = undatedLots,
                     ),
                     holding,
                     incomplete = true,
@@ -357,7 +348,6 @@ object DataHealth {
                                 },
                                 fixHint = "Refresh prices from Summary.",
                                 priceAsOf = quote.asOfDate,
-                                priceAgeDays = ageDays,
                             ),
                             holding,
                             incomplete = false,

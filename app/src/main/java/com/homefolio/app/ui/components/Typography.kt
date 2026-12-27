@@ -57,16 +57,6 @@ val HomefolioMono: FontFamily = FontFamily(
 const val HfTabularFigures: String = "tnum"
 
 /**
- * Ready-made figure styles: family + tabular numbers, size/weight/colour left
- * to the call site via [TextStyle.copy]. Prefer these over hand-rolling
- * `fontFeatureSettings = "tnum"` so the feature string lives in one place.
- *
- * ```
- * Text(amount, style = HfFigureStyles.Serif.copy(
- *     fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = HfColors.Ivory))
- * ```
- */
-/**
  * One line-box rule for every style in the app: no legacy font padding and
  * the first/last line trimmed to the font's own ascent/descent, so a text's
  * box is its glyphs, not glyphs plus air. This is what makes label/figure
@@ -83,32 +73,6 @@ internal val HfLineHeightStyle: LineHeightStyle = LineHeightStyle(
     trim = LineHeightStyle.Trim.Both,
 )
 
-object HfFigureStyles {
-    /** Hero amounts and holding values. */
-    val Serif: TextStyle = TextStyle(
-        fontFamily = HomefolioSerif,
-        fontFeatureSettings = HfTabularFigures,
-        platformStyle = HfPlatformTextStyle,
-        lineHeightStyle = HfLineHeightStyle,
-    )
-
-    /** Inline amounts, table cells, percentages in body text. */
-    val Sans: TextStyle = TextStyle(
-        fontFamily = HomefolioSans,
-        fontFeatureSettings = HfTabularFigures,
-        platformStyle = HfPlatformTextStyle,
-        lineHeightStyle = HfLineHeightStyle,
-    )
-
-    /** Codes and labels with digits (ISINs, folio numbers, dates). */
-    val Mono: TextStyle = TextStyle(
-        fontFamily = HomefolioMono,
-        fontFeatureSettings = HfTabularFigures,
-        platformStyle = HfPlatformTextStyle,
-        lineHeightStyle = HfLineHeightStyle,
-    )
-}
-
 /**
  * The type scale: eight steps (36 / 28 / 24 / 18 / 15 / 14 / 13 / 12,
  * mono 11.5), two weights in practice (400/500, 600 only for figures and
@@ -120,6 +84,14 @@ object HfFigureStyles {
  * stays the biggest in the app. Colour is left to the call site via
  * [TextStyle.copy]. Never set a raw `fontSize` at a call site — pick the
  * nearest step here instead.
+ *
+ * Roles, so adjacent steps are not interchangeable: [Body] 14 is the
+ * primary reading size (paragraphs, ledger labels); [BodySmall] 13 is
+ * the dense/list body — de facto the most-used style — for supporting
+ * lines and dense rows, not a smaller paragraph; [CardTitle] 15 SemiBold
+ * is every row/card title, always SemiBold (never overridden to Medium,
+ * which made the same role weigh differently per screen). Tabular
+ * numerals are on in every style, not opt-in per figure.
  *
  * v0.3.4: the whole scale came down one notch after v0.3.3 felt oversized
  * on device. The unslop migration had collapsed the old hand-rolled
@@ -163,6 +135,7 @@ object HfTextStyles {
         fontWeight = FontWeight.SemiBold,
         fontSize = 24.sp,
         lineHeight = 28.sp,
+        fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
@@ -173,34 +146,40 @@ object HfTextStyles {
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
         lineHeight = 22.sp,
+        fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
 
-    /** Row and card titles in the interface voice. */
+    /** Row and card titles in the interface voice. Always SemiBold. */
     val CardTitle: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 20.sp,
+        fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
 
+    /** Primary reading size: paragraphs and ledger-row labels. */
     val Body: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
+        fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
 
+    /** Dense/list body: supporting lines and dense rows (de facto body). */
     val BodySmall: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 18.sp,
+        fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
@@ -211,6 +190,7 @@ object HfTextStyles {
         fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
         lineHeight = 18.sp,
+        fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
@@ -220,6 +200,7 @@ object HfTextStyles {
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
+        fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
@@ -257,17 +238,4 @@ object HfTextStyles {
         lineHeightStyle = HfLineHeightStyle,
     )
 
-    /**
-     * Emphasised mono label: chart readouts, axis values that matter,
-     * selected codes. Same size as [MonoCaption], one weight up.
-     */
-    val MonoLabel: TextStyle = TextStyle(
-        fontFamily = HomefolioMono,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.5.sp,
-        lineHeight = 16.sp,
-        fontFeatureSettings = HfTabularFigures,
-        platformStyle = HfPlatformTextStyle,
-        lineHeightStyle = HfLineHeightStyle,
-    )
 }

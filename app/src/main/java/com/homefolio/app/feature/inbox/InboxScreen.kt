@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,8 +65,8 @@ import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.components.SecondaryButton
+import com.homefolio.app.ui.components.SectionBlock
 import com.homefolio.app.ui.components.SectionCard
-import com.homefolio.app.ui.components.SectionTitle
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.ImportPhase
@@ -129,40 +130,49 @@ fun StatementImportHost(
                     color = HfColors.Secondary,
                     style = HfTextStyles.BodySmall,
                 )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = {
-                        Text(
-                            text = "PDF password",
-                            style = HfTextStyles.BodySmall,
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(HfShape.ControlRadius),
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = HfColors.Background,
-                        unfocusedContainerColor = HfColors.Background,
-                        focusedTextColor = HfColors.Ivory,
-                        unfocusedTextColor = HfColors.Ivory,
-                        focusedBorderColor = HfColors.Champagne,
-                        unfocusedBorderColor = HfColors.Hairline,
-                        focusedLabelColor = HfColors.Champagne,
-                        unfocusedLabelColor = HfColors.MutedSlate,
-                        cursorColor = HfColors.Champagne,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+                    Text(
+                        text = "PDF password",
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.Label.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        singleLine = true,
+                        textStyle = HfTextStyles.CardTitle.copy(
+                            fontWeight = FontWeight.Normal,
+                            color = HfColors.Ivory,
+                        ),
+                        shape = RoundedCornerShape(HfShape.ControlRadius),
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = HfColors.Background,
+                            unfocusedContainerColor = HfColors.Background,
+                            focusedTextColor = HfColors.Ivory,
+                            unfocusedTextColor = HfColors.Ivory,
+                            focusedBorderColor = HfColors.Champagne,
+                            unfocusedBorderColor = HfColors.Hairline,
+                            focusedLabelColor = HfColors.Champagne,
+                            unfocusedLabelColor = HfColors.MutedSlate,
+                            cursorColor = HfColors.Champagne,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                        .semantics { contentDescription = "PDF password" },
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .offset(x = (-12).dp)
                         .heightIn(min = HfShape.MinTouchTarget)
                         .clip(RoundedCornerShape(HfShape.ControlRadius))
                         .clickable(role = Role.Checkbox) {
@@ -236,12 +246,9 @@ fun InboxScreen(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
-                verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+                verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
             ) {
-                HeroCard(
-                    modifier = Modifier.hfEntrance(),
-                    contentPadding = PaddingValues(HfSpace.Xl),
-                ) {
+                HeroCard(modifier = Modifier.hfEntrance()) {
                     ArchMark(modifier = Modifier.size(36.dp))
                     Spacer(Modifier.height(HfSpace.Lg))
                     Text(
@@ -282,102 +289,99 @@ fun InboxScreen(
                     }
                 }
 
-                SectionTitle(
-                    "Import history",
-                    modifier = Modifier.hfEntrance(delayMillis = 80),
-                )
-                if (batches.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .hfEntrance(delayMillis = 120)
-                            .padding(vertical = HfSpace.Xxl),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        ArchMark(modifier = Modifier.size(44.dp))
-                        Spacer(Modifier.height(HfSpace.Lg))
-                        Text(
-                            text = "No imports yet",
-                            color = HfColors.Ivory,
-                            style = HfTextStyles.SectionTitle,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(HfSpace.Sm))
-                        Text(
-                            text = "Statements you commit will appear here, " +
-                                "and each one can be undone.",
-                            color = HfColors.Secondary,
-                            style = HfTextStyles.BodySmall,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(HfSpace.Xl))
-                        SecondaryButton(
-                            text = "Choose statement file",
-                            onClick = launchPicker,
-                            enabled = !importState.busy,
-                        )
-                    }
-                } else {
-                    SectionCard(
-                        modifier = Modifier.hfEntrance(delayMillis = 120),
-                        contentPadding = PaddingValues(
-                            horizontal = HfSpace.Xl,
-                            vertical = HfSpace.Xs,
-                        ),
-                    ) {
-                        // Summary figure: what imports have added so far.
-                        Row(
+                SectionBlock("Import history") {
+                    if (batches.isEmpty()) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = HfSpace.Lg)
-                                .semantics(mergeDescendants = true) {
-                                    contentDescription =
-                                        "$addedTotal transactions added from " +
-                                        "${committed.size} committed imports"
-                                },
+                                .hfEntrance(delayMillis = 120)
+                                .padding(vertical = HfSpace.Xxl),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .alignBy(LastBaseline),
-                            ) {
-                                Text(
-                                    text = "Transactions added",
-                                    color = HfColors.MutedSlate,
-                                    style = HfTextStyles.BodySmall,
-                                )
-                                Spacer(Modifier.height(HfSpace.Xs))
-                                Text(
-                                    text = "$addedTotal",
-                                    style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
-                                )
-                            }
-                            Spacer(Modifier.width(HfSpace.Lg))
+                            ArchMark(modifier = Modifier.size(44.dp))
+                            Spacer(Modifier.height(HfSpace.Lg))
                             Text(
-                                text = "from ${committed.size} committed " +
-                                    if (committed.size == 1) "import" else "imports",
-                                modifier = Modifier.alignBy(LastBaseline),
+                                text = "No imports yet",
+                                color = HfColors.Ivory,
+                                style = HfTextStyles.SectionTitle,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            Text(
+                                text = "Statements you commit will appear here, " +
+                                    "and each one can be undone.",
                                 color = HfColors.Secondary,
                                 style = HfTextStyles.BodySmall,
-                                textAlign = TextAlign.End,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(HfSpace.Xl))
+                            SecondaryButton(
+                                text = "Choose statement file",
+                                onClick = launchPicker,
+                                enabled = !importState.busy,
                             )
                         }
-                        batches.forEach { batch ->
-                            Hairline()
-                            ImportHistoryRow(
-                                batch = batch,
-                                busy = importState.busy,
-                                onUndo = {
-                                    haptics.performHapticFeedback(
-                                        HapticFeedbackType.LongPress,
+                    } else {
+                        SectionCard(
+                            modifier = Modifier.hfEntrance(delayMillis = 120),
+                            contentPadding = PaddingValues(
+                                horizontal = HfSpace.Xl,
+                                vertical = HfSpace.Sm,
+                            ),
+                        ) {
+                            // Summary figure: what imports have added so far.
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = HfSpace.Md)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription =
+                                            "$addedTotal transactions added from " +
+                                            "${committed.size} committed imports"
+                                    },
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .alignBy(LastBaseline),
+                                ) {
+                                    Text(
+                                        text = "Transactions added",
+                                        color = HfColors.MutedSlate,
+                                        style = HfTextStyles.BodySmall,
                                     )
-                                    state.undoImportBatch(batch.id)
-                                },
-                            )
+                                    Spacer(Modifier.height(HfSpace.Xs))
+                                    Text(
+                                        text = "$addedTotal",
+                                        style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
+                                    )
+                                }
+                                Spacer(Modifier.width(HfSpace.Lg))
+                                Text(
+                                    text = "from ${committed.size} committed " +
+                                        if (committed.size == 1) "import" else "imports",
+                                    modifier = Modifier.alignBy(LastBaseline),
+                                    color = HfColors.Secondary,
+                                    style = HfTextStyles.BodySmall,
+                                    textAlign = TextAlign.End,
+                                )
+                            }
+                            batches.forEach { batch ->
+                                Hairline()
+                                ImportHistoryRow(
+                                    batch = batch,
+                                    busy = importState.busy,
+                                    onUndo = {
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
+                                        )
+                                        state.undoImportBatch(batch.id)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
-                Spacer(Modifier.height(HfSpace.Sm))
             }
         }
     }
@@ -404,7 +408,7 @@ private fun ImportHistoryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = HfSpace.Lg),
+            .padding(vertical = HfSpace.Md),
     ) {
         Column(
             modifier = Modifier
@@ -460,22 +464,29 @@ private fun ImportHistoryRow(
             )
         }
         if (batch.status == ImportBatchStatus.COMMITTED) {
-            Spacer(Modifier.width(HfSpace.Md))
             Text(
                 text = "Undo",
                 modifier = Modifier
                     .alignByBaseline()
-                    .heightIn(min = HfShape.MinTouchTarget)
                     .clip(RoundedCornerShape(HfShape.ControlRadius))
                     .clickable(role = Role.Button, enabled = !busy) { onUndo() }
                     .semantics {
                         contentDescription =
                             "Undo ${batch.fileName ?: sourceLabel} import"
                     }
-                    .padding(horizontal = HfSpace.Md),
+                    .padding(
+                        start = HfSpace.Md,
+                        top = HfSpace.Lg,
+                        bottom = HfSpace.Lg,
+                        end = 0.dp,
+                    ),
                 color = if (busy) HfColors.MutedSlate else HfColors.LossRose,
                 style = HfTextStyles.Label,
             )
+        } else {
+            // Same slot Undo occupies, so the column wrap point is
+            // identical whatever the status.
+            Spacer(Modifier.width(48.dp))
         }
     }
 }

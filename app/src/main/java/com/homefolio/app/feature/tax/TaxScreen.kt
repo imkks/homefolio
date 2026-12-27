@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,28 +39,27 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.homefolio.app.ui.components.ArchMark
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfSpace
-import com.homefolio.app.ui.components.HfTabularFigures
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HideAmountsButton
+import com.homefolio.app.ui.components.KeyValueRow
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.ScopeChips
 import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.components.SecondaryButton
+import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.PersonTaxState
@@ -108,7 +107,6 @@ fun TaxScreen(state: HomefolioStateHolder) {
     ) {
         ScreenHeader(
             title = "Tax",
-            showArchMark = true,
             trailing = {
                 HideAmountsButton(
                     hidden = amountsHidden,
@@ -122,7 +120,7 @@ fun TaxScreen(state: HomefolioStateHolder) {
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = HfSpace.Lg),
+                .padding(top = HfSpace.Lg, bottom = HfSpace.Xl),
             verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
         ) {
             ScopeChips(
@@ -177,7 +175,14 @@ fun TaxScreen(state: HomefolioStateHolder) {
                         DropdownMenu(
                             expanded = yearMenuOpen,
                             onDismissRequest = { yearMenuOpen = false },
-                            modifier = Modifier.background(HfColors.Higher),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(HfShape.CardRadius))
+                                .background(HfColors.Higher)
+                                .border(
+                                    1.dp,
+                                    HfColors.Hairline,
+                                    RoundedCornerShape(HfShape.CardRadius),
+                                ),
                         ) {
                             years.forEach { year ->
                                 val selected = year == financialYear
@@ -190,11 +195,6 @@ fun TaxScreen(state: HomefolioStateHolder) {
                                                     HfColors.Champagne
                                                 } else {
                                                     HfColors.Ivory
-                                                },
-                                                fontWeight = if (selected) {
-                                                    FontWeight.SemiBold
-                                                } else {
-                                                    FontWeight.Normal
                                                 },
                                             ),
                                         )
@@ -218,6 +218,10 @@ fun TaxScreen(state: HomefolioStateHolder) {
                                         yearMenuOpen = false
                                     },
                                     modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
+                                    contentPadding = PaddingValues(
+                                        horizontal = HfSpace.Lg,
+                                        vertical = HfSpace.Md,
+                                    ),
                                 )
                             }
                         }
@@ -232,16 +236,20 @@ fun TaxScreen(state: HomefolioStateHolder) {
                         modifier = Modifier
                             .weight(1f)
                             .padding(start = HfSpace.Md),
-                        style = HfTextStyles.Caption.copy(
+                        style = HfTextStyles.BodySmall.copy(
                             color = HfColors.MutedSlate,
-                            fontFeatureSettings = HfTabularFigures,
                         ),
                         textAlign = TextAlign.End,
                     )
                 }
 
                 if (tax.people.isEmpty()) {
-                    EmptyTaxState(modifier = Modifier.hfEntrance(delayMillis = 40))
+                    EmptyState(
+                        title = "No one in this scope yet",
+                        body = "Add holdings, or explore the sample data, and tax " +
+                            "figures will appear here — worked out per PAN.",
+                        modifier = Modifier.hfEntrance(delayMillis = 40),
+                    )
                 } else {
                     RealisedLedger(
                         tax = tax,
@@ -282,21 +290,22 @@ fun TaxScreen(state: HomefolioStateHolder) {
                     }
                 }
 
-                Text(
-                    text = "Each fund's tax class is worked out from its AMFI " +
-                        "category or scheme name, and 31 Jan 2018 values come " +
-                        "from the exchange table. Anything not verified uses " +
-                        "the class with more tax. Check or change a holding's " +
-                        "tax details on its page.",
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                )
-                Text(
-                    text = "Estimate only, based on rules checked " +
-                        "${tax.rulesCheckedDate.dateText()}. Not tax advice. " +
-                        "Confirm with your CA before filing.",
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                )
-                Spacer(Modifier.height(HfSpace.Sm))
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+                    Text(
+                        text = "Each fund's tax class is worked out from its AMFI " +
+                            "category or scheme name, and 31 Jan 2018 values come " +
+                            "from the exchange table. Anything not verified uses " +
+                            "the class with more tax. Check or change a holding's " +
+                            "tax details on its page.",
+                        style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+                    )
+                    Text(
+                        text = "Estimate only, based on rules checked " +
+                            "${tax.rulesCheckedDate.dateText()}. Not tax advice. " +
+                            "Confirm with your CA before filing.",
+                        style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+                    )
+                }
             }
         }
     }
@@ -343,19 +352,22 @@ private fun RealisedLedger(
     amountsHidden: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier) {
+    SectionCard(
+        modifier = modifier,
+        contentPadding = PaddingValues(
+            horizontal = HfSpace.CardPadding,
+            vertical = HfSpace.Xl,
+        ),
+    ) {
         SectionTitle(
             if (tax.isFamilyScope) "Realised gains · family" else "Realised gains",
         )
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = "Booked in FY ${tax.financialYear.label.replace("-", "–")}",
-            style = HfTextStyles.Caption.copy(
-                color = HfColors.MutedSlate,
-                fontFeatureSettings = HfTabularFigures,
-            ),
+            style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
         )
-        Spacer(Modifier.height(HfSpace.Lg))
+        Spacer(Modifier.height(HfSpace.Md))
         Text(
             text = deltaText(tax.realisedTotal, amountsHidden),
             modifier = Modifier.semantics {
@@ -369,7 +381,7 @@ private fun RealisedLedger(
                 color = deltaColor(tax.realisedTotal, amountsHidden),
             ),
         )
-        Spacer(Modifier.height(HfSpace.Lg))
+        Spacer(Modifier.height(HfSpace.Md))
         Hairline()
         GainRow("Long-term (equity)", tax.longTermEquity, amountsHidden)
         Hairline()
@@ -377,7 +389,7 @@ private fun RealisedLedger(
         Hairline()
         GainRow("Other gains", tax.otherGains, amountsHidden)
         Hairline()
-        LedgerRow(
+        KeyValueRow(
             label = "Dividends and interest",
             value = tax.dividendsAndInterest.moneyText(hidden = amountsHidden),
             valueColor = HfColors.Ivory,
@@ -385,27 +397,27 @@ private fun RealisedLedger(
         if (tax.exemptIncome.signum() > 0 || tax.conditionalIncome.signum() > 0) {
             if (tax.slabTaxableIncome.signum() > 0) {
                 Hairline()
-                LedgerRow(
+                KeyValueRow(
                     label = "Taxable at slab",
-                    subRow = true,
+                    modifier = Modifier.padding(start = HfSpace.Lg),
                     value = tax.slabTaxableIncome.moneyText(hidden = amountsHidden),
                     valueColor = HfColors.Secondary,
                 )
             }
             if (tax.exemptIncome.signum() > 0) {
                 Hairline()
-                LedgerRow(
+                KeyValueRow(
                     label = "Exempt (PPF)",
-                    subRow = true,
+                    modifier = Modifier.padding(start = HfSpace.Lg),
                     value = tax.exemptIncome.moneyText(hidden = amountsHidden),
                     valueColor = HfColors.Champagne,
                 )
             }
             if (tax.conditionalIncome.signum() > 0) {
                 Hairline()
-                LedgerRow(
+                KeyValueRow(
                     label = "Conditional (EPF / NPS)",
-                    subRow = true,
+                    modifier = Modifier.padding(start = HfSpace.Lg),
                     value = tax.conditionalIncome.moneyText(hidden = amountsHidden),
                     valueColor = HfColors.Secondary,
                 )
@@ -413,7 +425,7 @@ private fun RealisedLedger(
         }
         if (tax.estimatedKnownTax.signum() > 0) {
             Hairline()
-            LedgerRow(
+            KeyValueRow(
                 label = "Estimated special-rate tax",
                 value = tax.estimatedKnownTax.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.Ivory,
@@ -426,7 +438,7 @@ private fun RealisedLedger(
         }
         if (tax.carryForwardShortTermLoss.signum() > 0) {
             Hairline()
-            LedgerRow(
+            KeyValueRow(
                 label = "Carry-forward short-term loss",
                 value = tax.carryForwardShortTermLoss.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.LossRose,
@@ -434,7 +446,7 @@ private fun RealisedLedger(
         }
         if (tax.carryForwardLongTermLoss.signum() > 0) {
             Hairline()
-            LedgerRow(
+            KeyValueRow(
                 label = "Carry-forward long-term loss",
                 value = tax.carryForwardLongTermLoss.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.LossRose,
@@ -450,61 +462,20 @@ private fun RealisedLedger(
                 style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
             )
         }
-        Hairline()
     }
 }
 
 @Composable
 private fun GainRow(label: String, amount: BigDecimal, amountsHidden: Boolean) {
-    LedgerRow(
+    KeyValueRow(
         label = label,
         value = deltaText(amount, amountsHidden),
-        valueColor = deltaColor(amount, amountsHidden),
-        spokenValue = if (amountsHidden) {
-            "hidden"
-        } else {
-            amount.moneyText()
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = "$label, " +
+                if (amountsHidden) "hidden" else amount.moneyText()
         },
+        valueColor = deltaColor(amount, amountsHidden),
     )
-}
-
-@Composable
-private fun LedgerRow(
-    label: String,
-    value: String,
-    valueColor: Color,
-    spokenValue: String = value,
-    subRow: Boolean = false,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = HfShape.MinTouchTarget)
-            .padding(vertical = HfSpace.Md)
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$label, $spokenValue"
-            },
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier
-                .weight(1f)
-                .then(if (subRow) Modifier.padding(start = HfSpace.Lg) else Modifier)
-                .alignByBaseline(),
-            style = if (subRow) {
-                HfTextStyles.BodySmall.copy(color = HfColors.Secondary)
-            } else {
-                HfTextStyles.Body.copy(color = HfColors.Secondary)
-            },
-        )
-        Spacer(Modifier.width(HfSpace.Lg))
-        Text(
-            text = value,
-            modifier = Modifier.alignByBaseline(),
-            style = HfTextStyles.Figure.copy(color = valueColor),
-            textAlign = TextAlign.End,
-        )
-    }
 }
 
 /** ▲/▼ plus the signed figure; colour is never the only signal. */
@@ -532,10 +503,7 @@ private fun HeadroomPanel(
     amountsHidden: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    HeroCard(
-        modifier = modifier,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(HfSpace.Xl),
-    ) {
+    HeroCard(modifier = modifier) {
         SectionTitle("Section 112A headroom")
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
@@ -609,6 +577,7 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
                 },
             ),
         )
+        Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = if (estimate.exemptionHeadroom.signum() == 0) {
                 "Exemption fully used this year"
@@ -653,18 +622,12 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
                 modifier = Modifier
                     .weight(1f)
                     .alignByBaseline(),
-                style = HfTextStyles.Caption.copy(
-                    color = HfColors.MutedSlate,
-                    fontFeatureSettings = HfTabularFigures,
-                ),
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
             )
             Text(
                 text = "of ${estimate.exemptionLimit.moneyText(hidden = amountsHidden)}",
                 modifier = Modifier.alignByBaseline(),
-                style = HfTextStyles.Caption.copy(
-                    color = HfColors.MutedSlate,
-                    fontFeatureSettings = HfTabularFigures,
-                ),
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                 textAlign = TextAlign.End,
             )
         }
@@ -679,7 +642,13 @@ private fun HarvestingLedger(
     amountsHidden: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier) {
+    SectionCard(
+        modifier = modifier,
+        contentPadding = PaddingValues(
+            horizontal = HfSpace.CardPadding,
+            vertical = HfSpace.Xl,
+        ),
+    ) {
         SectionTitle("Harvesting candidates")
         Spacer(Modifier.height(HfSpace.Md))
         Hairline()
@@ -693,8 +662,7 @@ private fun HarvestingLedger(
                     "FY ${tax.currentFinancialYear.label.replace("-", "–")}. " +
                     "Pick that year above to see candidates.",
             )
-            Hairline()
-            return@Column
+            return@SectionCard
         }
         var first = true
         reports.forEach { (person, report) ->
@@ -768,7 +736,6 @@ private fun HarvestingLedger(
                 },
             )
         }
-        Hairline()
     }
 }
 
@@ -813,34 +780,8 @@ private fun CandidateRow(
 // ------------------------------------------------------------------- empty
 
 @Composable
-private fun EmptyTaxState(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = HfSpace.Xxl),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        ArchMark(modifier = Modifier.size(width = 44.dp, height = 52.dp))
-        Spacer(Modifier.height(HfSpace.Lg))
-        Text(
-            text = "No one in this scope yet",
-            modifier = Modifier.semantics { heading() },
-            style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(HfSpace.Sm))
-        Text(
-            text = "Add holdings, or explore the sample data, and tax figures " +
-                "will appear here — worked out per PAN.",
-            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
 private fun EmptyNote(title: String, body: String) {
-    Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
+    Column(modifier = Modifier.padding(vertical = HfSpace.Md)) {
         Text(
             text = title,
             style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),

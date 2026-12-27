@@ -4,7 +4,6 @@ import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.IngestLedgerMapper
 import com.homefolio.app.data.mapper.MappingResult
 import com.homefolio.ingest.Classification
-import com.homefolio.ingest.ConflictResolution
 import com.homefolio.ingest.ImportPreview
 import com.homefolio.ingest.ParsedTransaction
 import com.homefolio.ingest.TxType
@@ -54,13 +53,6 @@ enum class RowConflictChoice {
      * event and import the statement row in its place.
      */
     REPLACE_EXISTING,
-    ;
-
-    fun toCore(): ConflictResolution = when (this) {
-        KEEP_EXISTING -> ConflictResolution.SKIP
-        KEEP_BOTH -> ConflictResolution.IMPORT_AS_NEW
-        REPLACE_EXISTING -> ConflictResolution.REPLACE_EXISTING
-    }
 }
 
 /**

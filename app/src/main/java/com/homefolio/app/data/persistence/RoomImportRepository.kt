@@ -355,7 +355,6 @@ class RoomImportRepository(
             }.getOrNull()
             entry.batch.copy(
                 status = ImportBatchStatus.COMMITTED,
-                insertedEventIds = insertedIds,
                 insertedCount = insertedIds.size,
                 fileHash = options.fileHash,
             )

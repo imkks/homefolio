@@ -50,8 +50,6 @@ data class MergePlan(
     val pricesToUpsert: List<PriceEntity>,
     /** Incoming events skipped because they are already here. */
     val duplicateEvents: Int,
-    /** Incoming people/accounts/instruments already present (by identity). */
-    val existingReferenceRows: Int,
     val taxOverridesToSave: List<TaxOverride> = emptyList(),
 ) {
     val newEvents: Int get() = eventsToInsert.size
@@ -76,9 +74,6 @@ object BackupMergePlanner {
         val instrumentMap = HashMap<UUID, UUID>()
         val instrumentsToInsert = mutableListOf<InstrumentEntity>()
         val knownInstruments = existing.instruments.toMutableList()
-        var existingReferenceRows =
-            (incoming.people.size - peopleToInsert.size) +
-                (incoming.accounts.size - accountsToInsert.size)
         for (instrument in incoming.instruments) {
             val match = knownInstruments.firstOrNull { it.id == instrument.id }
                 ?: instrument.isin?.let { isin ->
@@ -96,9 +91,6 @@ object BackupMergePlanner {
                 }
             if (match != null) {
                 instrumentMap[instrument.id] = match.id
-                if (match.id == instrument.id || match in existing.instruments) {
-                    existingReferenceRows++
-                }
             } else {
                 instrumentMap[instrument.id] = instrument.id
                 instrumentsToInsert += instrument
@@ -202,7 +194,6 @@ object BackupMergePlanner {
             importItemsToInsert = importItemsToInsert,
             pricesToUpsert = pricesToUpsert,
             duplicateEvents = duplicateEvents,
-            existingReferenceRows = existingReferenceRows,
             taxOverridesToSave = taxOverridesToSave,
         )
     }

@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.first
 enum class RestoreMode { REPLACE, MERGE }
 
 data class RestoreResult(
-    val mode: RestoreMode,
     /** Counts in the backup that was restored. */
     val backupCounts: BackupCounts,
     /** Ledger entries actually inserted (merge skips duplicates). */
@@ -138,7 +137,6 @@ class RoomBackupStore(
         preferences.setHideAmountsOnOpen(payload.settings.hideAmountsOnOpen)
         preferences.setScopeId(payload.settings.scopeId)
         return RestoreResult(
-            mode = RestoreMode.REPLACE,
             backupCounts = payload.counts,
             newEvents = payload.events.size,
             duplicateEvents = 0,
@@ -175,7 +173,6 @@ class RoomBackupStore(
             plan.taxOverridesToSave.forEach { store.save(it) }
         }
         return RestoreResult(
-            mode = RestoreMode.MERGE,
             backupCounts = payload.counts,
             newEvents = plan.newEvents,
             duplicateEvents = plan.duplicateEvents,

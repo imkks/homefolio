@@ -10,8 +10,8 @@ android {
         applicationId = "com.homefolio.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.3.5"
+        versionCode = 11
+        versionName = "0.3.6"
     }
     // Stable debug signing: the VM's default /root/.android/debug.keystore is
     // regenerated on restart, which changes the APK signature and blocks
@@ -44,7 +44,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui); implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.material3); implementation(libs.androidx.compose.material.icons.core)
+    implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.lifecycle.viewmodel.ktx); implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)

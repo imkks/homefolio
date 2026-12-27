@@ -63,8 +63,6 @@ object TaxRulesCatalog {
     /** Date the rules in this file were last checked against sources (see README). */
     val RULES_CHECKED_DATE: LocalDate = LocalDate.of(2026, 12, 25)
 
-    /** Grandfathering valuation date for s.112A assets acquired before 1 Feb 2018. */
-    val GRANDFATHERING_FMV_DATE: LocalDate = LocalDate.of(2018, 1, 31)
     val GRANDFATHERING_ACQUIRED_BEFORE: LocalDate = LocalDate.of(2018, 2, 1)
 
     /** Specified-MF units acquired on/after this date are deemed short-term (old s.50AA). */

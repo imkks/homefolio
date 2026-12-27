@@ -80,9 +80,6 @@ class PriceCache(private val policy: StalenessPolicy = StalenessPolicy()) {
         latest.values.filter { it.instrumentId == instrumentId }
             .maxWithOrNull(compareBy({ it.asOf }, { it.fetchedAt }))
 
-    fun stalenessOf(point: PricePoint, today: LocalDate): Staleness =
-        policy.classify(point.asOf, today)
-
     /** Instruments whose cached price is expired (or missing) and need a refresh. */
     fun needingRefresh(instrumentIds: Collection<String>, today: LocalDate): List<String> =
         instrumentIds.filter { id ->

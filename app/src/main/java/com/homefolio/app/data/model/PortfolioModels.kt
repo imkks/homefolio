@@ -89,7 +89,6 @@ data class HoldingRow(
     val dayChangeAmount: BigDecimal?,
     /** Fraction (0.01 = 1%), as produced by core:ledger. */
     val dayChangePercent: BigDecimal?,
-    val lotCount: Int,
     val quality: DataQuality,
 ) {
     val isIncomplete: Boolean
@@ -101,7 +100,6 @@ data class HoldingRow(
 
 data class AssetMixSlice(
     val label: String,
-    val assetClasses: Set<AssetClass>,
     val marketValue: BigDecimal,
     /** Percent points of known net worth (58 = 58%). */
     val sharePercent: BigDecimal,
@@ -118,7 +116,6 @@ data class PersonSummary(
     val invested: BigDecimal,
     /** Null when any priced holding of this person has unknown cost. */
     val gain: BigDecimal?,
-    val holdingCount: Int,
     val incompleteCount: Int,
 )
 
@@ -219,7 +216,6 @@ object PortfolioSnapshotBuilder {
                 gainPercent = gainPercent,
                 dayChangeAmount = valued.dayChange?.amount,
                 dayChangePercent = valued.dayChange?.percent,
-                lotCount = holding.lots.size,
                 quality = valued.quality,
             )
         }.sortedWith(
@@ -257,7 +253,7 @@ object PortfolioSnapshotBuilder {
         val xirr = Xirr.rateOrNull(extraction.flows)
 
         val mixByLabel = pricedRows.groupBy { AssetMixGroups.labelFor(it.assetClass) }
-        val assetMix = AssetMixGroups.groups.mapNotNull { (label, classes) ->
+        val assetMix = AssetMixGroups.groups.mapNotNull { (label, _) ->
             val value = mixByLabel[label]
                 ?.mapNotNull { it.marketValue }
                 ?.fold(BigDecimal.ZERO, BigDecimal::add)
@@ -267,7 +263,6 @@ object PortfolioSnapshotBuilder {
             } else {
                 AssetMixSlice(
                     label = label,
-                    assetClasses = classes,
                     marketValue = value,
                     sharePercent = value.multiply(BigDecimal(100))
                         .divide(netWorth, 4, RoundingMode.HALF_UP),
@@ -296,7 +291,6 @@ object PortfolioSnapshotBuilder {
                     } else {
                         null
                     },
-                    holdingCount = own.size,
                     incompleteCount = own.count { it.isIncomplete },
                 )
             }

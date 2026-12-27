@@ -15,11 +15,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
@@ -38,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +49,7 @@ import com.homefolio.app.data.backup.BackupFormat
 import com.homefolio.app.data.backup.BackupPayload
 import com.homefolio.app.data.backup.MergePlan
 import com.homefolio.app.data.backup.RestoreMode
+import com.homefolio.app.ui.components.BodyText
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfDialog
@@ -483,7 +483,6 @@ private fun ExportDialog(
         confirmEnabled = !busy,
     ) {
         Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
         ) {
             BodyText(
@@ -585,7 +584,6 @@ private fun RestorePreviewDialog(
         destructive = mode == RestoreMode.REPLACE,
     ) {
         Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
         ) {
             BodyText(
@@ -677,15 +675,6 @@ private fun ModeRow(
 // ------------------------------------------------------------------- pieces
 
 @Composable
-private fun BodyText(text: String) {
-    Text(
-        text = text,
-        color = HfColors.Secondary,
-        style = HfTextStyles.BodySmall,
-    )
-}
-
-@Composable
 private fun MutedText(text: String) {
     Text(
         text = text,
@@ -710,34 +699,40 @@ private fun PasswordField(
     onValueChange: (String) -> Unit,
     label: String,
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = {
-            Text(
-                text = label,
-                style = HfTextStyles.BodySmall,
-            )
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(HfShape.ControlRadius),
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = HfColors.Background,
-            unfocusedContainerColor = HfColors.Background,
-            focusedTextColor = HfColors.Ivory,
-            unfocusedTextColor = HfColors.Ivory,
-            focusedBorderColor = HfColors.Champagne,
-            unfocusedBorderColor = HfColors.Hairline,
-            focusedLabelColor = HfColors.Champagne,
-            unfocusedLabelColor = HfColors.MutedSlate,
-            cursorColor = HfColors.Champagne,
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp),
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+        Text(
+            text = label,
+            color = HfColors.Ivory,
+            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+        )
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = HfTextStyles.CardTitle.copy(
+                fontWeight = FontWeight.Normal,
+                color = HfColors.Ivory,
+            ),
+            shape = RoundedCornerShape(HfShape.ControlRadius),
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = HfColors.Background,
+                unfocusedContainerColor = HfColors.Background,
+                focusedTextColor = HfColors.Ivory,
+                unfocusedTextColor = HfColors.Ivory,
+                focusedBorderColor = HfColors.Champagne,
+                unfocusedBorderColor = HfColors.Hairline,
+                focusedLabelColor = HfColors.Champagne,
+                unfocusedLabelColor = HfColors.MutedSlate,
+                cursorColor = HfColors.Champagne,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .semantics { contentDescription = label },
+        )
+    }
 }
 
 // --------------------------------------------------------------------- files

@@ -39,8 +39,6 @@ object PanMasking {
     /** True if [value] looks like a masked display string rather than a raw PAN. */
     fun isMasked(value: String): Boolean =
         value.isNotBlank() && !RAW_PAN.matches(value.trim()) && value.any { it == '*' || it == '•' }
-
-    fun isRawPan(value: String): Boolean = RAW_PAN.matches(value.trim())
 }
 
 /**

@@ -126,15 +126,6 @@ object HfIcons {
         lineTo(20f, 4f)
     }
 
-    val lock: ImageVector = hfIcon("lock") {
-        roundedRect(5.5f, 10.5f, 13f, 9.5f, 2f)
-        moveTo(8.5f, 10.5f)
-        verticalLineTo(8f)
-        curveTo(8.5f, 5.8f, 10.1f, 4.5f, 12f, 4.5f)
-        curveTo(13.9f, 4.5f, 15.5f, 5.8f, 15.5f, 8f)
-        verticalLineTo(10.5f)
-        circle(12f, 15.25f, 1.4f)
-    }
 
     val shield: ImageVector = hfIcon("shield") {
         moveTo(12f, 3.5f)
@@ -248,54 +239,8 @@ object HfIcons {
         horizontalLineTo(14.4f)
     }
 
-    val download: ImageVector = hfIcon("download") {
-        moveTo(12f, 4f)
-        verticalLineTo(15f)
-        moveTo(7f, 10.5f)
-        lineTo(12f, 15.5f)
-        lineTo(17f, 10.5f)
-        moveTo(4.5f, 16.5f)
-        verticalLineTo(18.5f)
-        curveTo(4.5f, 19.6f, 5.4f, 20.5f, 6.5f, 20.5f)
-        horizontalLineTo(17.5f)
-        curveTo(18.6f, 20.5f, 19.5f, 19.6f, 19.5f, 18.5f)
-        verticalLineTo(16.5f)
-    }
 
-    val share: ImageVector = hfIcon("share") {
-        moveTo(12f, 15.5f)
-        verticalLineTo(4.5f)
-        moveTo(7f, 9f)
-        lineTo(12f, 4f)
-        lineTo(17f, 9f)
-        moveTo(4.5f, 13f)
-        verticalLineTo(18.5f)
-        curveTo(4.5f, 19.6f, 5.4f, 20.5f, 6.5f, 20.5f)
-        horizontalLineTo(17.5f)
-        curveTo(18.6f, 20.5f, 19.5f, 19.6f, 19.5f, 18.5f)
-        verticalLineTo(13f)
-    }
 
-    val trash: ImageVector = hfIcon("trash") {
-        moveTo(4.5f, 6.5f)
-        horizontalLineTo(19.5f)
-        moveTo(9.5f, 6.5f)
-        verticalLineTo(4.8f)
-        curveTo(9.5f, 4.1f, 10.1f, 3.5f, 10.8f, 3.5f)
-        horizontalLineTo(13.2f)
-        curveTo(13.9f, 3.5f, 14.5f, 4.1f, 14.5f, 4.8f)
-        verticalLineTo(6.5f)
-        moveTo(6f, 6.5f)
-        lineTo(7f, 19.2f)
-        curveTo(7.1f, 20f, 7.7f, 20.5f, 8.5f, 20.5f)
-        horizontalLineTo(15.5f)
-        curveTo(16.3f, 20.5f, 16.9f, 20f, 17f, 19.2f)
-        lineTo(18f, 6.5f)
-        moveTo(10f, 10.5f)
-        verticalLineTo(16.5f)
-        moveTo(14f, 10.5f)
-        verticalLineTo(16.5f)
-    }
 
     val edit: ImageVector = hfIcon("edit") {
         moveTo(14.5f, 5.5f)
@@ -345,18 +290,5 @@ private fun PathBuilder.circle(cx: Float, cy: Float, r: Float) {
     moveTo(cx - r, cy)
     arcTo(r, r, 0f, true, true, cx + r, cy)
     arcTo(r, r, 0f, true, true, cx - r, cy)
-    close()
-}
-
-private fun PathBuilder.roundedRect(x: Float, y: Float, w: Float, h: Float, r: Float) {
-    moveTo(x + r, y)
-    horizontalLineTo(x + w - r)
-    arcTo(r, r, 0f, false, true, x + w, y + r)
-    verticalLineTo(y + h - r)
-    arcTo(r, r, 0f, false, true, x + w - r, y + h)
-    horizontalLineTo(x + r)
-    arcTo(r, r, 0f, false, true, x, y + h - r)
-    verticalLineTo(y + r)
-    arcTo(r, r, 0f, false, true, x + r, y)
     close()
 }

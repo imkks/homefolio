@@ -346,13 +346,4 @@ object LedgerTaxMapper {
         }
         return lots to skipped
     }
-
-    /** Convenience: gains in one financial year (1 Apr – 31 Mar, IST dates). */
-    fun inFinancialYear(gains: List<RealizedGain>, fyStart: LocalDate): List<RealizedGain> {
-        val fyEnd = fyStart.plusYears(1).minusDays(1)
-        return gains.filter { gain ->
-            val date = gain.businessDate
-            date != null && !date.isBefore(fyStart) && !date.isAfter(fyEnd)
-        }
-    }
 }

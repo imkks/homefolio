@@ -41,8 +41,6 @@ data class SummaryAnalytics(
     val hasGaps: Boolean
         get() = valuePoints.any { it.knownValue == null || it.unpricedHoldingCount > 0 }
 
-    val latestKnownValue: BigDecimal?
-        get() = valuePoints.lastOrNull { it.knownValue != null }?.knownValue
 }
 
 object SummaryAnalyticsBuilder {

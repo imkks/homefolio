@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,7 +64,6 @@ fun FirstRunScreen(
     ) {
         ScreenHeader(
             title = "Homefolio",
-            showArchMark = true,
             trailing = {
                 Text(
                     text = "Private family ledger",
@@ -78,7 +78,7 @@ fun FirstRunScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
-            verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
         ) {
             HeroCard(modifier = Modifier.hfEntrance()) {
                 Text(
@@ -92,46 +92,48 @@ fun FirstRunScreen(
                 )
             }
 
-            FirstRunOption(
-                icon = HfIcons.chart,
-                title = "Explore sample data",
-                subtitle = "A made-up family portfolio, nothing of yours",
-                emphasized = false,
-                modifier = Modifier.hfEntrance(delayMillis = 40),
-                onClick = onExploreSample,
-            )
-            FirstRunOption(
-                icon = HfIcons.doc,
-                title = "Import a statement",
-                subtitle = "CAMS, KFintech, MFCentral, NSDL or CDSL CAS, read on this phone",
-                emphasized = true,
-                modifier = Modifier.hfEntrance(delayMillis = 80),
-                onClick = onImportStatement,
-            )
-            FirstRunOption(
-                icon = HfIcons.edit,
-                title = "Start manually",
-                subtitle = "Add holdings yourself, one at a time",
-                emphasized = false,
-                modifier = Modifier.hfEntrance(delayMillis = 120),
-                onClick = onStartManually,
-            )
-            if (onRestoreBackup != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
                 FirstRunOption(
-                    icon = HfIcons.refresh,
-                    title = "Restore from backup",
-                    subtitle = "Open an encrypted .hfbackup file from another phone",
+                    icon = HfIcons.chart,
+                    title = "Explore sample data",
+                    subtitle = "A made-up family portfolio, nothing of yours",
                     emphasized = false,
-                    modifier = Modifier.hfEntrance(delayMillis = 140),
-                    onClick = onRestoreBackup,
+                    modifier = Modifier.hfEntrance(delayMillis = 40),
+                    onClick = onExploreSample,
                 )
+                FirstRunOption(
+                    icon = HfIcons.doc,
+                    title = "Import a statement",
+                    subtitle = "CAMS, KFintech, MFCentral, NSDL or CDSL CAS, read on this phone",
+                    emphasized = true,
+                    modifier = Modifier.hfEntrance(delayMillis = 80),
+                    onClick = onImportStatement,
+                )
+                FirstRunOption(
+                    icon = HfIcons.edit,
+                    title = "Start manually",
+                    subtitle = "Add holdings yourself, one at a time",
+                    emphasized = false,
+                    modifier = Modifier.hfEntrance(delayMillis = 120),
+                    onClick = onStartManually,
+                )
+                if (onRestoreBackup != null) {
+                    FirstRunOption(
+                        icon = HfIcons.refresh,
+                        title = "Restore from backup",
+                        subtitle = "Open an encrypted .hfbackup file from another phone",
+                        emphasized = false,
+                        modifier = Modifier.hfEntrance(delayMillis = 140),
+                        onClick = onRestoreBackup,
+                    )
+                }
             }
             if (restoreStatus != null) {
                 Text(
                     text = restoreStatus,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = HfSpace.Md),
+                        .padding(horizontal = HfSpace.Xl),
                     style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
                 )
             }
@@ -161,12 +163,11 @@ fun FirstRunScreen(
                 )
             }
 
-            Spacer(Modifier.height(HfSpace.Sm))
             Text(
                 text = "Works fully offline. Save an encrypted backup anytime from Settings or Privacy.",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = HfSpace.Md),
+                    .padding(horizontal = HfSpace.Xl),
                 style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                 textAlign = TextAlign.Center,
             )
@@ -248,6 +249,7 @@ private fun FirstRunOption(
             Spacer(Modifier.width(HfSpace.Md))
             HfIcon(
                 icon = HfIcons.chevron,
+                modifier = Modifier.offset(y = (-3).dp),
                 contentDescription = null,
                 tint = if (emphasized) HfColors.OnChampagne else HfColors.MutedSlate,
             )

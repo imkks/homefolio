@@ -92,9 +92,6 @@ class RequestLog(private val maxEntries: Int = 500) {
 
     fun all(): List<RequestLogEntry> = entries.toList()
 
-    fun forSource(source: FeedSource): List<RequestLogEntry> =
-        entries.filter { it.source == source }
-
     fun totalResponseBytes(): Long = entries.sumOf { it.responseBytes }
 
     fun clear() = entries.clear()

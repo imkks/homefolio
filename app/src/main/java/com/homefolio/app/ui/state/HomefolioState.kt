@@ -6,13 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.homefolio.app.feature.manual.CorporateActionKind
 import com.homefolio.app.feature.manual.MAX_RATIO_PART
 import com.homefolio.app.feature.manual.maskIdentifier
-import com.homefolio.app.data.mapper.ImportIdentityResolver
-import com.homefolio.app.data.mapper.IngestLedgerMapper
 import com.homefolio.app.data.mapper.LedgerTaxMapper
 import com.homefolio.app.data.mapper.TaxOverride
 import com.homefolio.app.data.mapper.TaxOverrideStore
-import com.homefolio.app.data.mapper.MappingContext
-import com.homefolio.app.data.mapper.MappingResult
 import com.homefolio.app.data.mapper.TaxInstrumentInfo
 import com.homefolio.app.data.model.HoldingRow
 import com.homefolio.app.data.model.PortfolioData
@@ -59,13 +55,7 @@ import com.homefolio.feeds.FeedSource
 import com.homefolio.ingest.Classification
 import com.homefolio.ingest.ExistingTransaction
 import com.homefolio.ingest.ImportPreview
-import com.homefolio.ingest.InstrumentRef
-import com.homefolio.ingest.ParsedTransaction
-import com.homefolio.ingest.ParseResult
-import com.homefolio.ingest.SourceKind
-import com.homefolio.ingest.TxType
 import com.homefolio.ingest.buildPreview
-import com.homefolio.ledger.AppendResult
 import com.homefolio.ledger.ClosedPosition
 import com.homefolio.ledger.HoldingsProjector
 import com.homefolio.ledger.Lot
@@ -116,7 +106,6 @@ import com.homefolio.tax.TaxEstimator
 import com.homefolio.tax.TaxRulesCatalog
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
-import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -392,75 +381,6 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     /** Wait for the first Room emission so first-run guards see real state. */
     private suspend fun awaitCurrent(): PortfolioData = source.awaitLoaded()
-
-    /**
-     * Add a holding by hand. No price is invented: until a price exists the
-     * market value is unknown ("—") and the holding is Incomplete. Unknown
-     * invested stays null, never ₹0.
-     */
-    fun addManualHolding(name: String, quantity: BigDecimal, invested: BigDecimal?) {
-        if (name.isBlank() || quantity.signum() <= 0) return
-        viewModelScope.launch {
-            val current = source.current
-            val person = current.people.firstOrNull()
-                ?: Person(displayName = "You", relationship = "Self")
-            val account = current.accounts.firstOrNull { it.personId == person.id }
-                ?: Account(
-                    personId = person.id,
-                    type = AccountType.OTHER,
-                    label = "${person.displayName} — Manual",
-                )
-            val instrument = Instrument(assetClass = AssetClass.OTHER, name = name.trim())
-            val event = OpeningLot(
-                meta = EventMeta(
-                    accountId = account.id,
-                    instrumentId = instrument.id,
-                    personId = person.id,
-                    businessDate = if (invested != null) asOf else null,
-                    source = EventSource.MANUAL,
-                    quality = if (invested != null) {
-                        DataQuality.COMPLETE
-                    } else {
-                        DataQuality.partial(QualityReason.UNKNOWN_COST, QualityReason.UNKNOWN_DATE)
-                    },
-                ),
-                quantity = quantity,
-                totalCost = invested?.let { Money(it) },
-                acquiredDate = if (invested != null) asOf else null,
-            )
-            source.ensureReferenceData(
-                people = listOf(person),
-                accounts = listOf(account),
-                instruments = listOf(instrument),
-            )
-            source.appendEvents(listOf(event))
-            if (current.isSample) preferences.setIsSample(false)
-        }
-    }
-
-    /** Append a manual buy to an existing holding (detail screen). */
-    fun addBuy(row: HoldingRow, quantity: BigDecimal, totalCost: BigDecimal, date: LocalDate) {
-        if (quantity.signum() <= 0 || totalCost.signum() <= 0) return
-        viewModelScope.launch {
-            source.appendEvents(
-                listOf(
-                    Buy(
-                        meta = EventMeta(
-                            accountId = row.accountId,
-                            instrumentId = row.instrumentId,
-                            personId = row.personId,
-                            businessDate = date,
-                            source = EventSource.MANUAL,
-                            dedupKey = "manual:${UUID.randomUUID()}",
-                        ),
-                        quantity = quantity,
-                        totalCost = Money(totalCost),
-                    ),
-                ),
-            )
-        }
-    }
-
 
     // ----------------------------------------------------- manual entry
 
@@ -1309,7 +1229,6 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 },
                 dayChangeAmount = null,
                 dayChangePercent = null,
-                lotCount = 0,
                 quality = position.quality,
             )
         } ?: return null
@@ -1658,17 +1577,6 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    /** Legacy global toggle: applies one choice to every conflict row. */
-    fun setKeepOne(keepOne: Boolean) {
-        applyConflictChoiceToAll(
-            if (keepOne) {
-                RowConflictChoice.KEEP_EXISTING
-            } else {
-                RowConflictChoice.KEEP_BOTH
-            },
-        )
-    }
-
     /** Per-row conflict decision: keep existing / keep both / replace. */
     fun setConflictChoice(index: Int, choice: RowConflictChoice) {
         _importState.update {
@@ -1682,11 +1590,6 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 ?.filter { it.classification is Classification.Conflict }
                 ?.map { it.index } ?: emptyList()
             state.copy(
-                keepOne = when (choice) {
-                    RowConflictChoice.KEEP_EXISTING -> true
-                    RowConflictChoice.KEEP_BOTH -> false
-                    RowConflictChoice.REPLACE_EXISTING -> null
-                },
                 conflictChoices = state.conflictChoices +
                     conflicts.associateWith { choice },
             )
@@ -1908,8 +1811,6 @@ data class ImportUiState(
     val phase: ImportPhase = ImportPhase.IDLE,
     val batch: ImportBatch? = null,
     val commitResult: ImportCommitResult? = null,
-    /** Legacy global decision, kept in step by apply-to-all. */
-    val keepOne: Boolean? = null,
     /** Per preview index conflict decision; absent = keep existing. */
     val conflictChoices: Map<Int, RowConflictChoice> = emptyMap(),
     /** Rows the mapper could not add without the user's answer. */

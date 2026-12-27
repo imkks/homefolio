@@ -10,7 +10,6 @@ import com.homefolio.model.LedgerEvent
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.PanScope
 import com.homefolio.model.QualityReason
-import com.homefolio.model.QualityState
 import com.homefolio.model.Reversal
 import com.homefolio.model.Sell
 import com.homefolio.model.Split

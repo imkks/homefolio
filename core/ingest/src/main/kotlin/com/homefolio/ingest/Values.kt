@@ -119,9 +119,6 @@ class HeaderMap(headers: List<String>, aliases: Map<String, List<String>>) {
         val index = indexByCanonical[canonical] ?: return null
         return row.getOrNull(index)?.trim()?.ifEmpty { null }
     }
-
-    /** Canonical fields that were found, for format detection scoring. */
-    val matchedFields: Set<String> get() = indexByCanonical.keys
 }
 
 /**

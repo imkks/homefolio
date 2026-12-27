@@ -40,24 +40,16 @@ object HfColors {
     /** Chart ledger grid rules, quieter than a [Hairline] divider. */
     val GridLine = Hairline.copy(alpha = 0.55f)
 
-    /** Behind dialogs and sheets: the page ink, dimmed further. */
-    val Scrim = Background.copy(alpha = 0.72f)
-
-    /** Champagne wash for selected rows and chart scrub highlights. */
-    val ChampagneSoft = Champagne.copy(alpha = 0.12f)
-
     /** Barely-there ivory wash under the LineChart line. Flat, no gradient. */
     val IvoryWash = Ivory.copy(alpha = 0.04f)
 
-    /** Muted-rose wash behind destructive confirmations and warnings. */
-    val LossRoseSoft = LossRose.copy(alpha = 0.16f)
 }
 
 /**
  * Bundled families (see Typography.kt and docs/fonts.md): Source Serif 4 for
- * display/figures, Inter for body, IBM Plex Mono for codes. For money and
- * other figures use HfFigureStyles / HfTextStyles, which add tabular
- * numbers ("tnum") so ledger columns align.
+ * display/figures, Inter for body, IBM Plex Mono for codes. For text use
+ * HfTextStyles: every style carries tabular numbers ("tnum") by default,
+ * so figures in any style align in ledger columns.
  */
 object HfType {
     val Display: FontFamily = HomefolioSerif
@@ -67,9 +59,10 @@ object HfType {
 
 /**
  * Spacing on a strict 4dp grid. Space inside a group is smaller than space
- * between groups; page edges are 20dp, card padding 20dp, rows 12dp.
- * [SectionGap] separates sections on a screen, [HeroGap] gives the one
- * hero figure its air — use these instead of stacking spacers.
+ * between groups; page edges are 20dp ([HfShape.PageMargin]), card padding
+ * 20dp ([CardPadding]), rows 12dp. [SectionGap] separates sections on a
+ * screen (28dp above a section, 12dp from its title to its content — see
+ * SectionBlock in Components.kt); use it instead of stacking spacers.
  */
 object HfSpace {
     val Xs = 4.dp
@@ -79,14 +72,10 @@ object HfSpace {
     val Xl = 20.dp
     val Xxl = 24.dp
     val Xxxl = 32.dp
-    val Page = 20.dp
     val CardPadding = 20.dp
 
     /** Between major sections on a screen. */
     val SectionGap = 28.dp
-
-    /** Around the hero figure / arch mark at the top of a screen. */
-    val HeroGap = 40.dp
 }
 
 /**
@@ -111,6 +100,15 @@ object HfShape {
     val PageMargin = 20.dp
     val MinTouchTarget = 48.dp
     val IconSize = 20.dp
+
+    /**
+     * The double-arch mark has exactly three sizes: 28 in screen headers,
+     * 40 in empty/loading states, 48 as a screen's one bright moment
+     * (lock screen, empty ledger). No stretched or in-between marks.
+     */
+    val ArchMarkSmall = 28.dp
+    val ArchMarkMedium = 40.dp
+    val ArchMarkLarge = 48.dp
 }
 
 /** One easing, two durations. Motion explains; it never loops or bounces. */
@@ -118,13 +116,4 @@ object HfMotion {
     val Easing = FastOutSlowInEasing
     const val DurationMs = 240
     const val EntranceMs = 280
-}
-
-/** Single entry point to the token set for new code. */
-object HfTokens {
-    val colors = HfColors
-    val type = HfType
-    val space = HfSpace
-    val shape = HfShape
-    val motion = HfMotion
 }

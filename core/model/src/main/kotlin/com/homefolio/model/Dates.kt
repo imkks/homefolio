@@ -4,7 +4,6 @@ import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.ZonedDateTime
 
 /**
  * All business dates (trade date, NAV date, tax year cut-offs) are IST calendar
@@ -16,8 +15,6 @@ object BusinessDates {
     fun today(clock: Clock = Clock.system(IST)): LocalDate = LocalDate.now(clock.withZone(IST))
 
     fun toBusinessDate(instant: Instant): LocalDate = instant.atZone(IST).toLocalDate()
-
-    fun startOfDayIst(date: LocalDate): ZonedDateTime = date.atStartOfDay(IST)
 
     /** Indian financial year start (1 April) containing [date]. */
     fun financialYearStart(date: LocalDate): LocalDate =

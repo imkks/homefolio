@@ -25,8 +25,6 @@ data class Money(val amount: BigDecimal, val currency: String = INR) : Comparabl
         return Money(amount - other.amount, currency)
     }
 
-    operator fun unaryMinus(): Money = Money(-amount, currency)
-
     /** Multiply by an exact decimal factor (e.g. quantity). Result is NOT paisa-rounded. */
     operator fun times(factor: BigDecimal): Money = Money(amount * factor, currency)
 
@@ -35,9 +33,7 @@ data class Money(val amount: BigDecimal, val currency: String = INR) : Comparabl
         return amount.compareTo(other.amount)
     }
 
-    val isZero: Boolean get() = amount.signum() == 0
     val isNegative: Boolean get() = amount.signum() < 0
-    val isPositive: Boolean get() = amount.signum() > 0
 
     /** Round to paisa (scale 2), HALF_UP — the Indian retail convention. */
     fun roundedToPaisa(): Money = Money(amount.roundToPaisa(), currency)

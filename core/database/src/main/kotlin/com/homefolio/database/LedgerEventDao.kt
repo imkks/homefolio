@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 
@@ -48,33 +47,8 @@ interface LedgerEventDao {
     @Query("SELECT * FROM ledger_events ORDER BY recorded_at ASC, id ASC")
     suspend fun getAll(): List<LedgerEventEntity>
 
-    /** Family scope is [observeAll]; this is PanScope.PersonScope. Unattributed (NULL person) rows are excluded. */
-    @Query(
-        "SELECT * FROM ledger_events WHERE person_id = :personId " +
-            "ORDER BY recorded_at ASC, id ASC",
-    )
-    fun observeByPerson(personId: UUID): Flow<List<LedgerEventEntity>>
-
-    @Query(
-        "SELECT * FROM ledger_events WHERE account_id = :accountId " +
-            "ORDER BY recorded_at ASC, id ASC",
-    )
-    fun observeByAccount(accountId: UUID): Flow<List<LedgerEventEntity>>
-
-    @Query(
-        "SELECT * FROM ledger_events WHERE instrument_id = :instrumentId " +
-            "ORDER BY recorded_at ASC, id ASC",
-    )
-    fun observeByInstrument(instrumentId: UUID): Flow<List<LedgerEventEntity>>
-
     @Query("SELECT * FROM ledger_events WHERE id = :id")
     suspend fun getById(id: UUID): LedgerEventEntity?
-
-    @Query("SELECT COUNT(*) FROM ledger_events")
-    fun observeCount(): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM ledger_events")
-    suspend fun count(): Int
 
     /** Existing event for a dedup identity, for duplicate reporting in import review. */
     @Query(
@@ -83,23 +57,8 @@ interface LedgerEventDao {
     )
     suspend fun findByDedupIdentity(dedupKey: String, occurrenceIndex: Int): LedgerEventEntity?
 
-    /** Ids of all events that have been reversed (audit / effective-view computation). */
-    @Query("SELECT reversal_of FROM ledger_events WHERE reversal_of IS NOT NULL")
-    suspend fun reversedEventIds(): List<UUID>
-
     @Query("SELECT EXISTS(SELECT 1 FROM ledger_events WHERE reversal_of = :eventId)")
     suspend fun isReversed(eventId: UUID): Boolean
-
-    /**
-     * Dated events up to an IST as-of date, plus undated events (which the
-     * ledger includes in as-of projections). Reversal applicability by
-     * date is decided in core:ledger, not here.
-     */
-    @Query(
-        "SELECT * FROM ledger_events WHERE business_date IS NULL OR business_date <= :asOf " +
-            "ORDER BY recorded_at ASC, id ASC",
-    )
-    suspend fun getAsOf(asOf: LocalDate): List<LedgerEventEntity>
 
     /**
      * Delete-data plan ONLY (holdings category). Never call in normal

@@ -6,9 +6,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -66,12 +68,12 @@ import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTabularFigures
 import com.homefolio.app.ui.components.HfTextStyles
-import com.homefolio.app.ui.components.HfType
+import com.homefolio.app.ui.components.KeyValueRow
 import com.homefolio.app.ui.components.HomefolioSwitch
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.SecondaryButton
+import com.homefolio.app.ui.components.SectionBlock
 import com.homefolio.app.ui.components.SectionCard
-import com.homefolio.app.ui.components.SectionTitle
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.ImportPhase
@@ -119,8 +121,7 @@ fun ImportReviewScreen(
                     ?: "Choose a statement from the Inbox to review it here.",
                 modifier = Modifier
                     .fillMaxSize()
-                    .hfEntrance()
-                    .padding(top = HfSpace.Xxl),
+                    .hfEntrance(),
                 actionLabel = "Back to Inbox",
                 onAction = onBack,
             )
@@ -144,7 +145,7 @@ fun ImportReviewScreen(
                 .verticalScroll(rememberScrollState())
                 .hfEntrance()
                 .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
-            verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
         ) {
             when (importState.phase) {
                 ImportPhase.COMMITTED -> {
@@ -232,15 +233,19 @@ fun ImportReviewScreen(
                             amountsHidden = amountsHidden,
                         )
                     }
-                    PrimaryButton(text = "Done", onClick = onBack)
-                    SecondaryButton(
-                        text = if (importState.busy) "Undoing…" else "Undo this import",
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            state.undoImport()
-                        },
-                        enabled = !importState.busy,
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+                    ) {
+                        PrimaryButton(text = "Done", onClick = onBack)
+                        SecondaryButton(
+                            text = if (importState.busy) "Undoing…" else "Undo this import",
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                state.undoImport()
+                            },
+                            enabled = !importState.busy,
+                        )
+                    }
                     return@Column
                 }
 
@@ -261,11 +266,15 @@ fun ImportReviewScreen(
                             style = HfTextStyles.BodySmall,
                         )
                     }
-                    PrimaryButton(
-                        text = "Import another statement",
-                        onClick = { state.resetImport(); onBack() },
-                    )
-                    SecondaryButton(text = "Done", onClick = onBack)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+                    ) {
+                        PrimaryButton(
+                            text = "Import another statement",
+                            onClick = { state.resetImport(); onBack() },
+                        )
+                        SecondaryButton(text = "Done", onClick = onBack)
+                    }
                     return@Column
                 }
 
@@ -283,10 +292,8 @@ fun ImportReviewScreen(
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = preview.fileName ?: "statement.pdf",
-                    color = HfColors.Secondary,
-                    style = HfTextStyles.BodySmall.copy(
-                        fontFamily = HfType.Mono,
-                        fontFeatureSettings = HfTabularFigures,
+                    style = HfTextStyles.MonoCaption.copy(
+                        color = HfColors.Secondary,
                     ),
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
@@ -355,6 +362,7 @@ fun ImportReviewScreen(
                 }
                 Hairline()
                 SummaryRow(
+                    isLast = true,
                     label = "Conflict",
                     note = if (preview.conflictCount > 0) {
                         "Needs your decision below"
@@ -370,303 +378,314 @@ fun ImportReviewScreen(
                 )
             }
 
-            SectionTitle("Accounts")
-            SectionCard(
-                contentPadding = PaddingValues(
-                    horizontal = HfSpace.Xl, vertical = HfSpace.Xs,
-                ),
-            ) {
-                val byHolder = (preview.transactions.map { it.transaction.panMasked } +
-                    preview.holdings.map { it.panMasked })
-                    .groupingBy { it }.eachCount()
-                if (byHolder.isEmpty()) {
-                    Text(
-                        text = "No holder identified on this statement.",
-                        modifier = Modifier.padding(vertical = HfSpace.Lg),
-                        color = HfColors.Secondary,
-                        style = HfTextStyles.BodySmall,
-                    )
-                }
-                byHolder.entries.forEachIndexed { index, (masked, count) ->
-                    if (index > 0) Hairline()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = HfSpace.Lg)
-                            .semantics {
-                                contentDescription = "Holder, PAN ending " +
-                                    "${masked?.filter { it.isDigit() }?.takeLast(4) ?: "unknown"}, $count rows"
-                            },
-                    ) {
+            SectionBlock("Accounts") {
+                SectionCard(
+                    contentPadding = PaddingValues(
+                        horizontal = HfSpace.Xl, vertical = HfSpace.Sm,
+                    ),
+                ) {
+                    val byHolder = (preview.transactions.map { it.transaction.panMasked } +
+                        preview.holdings.map { it.panMasked })
+                        .groupingBy { it }.eachCount()
+                    if (byHolder.isEmpty()) {
                         Text(
-                            text = buildAnnotatedString {
-                                append(
-                                    if (masked == null) {
-                                        "Holder not identified"
-                                    } else {
-                                        "Holder "
-                                    },
-                                )
-                                if (masked != null) {
-                                    withStyle(
-                                        HfTextStyles.MonoCaption.toSpanStyle(),
-                                    ) {
-                                        append(masked)
-                                    }
-                                }
-                            },
+                            text = "No holder identified on this statement.",
+                            modifier = Modifier.padding(vertical = HfSpace.Md),
+                            color = HfColors.Secondary,
+                            style = HfTextStyles.BodySmall,
+                        )
+                    }
+                    byHolder.entries.forEachIndexed { index, (masked, count) ->
+                        if (index > 0) Hairline()
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .alignByBaseline(),
-                            color = HfColors.Ivory,
-                            style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
-                        )
-                        Spacer(Modifier.width(HfSpace.Lg))
-                        Text(
-                            text = "$count rows",
-                            modifier = Modifier.alignByBaseline(),
-                            style = HfTextStyles.BodySmall.copy(
-                                fontFeatureSettings = HfTabularFigures,
-                                color = HfColors.Secondary,
-                            ),
-                            textAlign = TextAlign.End,
-                        )
+                                .fillMaxWidth()
+                                .padding(vertical = HfSpace.Md)
+                                .semantics {
+                                    contentDescription = "Holder, PAN ending " +
+                                        "${masked?.filter { it.isDigit() }?.takeLast(4) ?: "unknown"}, $count rows"
+                                },
+                        ) {
+                            Text(
+                                text = buildAnnotatedString {
+                                    append(
+                                        if (masked == null) {
+                                            "Holder not identified"
+                                        } else {
+                                            "Holder "
+                                        },
+                                    )
+                                    if (masked != null) {
+                                        withStyle(
+                                            HfTextStyles.MonoCaption.toSpanStyle(),
+                                        ) {
+                                            append(masked)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .alignByBaseline(),
+                                color = HfColors.Ivory,
+                                style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
+                            )
+                            Spacer(Modifier.width(HfSpace.Lg))
+                            Text(
+                                text = "$count rows",
+                                modifier = Modifier.alignByBaseline(),
+                                style = HfTextStyles.BodySmall.copy(
+                                    fontFeatureSettings = HfTabularFigures,
+                                    color = HfColors.Secondary,
+                                ),
+                                textAlign = TextAlign.End,
+                            )
+                        }
                     }
                 }
             }
 
             if (preview.warnings.isNotEmpty()) {
-                SectionTitle("Please check")
-                SectionCard(
-                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
-                ) {
-                    preview.warnings.distinct().take(6)
-                        .forEachIndexed { index, warning ->
-                            if (index > 0) Hairline()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = HfSpace.Lg),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                HfIcon(
-                                    icon = HfIcons.alert,
-                                    contentDescription = null,
-                                    tint = HfColors.LossRose,
-                                )
-                                Spacer(Modifier.width(HfSpace.Md))
-                                Text(
-                                    text = warning,
-                                    modifier = Modifier.weight(1f),
-                                    color = HfColors.Secondary,
-                                    style = HfTextStyles.BodySmall,
-                                )
+                SectionBlock("Please check") {
+                    SectionCard(
+                        contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Sm),
+                    ) {
+                        preview.warnings.distinct().take(6)
+                            .forEachIndexed { index, warning ->
+                                if (index > 0) Hairline()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = HfSpace.Md),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    HfIcon(
+                                        icon = HfIcons.alert,
+                                        contentDescription = null,
+                                        tint = HfColors.LossRose,
+                                    )
+                                    Spacer(Modifier.width(HfSpace.Md))
+                                    Text(
+                                        text = warning,
+                                        modifier = Modifier.weight(1f),
+                                        color = HfColors.Secondary,
+                                        style = HfTextStyles.BodySmall,
+                                    )
+                                }
                             }
-                        }
+                    }
                 }
             }
 
             if (preview.holdings.isNotEmpty()) {
-                SectionTitle("Holdings on this statement")
-                SectionCard(
-                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
-                ) {
-                    preview.holdings.forEachIndexed { index, holding ->
-                        if (index > 0) Hairline()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = HfSpace.Lg),
-                        ) {
-                            Row {
+                SectionBlock("Holdings on this statement") {
+                    SectionCard(
+                        contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Sm),
+                    ) {
+                        preview.holdings.forEachIndexed { index, holding ->
+                            if (index > 0) Hairline()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = HfSpace.Md),
+                            ) {
+                                Row {
+                                    Text(
+                                        text = holding.instrument.name
+                                            ?: holding.instrument.symbol
+                                            ?: holding.instrument.isin
+                                            ?: "Unknown instrument",
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .alignByBaseline(),
+                                        color = HfColors.Ivory,
+                                        style = HfTextStyles.CardTitle.copy(
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                    )
+                                    Spacer(Modifier.width(HfSpace.Lg))
+                                    Text(
+                                        text = holding.currentValue
+                                            .moneyText(hidden = amountsHidden),
+                                        modifier = Modifier.alignByBaseline(),
+                                        style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
+                                        textAlign = TextAlign.End,
+                                    )
+                                }
+                                Spacer(Modifier.height(HfSpace.Xs))
                                 Text(
-                                    text = holding.instrument.name
-                                        ?: holding.instrument.symbol
-                                        ?: holding.instrument.isin
-                                        ?: "Unknown instrument",
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .alignByBaseline(),
-                                    color = HfColors.Ivory,
-                                    style = HfTextStyles.CardTitle.copy(
-                                        fontWeight = FontWeight.Medium,
+                                    text = buildString {
+                                        holding.quantity?.let {
+                                            append("${it.quantityText()} units")
+                                        }
+                                        holding.panMasked?.let {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(it)
+                                        }
+                                        val hasTransactions = preview.transactions.any {
+                                            it.transaction.instrument.identityKey() ==
+                                                holding.instrument.identityKey()
+                                        }
+                                        if (isNotEmpty()) append(" · ")
+                                        append(
+                                            if (hasTransactions) {
+                                                "Covered by transactions above"
+                                            } else {
+                                                "Will be added as an opening holding"
+                                            },
+                                        )
+                                    },
+                                    style = HfTextStyles.BodySmall.copy(
+                                        fontFeatureSettings = HfTabularFigures,
+                                        color = HfColors.MutedSlate,
                                     ),
                                 )
-                                Spacer(Modifier.width(HfSpace.Lg))
-                                Text(
-                                    text = holding.currentValue
-                                        .moneyText(hidden = amountsHidden),
-                                    modifier = Modifier.alignByBaseline(),
-                                    style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
-                                    textAlign = TextAlign.End,
-                                )
                             }
-                            Spacer(Modifier.height(HfSpace.Xs))
-                            Text(
-                                text = buildString {
-                                    holding.quantity?.let {
-                                        append("${it.quantityText()} units")
-                                    }
-                                    holding.panMasked?.let {
-                                        if (isNotEmpty()) append(" · ")
-                                        append(it)
-                                    }
-                                    val hasTransactions = preview.transactions.any {
-                                        it.transaction.instrument.identityKey() ==
-                                            holding.instrument.identityKey()
-                                    }
-                                    if (isNotEmpty()) append(" · ")
-                                    append(
-                                        if (hasTransactions) {
-                                            "Covered by transactions above"
-                                        } else {
-                                            "Will be added as an opening holding"
-                                        },
-                                    )
-                                },
-                                style = HfTextStyles.BodySmall.copy(
-                                    fontFeatureSettings = HfTabularFigures,
-                                    color = HfColors.MutedSlate,
-                                ),
-                            )
                         }
                     }
                 }
             }
 
             if (preview.conflictCount > 0) {
-                SectionTitle("Needs your decision")
-                Text(
-                    text = "These rows look like transactions already in " +
-                        "your ledger, but some details differ. Decide " +
-                        "each row on its own. A row you do not decide " +
-                        "keeps the existing ledger row.",
-                    color = HfColors.Secondary,
-                    style = HfTextStyles.BodySmall,
-                )
-                if (preview.conflictCount > 1) {
-                    Column {
+                SectionBlock("Needs your decision") {
+                    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
                         Text(
-                            text = "Apply to all",
-                            color = HfColors.MutedSlate,
+                            text = "These rows look like transactions already in " +
+                                "your ledger, but some details differ. Decide " +
+                                "each row on its own. A row you do not decide " +
+                                "keeps the existing ledger row.",
+                            color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
-                        ) {
-                            ApplyAllOption("Keep existing") {
-                                haptics.performHapticFeedback(
-                                    HapticFeedbackType.LongPress,
+                        if (preview.conflictCount > 1) {
+                            Column {
+                                Text(
+                                    text = "Apply to all",
+                                    color = HfColors.MutedSlate,
+                                    style = HfTextStyles.BodySmall,
                                 )
-                                state.applyConflictChoiceToAll(
-                                    RowConflictChoice.KEEP_EXISTING,
-                                )
-                            }
-                            ApplyAllOption("Keep both") {
-                                haptics.performHapticFeedback(
-                                    HapticFeedbackType.LongPress,
-                                )
-                                state.applyConflictChoiceToAll(
-                                    RowConflictChoice.KEEP_BOTH,
-                                )
-                            }
-                            ApplyAllOption("Replace") {
-                                haptics.performHapticFeedback(
-                                    HapticFeedbackType.LongPress,
-                                )
-                                state.applyConflictChoiceToAll(
-                                    RowConflictChoice.REPLACE_EXISTING,
-                                )
+                                Spacer(Modifier.height(HfSpace.Sm))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+                                ) {
+                                    ApplyAllOption("Keep existing") {
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
+                                        )
+                                        state.applyConflictChoiceToAll(
+                                            RowConflictChoice.KEEP_EXISTING,
+                                        )
+                                    }
+                                    ApplyAllOption("Keep both") {
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
+                                        )
+                                        state.applyConflictChoiceToAll(
+                                            RowConflictChoice.KEEP_BOTH,
+                                        )
+                                    }
+                                    ApplyAllOption("Replace") {
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
+                                        )
+                                        state.applyConflictChoiceToAll(
+                                            RowConflictChoice.REPLACE_EXISTING,
+                                        )
+                                    }
+                                }
                             }
                         }
+                        preview.transactions
+                            .filter { it.classification is Classification.Conflict }
+                            .forEach { row ->
+                                ConflictRowCard(
+                                    row = row,
+                                    existing = importState.conflictExisting[row.index],
+                                    choice = importState.conflictChoices[row.index],
+                                    amountsHidden = amountsHidden,
+                                    onChoice = { choice ->
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
+                                        )
+                                        state.setConflictChoice(row.index, choice)
+                                    },
+                                )
+                            }
                     }
                 }
-                preview.transactions
-                    .filter { it.classification is Classification.Conflict }
-                    .forEach { row ->
-                        ConflictRowCard(
-                            row = row,
-                            existing = importState.conflictExisting[row.index],
-                            choice = importState.conflictChoices[row.index],
-                            amountsHidden = amountsHidden,
-                            onChoice = { choice ->
-                                haptics.performHapticFeedback(
-                                    HapticFeedbackType.LongPress,
-                                )
-                                state.setConflictChoice(row.index, choice)
-                            },
-                        )
-                    }
             }
 
             if (importState.needsReview.isNotEmpty()) {
-                SectionTitle("Needs review")
-                Text(
-                    text = "These rows could not be read completely. " +
-                        "Fix the date, quantity or amount and keep the " +
-                        "row included, or exclude it. Nothing here is " +
-                        "added until you commit.",
-                    color = HfColors.Secondary,
-                    style = HfTextStyles.BodySmall,
-                )
-                if (importState.needsReview.size > 1) {
-                    Row {
-                        ApplyAllOption("Exclude all of these rows") {
-                            haptics.performHapticFeedback(
-                                HapticFeedbackType.LongPress,
+                SectionBlock("Needs review") {
+                    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
+                        Text(
+                            text = "These rows could not be read completely. " +
+                                "Fix the date, quantity or amount and keep the " +
+                                "row included, or exclude it. Nothing here is " +
+                                "added until you commit.",
+                            color = HfColors.Secondary,
+                            style = HfTextStyles.BodySmall,
+                        )
+                        if (importState.needsReview.size > 1) {
+                            Row {
+                                ApplyAllOption("Exclude all of these rows") {
+                                    haptics.performHapticFeedback(
+                                        HapticFeedbackType.LongPress,
+                                    )
+                                    state.excludeAllNeedsReview()
+                                }
+                            }
+                        }
+                        importState.needsReview.forEach { reviewRow ->
+                            NeedsReviewCard(
+                                reviewRow = reviewRow,
+                                edit = importState.reviewEdits[reviewRow.index]
+                                    ?: NeedsReviewEdit.from(reviewRow.transaction),
+                                amountsHidden = amountsHidden,
+                                onEdit = { edit ->
+                                    state.setReviewEdit(reviewRow.index, edit)
+                                },
                             )
-                            state.excludeAllNeedsReview()
                         }
                     }
-                }
-                importState.needsReview.forEach { reviewRow ->
-                    NeedsReviewCard(
-                        reviewRow = reviewRow,
-                        edit = importState.reviewEdits[reviewRow.index]
-                            ?: NeedsReviewEdit.from(reviewRow.transaction),
-                        amountsHidden = amountsHidden,
-                        onEdit = { edit ->
-                            state.setReviewEdit(reviewRow.index, edit)
-                        },
-                    )
                 }
             }
 
             if (preview.transactions.isNotEmpty()) {
-                SectionTitle("Transactions")
-                SectionCard(
-                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
-                ) {
-                    val reviewIndexes = importState.needsReview
-                        .map { it.index }.toSet()
-                    preview.transactions.forEachIndexed { index, row ->
-                        if (index > 0) Hairline()
-                        TransactionRow(
-                            row = row,
-                            amountsHidden = amountsHidden,
-                            statusOverride = when {
-                                row.index in importState.excludedIndexes ->
-                                    "Excluded by you" to HfColors.MutedSlate
-                                row.classification is Classification.Conflict ->
-                                    when (importState.conflictChoices[row.index]) {
-                                        RowConflictChoice.KEEP_BOTH ->
-                                            "Conflict — keeping both" to
-                                                HfColors.Champagne
-                                        RowConflictChoice.REPLACE_EXISTING ->
-                                            "Conflict — replacing existing" to
-                                                HfColors.Champagne
-                                        RowConflictChoice.KEEP_EXISTING ->
-                                            "Conflict — keeping existing" to
-                                                HfColors.MutedSlate
-                                        null ->
-                                            "Conflict — needs decision" to
-                                                HfColors.LossRose
-                                    }
-                                row.index in reviewIndexes ->
-                                    "Needs review" to HfColors.LossRose
-                                else -> null
-                            },
-                        )
+                SectionBlock("Transactions") {
+                    SectionCard(
+                        contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Sm),
+                    ) {
+                        val reviewIndexes = importState.needsReview
+                            .map { it.index }.toSet()
+                        preview.transactions.forEachIndexed { index, row ->
+                            if (index > 0) Hairline()
+                            TransactionRow(
+                                row = row,
+                                amountsHidden = amountsHidden,
+                                statusOverride = when {
+                                    row.index in importState.excludedIndexes ->
+                                        "Excluded by you" to HfColors.MutedSlate
+                                    row.classification is Classification.Conflict ->
+                                        when (importState.conflictChoices[row.index]) {
+                                            RowConflictChoice.KEEP_BOTH ->
+                                                "Conflict — keeping both" to
+                                                    HfColors.Champagne
+                                            RowConflictChoice.REPLACE_EXISTING ->
+                                                "Conflict — replacing existing" to
+                                                    HfColors.Champagne
+                                            RowConflictChoice.KEEP_EXISTING ->
+                                                "Conflict — keeping existing" to
+                                                    HfColors.MutedSlate
+                                            null ->
+                                                "Conflict — needs decision" to
+                                                    HfColors.LossRose
+                                        }
+                                    row.index in reviewIndexes ->
+                                        "Needs review" to HfColors.LossRose
+                                    else -> null
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -689,7 +708,7 @@ fun ImportReviewScreen(
                     horizontal = HfShape.PageMargin,
                     vertical = HfSpace.Lg,
                 ),
-                verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
+                verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
             ) {
                 Text(
                     text = if (importState.blockingReviewCount > 0) {
@@ -743,11 +762,15 @@ private fun SummaryRow(
     note: String,
     count: Int,
     countColor: Color,
+    isLast: Boolean = false,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = HfSpace.Lg)
+            .padding(
+                top = HfSpace.Md,
+                bottom = if (isLast) 0.dp else HfSpace.Md,
+            )
             .semantics(mergeDescendants = true) {
                 contentDescription = "$count $label transactions. $note"
             },
@@ -788,6 +811,7 @@ private fun DecisionOption(
 ) {
     Box(
         modifier = modifier
+            .fillMaxHeight()
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(HfShape.SmallRadius))
             .background(if (selected) HfColors.Champagne else Color.Transparent)
@@ -831,7 +855,7 @@ private fun TransactionRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = HfSpace.Lg)
+            .padding(vertical = HfSpace.Md)
             .semantics {
                 contentDescription = buildString {
                     append("${tx.instrument.name ?: "Transaction"}, $status, ")
@@ -993,6 +1017,7 @@ private fun ConflictRowCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .clip(RoundedCornerShape(HfShape.ControlRadius))
                 .border(1.dp, HfColors.Hairline, RoundedCornerShape(HfShape.ControlRadius))
                 .padding(HfSpace.Xs),
@@ -1002,19 +1027,19 @@ private fun ConflictRowCard(
                 label = "Keep existing",
                 selected = choice == RowConflictChoice.KEEP_EXISTING,
                 onSelect = { onChoice(RowConflictChoice.KEEP_EXISTING) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             DecisionOption(
                 label = "Keep both",
                 selected = choice == RowConflictChoice.KEEP_BOTH,
                 onSelect = { onChoice(RowConflictChoice.KEEP_BOTH) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             DecisionOption(
                 label = "Replace",
                 selected = choice == RowConflictChoice.REPLACE_EXISTING,
                 onSelect = { onChoice(RowConflictChoice.REPLACE_EXISTING) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
         Spacer(Modifier.height(HfSpace.Md))
@@ -1428,29 +1453,12 @@ private fun TotalRow(
     amount: java.math.BigDecimal?,
     amountsHidden: Boolean,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = HfSpace.Md)
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$label, " +
-                    if (amountsHidden) "amount hidden" else amount.moneyText()
-            },
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier
-                .weight(1f)
-                .alignByBaseline(),
-            color = HfColors.Secondary,
-            style = HfTextStyles.BodySmall,
-        )
-        Spacer(Modifier.width(HfSpace.Lg))
-        Text(
-            text = amount.moneyText(hidden = amountsHidden),
-            modifier = Modifier.alignByBaseline(),
-            style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
-            textAlign = TextAlign.End,
-        )
-    }
+    KeyValueRow(
+        label = label,
+        value = amount.moneyText(hidden = amountsHidden),
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = "$label, " +
+                if (amountsHidden) "amount hidden" else amount.moneyText()
+        },
+    )
 }

@@ -16,11 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -89,6 +87,8 @@ fun FormField(
     supportingText: String? = null,
     errorText: String? = null,
     placeholder: String? = null,
+    /** False when the caller renders the label row itself (ratio fields). */
+    showLabel: Boolean = true,
 ) {
     var touched by remember(label) { mutableStateOf(false) }
     // A blank required field is not an error until it has been touched;
@@ -97,12 +97,14 @@ fun FormField(
     val numeric = keyboardType == KeyboardType.Decimal ||
         keyboardType == KeyboardType.Number
     Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = label,
-            color = HfColors.Ivory,
-            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
-        )
-        Spacer(Modifier.height(HfSpace.Sm))
+        if (showLabel) {
+            Text(
+                text = label,
+                color = HfColors.Ivory,
+                style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+            )
+            Spacer(Modifier.height(HfSpace.Sm))
+        }
         OutlinedTextField(
             value = value,
             onValueChange = { newValue ->
@@ -229,14 +231,19 @@ fun <T> ChoiceChips(
                         .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isSelected) {
-                        HfIcon(
-                            icon = HfIcons.check,
-                            contentDescription = null,
-                            tint = HfColors.Champagne,
-                        )
-                        Spacer(Modifier.width(HfSpace.Sm))
+                    Box(
+                        modifier = Modifier.width(HfShape.IconSize),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            HfIcon(
+                                icon = HfIcons.check,
+                                contentDescription = null,
+                                tint = HfColors.Champagne,
+                            )
+                        }
                     }
+                    Spacer(Modifier.width(HfSpace.Sm))
                     Text(
                         text = text,
                         color = if (isSelected) {
@@ -244,11 +251,9 @@ fun <T> ChoiceChips(
                         } else {
                             HfColors.Secondary
                         },
-                        style = HfTextStyles.Label.copy(fontWeight = if (isSelected) {
-                            FontWeight.SemiBold
-                        } else {
-                            FontWeight.Normal
-                        }),
+                        style = HfTextStyles.Label.copy(
+                            fontWeight = FontWeight.Medium,
+                        ),
                     )
                 }
             }
@@ -277,7 +282,6 @@ private fun FormDialog(
         confirmEnabled = confirmEnabled,
     ) {
         Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
         ) { content() }
     }
@@ -402,12 +406,11 @@ fun AccountFormDialog(
     state: HomefolioStateHolder,
     data: PortfolioData,
     existing: Account?,
-    presetPersonId: UUID? = null,
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
 ) {
     var personId by remember {
-        mutableStateOf(existing?.personId ?: presetPersonId ?: data.people.firstOrNull()?.id)
+        mutableStateOf(existing?.personId ?: data.people.firstOrNull()?.id)
     }
     var type by remember { mutableStateOf(existing?.type ?: AccountType.MF_FOLIO) }
     var label by remember { mutableStateOf(existing?.label ?: "") }
@@ -896,45 +899,89 @@ fun TransactionFormDialog(
                 color = HfColors.Secondary,
                 style = HfTextStyles.BodySmall,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(HfSpace.Md),
-                verticalAlignment = Alignment.Top,
-            ) {
-                FormField(
-                    value = numeratorText,
-                    onValueChange = { numeratorText = it.filter { c -> c.isDigit() } },
-                    label = if (corporateKind == CorporateActionKind.BONUS) {
-                        "Free shares"
-                    } else {
-                        "Shares after"
-                    },
-                    modifier = Modifier.weight(1f),
-                    keyboardType = KeyboardType.Number,
-                    placeholder = if (corporateKind == CorporateActionKind.BONUS) {
-                        "1"
-                    } else {
-                        "2"
-                    },
-                )
-                Text(
-                    text = ":",
-                    modifier = Modifier.padding(top = 40.dp),
-                    color = HfColors.MutedSlate,
-                    style = HfTextStyles.SectionTitle.copy(fontFamily = HfType.Body),
-                )
-                FormField(
-                    value = denominatorText,
-                    onValueChange = { denominatorText = it.filter { c -> c.isDigit() } },
-                    label = if (corporateKind == CorporateActionKind.BONUS) {
-                        "For every held"
-                    } else {
-                        "For every before"
-                    },
-                    modifier = Modifier.weight(1f),
-                    keyboardType = KeyboardType.Number,
-                    placeholder = "1",
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(HfSpace.Md),
+                ) {
+                    Text(
+                        text = if (corporateKind == CorporateActionKind.BONUS) {
+                            "Free shares"
+                        } else {
+                            "Shares after"
+                        },
+                        modifier = Modifier.weight(1f),
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.Label.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                    Spacer(Modifier.width(HfSpace.Lg))
+                    Text(
+                        text = if (corporateKind == CorporateActionKind.BONUS) {
+                            "For every held"
+                        } else {
+                            "For every before"
+                        },
+                        modifier = Modifier.weight(1f),
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.Label.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(HfSpace.Md),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FormField(
+                        value = numeratorText,
+                        onValueChange = {
+                            numeratorText = it.filter { c -> c.isDigit() }
+                        },
+                        label = if (corporateKind == CorporateActionKind.BONUS) {
+                            "Free shares"
+                        } else {
+                            "Shares after"
+                        },
+                        modifier = Modifier.weight(1f),
+                        keyboardType = KeyboardType.Number,
+                        placeholder = if (corporateKind == CorporateActionKind.BONUS) {
+                            "1"
+                        } else {
+                            "2"
+                        },
+                        showLabel = false,
+                    )
+                    Box(
+                        modifier = Modifier.width(HfSpace.Lg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = ":",
+                            color = HfColors.MutedSlate,
+                            style = HfTextStyles.SectionTitle.copy(
+                                fontFamily = HfType.Body,
+                            ),
+                        )
+                    }
+                    FormField(
+                        value = denominatorText,
+                        onValueChange = {
+                            denominatorText = it.filter { c -> c.isDigit() }
+                        },
+                        label = if (corporateKind == CorporateActionKind.BONUS) {
+                            "For every held"
+                        } else {
+                            "For every before"
+                        },
+                        modifier = Modifier.weight(1f),
+                        keyboardType = KeyboardType.Number,
+                        placeholder = "1",
+                        showLabel = false,
+                    )
+                }
             }
             FormField(
                 value = dateText,

@@ -50,8 +50,6 @@ object SampleData {
 
     // Design figures, for tests/UI copy. The snapshot must derive these.
     val DESIGN_NET_WORTH: BigDecimal = BigDecimal("18426540")
-    val DESIGN_INVESTED: BigDecimal = BigDecimal("13240000")
-    val DESIGN_GAIN: BigDecimal = BigDecimal("5186540")
     const val DESIGN_XIRR_PERCENT: Double = 14.8
 
     private fun id(suffix: String): UUID =

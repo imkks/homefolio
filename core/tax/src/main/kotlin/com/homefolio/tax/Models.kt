@@ -120,6 +120,4 @@ data class ClassifiedGain(
     val eligible112A: Boolean,
     val longTermThresholdMonths: Long,
     val warnings: List<String> = emptyList(),
-) {
-    val isLoss: Boolean get() = gain != null && gain.signum() < 0
-}
+)

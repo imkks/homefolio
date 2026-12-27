@@ -3,7 +3,6 @@ package com.homefolio.ledger
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
 import com.homefolio.model.EventMeta
-import com.homefolio.model.LedgerEvent
 import com.homefolio.model.Money
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.PanScope

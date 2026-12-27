@@ -1,7 +1,7 @@
 package com.homefolio.privacy
 
+import com.homefolio.model.formatIndianAmount
 import java.math.BigDecimal
-import java.math.RoundingMode
 
 /**
  * Display masking for sensitive identifiers and amounts. Pure functions;
@@ -21,9 +21,6 @@ object PanMask {
         require(isValidPan(p)) { "Not a PAN; refusing to mask arbitrary text as one" }
         return p.take(2) + "•".repeat(7) + p.takeLast(1)
     }
-
-    /** Fully hidden form for lists where even partial PAN is too much. */
-    fun maskFully(): String = "••••••••••"
 
     /** Redact any PAN-shaped token inside free text (error messages, shares). */
     fun redactInText(text: String): String =
@@ -55,27 +52,10 @@ object AmountMask {
     /**
      * Indian digit grouping (lakh/crore): 1234567.8 -> "12,34,567.80".
      * Always 2 decimals, HALF_UP — display rounding only; stored values
-     * stay exact BigDecimal elsewhere.
+     * stay exact BigDecimal elsewhere. Grouping itself lives in
+     * core:model ([formatIndianAmount]); this is the fixed-2-decimals
+     * display form.
      */
-    fun formatIndian(amount: BigDecimal): String {
-        val scaled = amount.setScale(2, RoundingMode.HALF_UP)
-        val sign = if (scaled.signum() < 0) "-" else ""
-        val plain = scaled.abs().toPlainString()
-        val intPart = plain.substringBefore('.')
-        val fracPart = plain.substringAfter('.', "00")
-        return sign + groupIndian(intPart) + "." + fracPart
-    }
-
-    private fun groupIndian(digits: String): String {
-        if (digits.length <= 3) return digits
-        val last3 = digits.takeLast(3)
-        var rest = digits.dropLast(3)
-        val groups = ArrayDeque<String>()
-        while (rest.length > 2) {
-            groups.addFirst(rest.takeLast(2))
-            rest = rest.dropLast(2)
-        }
-        if (rest.isNotEmpty()) groups.addFirst(rest)
-        return (groups + last3).joinToString(",")
-    }
+    fun formatIndian(amount: BigDecimal): String =
+        formatIndianAmount(amount, decimals = 2)
 }

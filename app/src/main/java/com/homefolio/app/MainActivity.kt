@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -337,7 +339,9 @@ fun HomefolioApp(state: HomefolioStateHolder) {
 
         Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
             if (locked != false) {
-                LockScreen(errorMessage = lockError, onUnlockClick = { tryUnlock() })
+                RouteInsets {
+                    LockScreen(errorMessage = lockError, onUnlockClick = { tryUnlock() })
+                }
                 return@Surface
             }
             lockUnavailable?.let { message ->
@@ -355,48 +359,54 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                 }
             }
             when (val r = route) {
-                Route.FirstRun -> BackupRestoreHost(
-                    state = state,
-                    onRestored = {
-                        route = Route.Main(Tab.Summary)
-                        routed = true
-                    },
-                ) { launchRestore, restoreStatus, _ ->
-                    StatementImportHost(
+                Route.FirstRun -> RouteInsets {
+                    BackupRestoreHost(
                         state = state,
-                        onReviewReady = { route = Route.ImportReview },
-                    ) { launchPicker ->
-                        FirstRunScreen(
-                            onExploreSample = {
-                                state.exploreSampleData()
-                                route = Route.Main(Tab.Summary)
-                                routed = true
-                            },
-                            onImportStatement = {
-                                // Import starts from an empty database, then
-                                // the system picker chooses the statement.
-                                state.startImport()
-                                launchPicker()
-                            },
-                            onStartManually = {
-                                state.startManually()
-                                route = Route.Main(Tab.Summary)
-                                routed = true
-                            },
-                            onRestoreBackup = launchRestore,
-                            restoreStatus = restoreStatus,
-                        )
+                        onRestored = {
+                            route = Route.Main(Tab.Summary)
+                            routed = true
+                        },
+                    ) { launchRestore, restoreStatus, _ ->
+                        StatementImportHost(
+                            state = state,
+                            onReviewReady = { route = Route.ImportReview },
+                        ) { launchPicker ->
+                            FirstRunScreen(
+                                onExploreSample = {
+                                    state.exploreSampleData()
+                                    route = Route.Main(Tab.Summary)
+                                    routed = true
+                                },
+                                onImportStatement = {
+                                    // Import starts from an empty database, then
+                                    // the system picker chooses the statement.
+                                    state.startImport()
+                                    launchPicker()
+                                },
+                                onStartManually = {
+                                    state.startManually()
+                                    route = Route.Main(Tab.Summary)
+                                    routed = true
+                                },
+                                onRestoreBackup = launchRestore,
+                                restoreStatus = restoreStatus,
+                            )
+                        }
                     }
                 }
-                is Route.Detail -> HoldingDetailScreen(
-                    state = state,
-                    holdingId = r.holdingId,
-                    onBack = { route = Route.Main(Tab.Holdings) },
-                )
-                Route.ImportReview -> ImportReviewScreen(
-                    state = state,
-                    onBack = { route = Route.Main(Tab.Inbox) },
-                )
+                is Route.Detail -> RouteInsets {
+                    HoldingDetailScreen(
+                        state = state,
+                        holdingId = r.holdingId,
+                        onBack = { route = Route.Main(Tab.Holdings) },
+                    )
+                }
+                Route.ImportReview -> RouteInsets {
+                    ImportReviewScreen(
+                        state = state,
+                        onBack = { route = Route.Main(Tab.Inbox) },
+                    )
+                }
                 Route.Tax -> ScaffoldWithNav(Tab.More, { route = Route.Main(it) }) {
                     TaxScreen(state)
                 }
@@ -453,11 +463,34 @@ fun HomefolioApp(state: HomefolioStateHolder) {
     }
 }
 
+/**
+ * Window insets for routes without the tab bar (FirstRun, Detail,
+ * ImportReview, Lock, startup): status bar above, gesture/navigation
+ * bar below, applied exactly once here in the shell. Screens inside
+ * must not add their own statusBarsPadding/navigationBarsPadding.
+ * Tab routes get the same guarantee from ScaffoldWithNav instead —
+ * status inset on its content box, navigation inset on the tab bar —
+ * so no route is inset twice and none is missed.
+ */
+@Composable
+private fun RouteInsets(content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) { content() }
+}
+
 @Composable
 private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
     val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) { content() }
+        // The one status-bar inset for every tab-bar route (Summary,
+        // Holdings, Inbox, More, Tax, Privacy, Settings, Licences,
+        // DataHealth). No navigationBarsPadding here: the content box
+        // ends above the tab bar, which carries that inset itself.
+        Box(Modifier.weight(1f).statusBarsPadding()) { content() }
         HorizontalDivider(color = Hairline)
         Row(
             Modifier
@@ -512,14 +545,23 @@ private fun MorePlaceholder(
     onPrivacy: () -> Unit,
     onFirstRunOptions: () -> Unit,
 ) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-    ) {
+    // No statusBarsPadding here: ScaffoldWithNav applies it once for
+    // every tab route, More included.
+    Column(Modifier.fillMaxSize()) {
         ScreenHeader(title = "More", showArchMark = true)
         Hairline()
-        Column(Modifier.padding(horizontal = HfShape.PageMargin)) {
+        // Scrollable so the rows never clip at font_scale 1.3 or in
+        // landscape; the header stays put above the scroll region.
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = HfShape.PageMargin,
+                    end = HfShape.PageMargin,
+                    bottom = HfSpace.Lg,
+                ),
+        ) {
             DataHealthEntryRow(
                 state = state,
                 onClick = onDataHealth,
@@ -570,6 +612,7 @@ private fun MoreRow(
         modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -577,9 +620,17 @@ private fun MoreRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $sub"
             }
-            .padding(vertical = HfSpace.Lg),
-        // Tile top aligns with the title and the 20dp chevron centres
-        // on the CardTitle line, so neither drifts when the sub wraps.
+            // 64dp pitch, matching Settings/Privacy NavRows: title
+            // stack is 42 (CardTitle 20 + Xs + BodySmall 18), so
+            // Md top (the NavRow title offset) + Sm bottom lands on
+            // 62 and the 64 min-height takes the last 2. Symmetric
+            // Lg padding made this row ~74, taller than every other
+            // menu row. A wrapping sub still grows the row.
+            .padding(top = HfSpace.Md, bottom = HfSpace.Sm),
+        // Tile top aligns with the title and the 20dp chevron box
+        // exactly spans the 20dp CardTitle line, so the chevron
+        // glyph (centred in its box) centres on the title; neither
+        // drifts when the sub wraps.
         verticalAlignment = Alignment.Top,
     ) {
         Box(
@@ -609,12 +660,25 @@ private fun MoreRow(
     Hairline()
 }
 
+// One arch size for every startup surface (loading, error, stopped
+// last launch): the 48dp brand mark. Header arches stay 28dp.
+private val StartupArchSize = 48.dp
+
 @Composable
 private fun LoadingScreen(checkpoint: String = "") {
     Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                ArchMark(modifier = Modifier.size(48.dp))
+        RouteInsets {
+            // Centred, but scrollable so nothing clips in landscape
+            // or at large font scales.
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(HfShape.PageMargin),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                ArchMark(modifier = Modifier.size(StartupArchSize))
                 Spacer(Modifier.height(HfSpace.Xxl))
                 Text(
                     "Homefolio",
@@ -652,49 +716,27 @@ private fun LoadingScreen(checkpoint: String = "") {
 @Composable
 private fun StartupErrorScreen(error: Throwable, checkpoint: String = "") {
     Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
-        Column(
-            Modifier
-                .padding(HfShape.PageMargin)
-                .statusBarsPadding()
-        ) {
-            ArchMark()
-            Spacer(Modifier.height(HfSpace.Lg))
-            Text(
-                "Homefolio could not start",
-                style = HfTextStyles.ScreenTitle.copy(color = Ivory),
-            )
-            Spacer(Modifier.height(HfSpace.Md))
-            Text(
-                "Your data has not been deleted. Please screenshot this screen.\n\n" +
-                    "Stopped at step: " + checkpoint + "\n\n" +
-                    error.javaClass.simpleName + ": " + (error.message ?: ""),
-                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CrashReportScreen(report: String, onDismiss: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
-        Column(
-            Modifier
-                .padding(HfShape.PageMargin)
-                .statusBarsPadding()
-        ) {
-            ArchMark()
-            Spacer(Modifier.height(HfSpace.Lg))
-            Text(
-                "Homefolio crashed last time",
-                style = HfTextStyles.ScreenTitle.copy(color = Ivory),
-            )
-            Spacer(Modifier.height(HfSpace.Md))
-            Text(
-                report.take(2000),
-                style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
-            )
-            Spacer(Modifier.height(HfSpace.Xl))
-            PrimaryButton(text = "Continue", onClick = onDismiss)
+        RouteInsets {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(HfShape.PageMargin),
+            ) {
+                ArchMark(modifier = Modifier.size(StartupArchSize))
+                Spacer(Modifier.height(HfSpace.Lg))
+                Text(
+                    "Homefolio could not start",
+                    style = HfTextStyles.ScreenTitle.copy(color = Ivory),
+                )
+                Spacer(Modifier.height(HfSpace.Md))
+                Text(
+                    "Your data has not been deleted. Please screenshot this screen.\n\n" +
+                        "Stopped at step: " + checkpoint + "\n\n" +
+                        error.javaClass.simpleName + ": " + (error.message ?: ""),
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                )
+            }
         }
     }
 }
@@ -706,53 +748,58 @@ private fun LastLaunchStoppedScreen(
     onContinue: () -> Unit,
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
-        Column(
-            Modifier
-                .padding(HfShape.PageMargin)
-                .statusBarsPadding()
-        ) {
-            ArchMark()
-            Spacer(Modifier.height(HfSpace.Lg))
-            Text(
-                if (checkpoint == StartupCheckpoint.FIRST_SCREEN) {
-                    "Homefolio crashed last time"
-                } else {
-                    "Homefolio stopped last launch"
-                },
-                style = HfTextStyles.ScreenTitle.copy(color = Ivory),
-            )
-            Spacer(Modifier.height(HfSpace.Lg))
-            Text(
-                "Last launch stopped at:",
-                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-            )
-            Spacer(Modifier.height(HfSpace.Sm))
-            Text(
-                checkpoint,
-                style = HfTextStyles.SectionTitle.copy(
-                    color = Champagne,
-                    fontFeatureSettings = HfTabularFigures,
-                ),
-            )
-            Spacer(Modifier.height(HfSpace.Md))
-            Text(
-                "Please screenshot this screen, then tap Continue.",
-                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-            )
-            if (!crashReport.isNullOrBlank()) {
+        RouteInsets {
+            // Scrollable: a long crash report must never push
+            // Continue off-screen (font_scale 1.3, landscape).
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(HfShape.PageMargin),
+            ) {
+                ArchMark(modifier = Modifier.size(StartupArchSize))
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(
-                    crashReport.take(1500),
-                    style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
+                    if (checkpoint == StartupCheckpoint.FIRST_SCREEN) {
+                        "Homefolio crashed last time"
+                    } else {
+                        "Homefolio stopped last launch"
+                    },
+                    style = HfTextStyles.ScreenTitle.copy(color = Ivory),
+                )
+                Spacer(Modifier.height(HfSpace.Lg))
+                Text(
+                    "Last launch stopped at:",
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                )
+                Spacer(Modifier.height(HfSpace.Sm))
+                Text(
+                    checkpoint,
+                    style = HfTextStyles.SectionTitle.copy(
+                        color = Champagne,
+                        fontFeatureSettings = HfTabularFigures,
+                    ),
+                )
+                Spacer(Modifier.height(HfSpace.Md))
+                Text(
+                    "Please screenshot this screen, then tap Continue.",
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                )
+                if (!crashReport.isNullOrBlank()) {
+                    Spacer(Modifier.height(HfSpace.Lg))
+                    Text(
+                        crashReport.take(1500),
+                        style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
+                    )
+                }
+                Spacer(Modifier.height(HfSpace.Xxl))
+                PrimaryButton(text = "Continue", onClick = onContinue)
+                Spacer(Modifier.height(HfSpace.Md))
+                Text(
+                    "v" + BuildConfig.VERSION_NAME,
+                    style = HfTextStyles.MonoCaption.copy(color = Champagne),
                 )
             }
-            Spacer(Modifier.height(HfSpace.Xxl))
-            PrimaryButton(text = "Continue", onClick = onContinue)
-            Spacer(Modifier.height(HfSpace.Md))
-            Text(
-                "v" + BuildConfig.VERSION_NAME,
-                style = HfTextStyles.MonoCaption.copy(color = Champagne),
-            )
         }
     }
 }

@@ -37,7 +37,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -51,7 +50,6 @@ import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfSpace
-import com.homefolio.app.ui.components.HfTabularFigures
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.QuietAction
 import com.homefolio.app.ui.components.HfShape
@@ -225,11 +223,11 @@ fun HoldingsScreen(
             modifier = Modifier
                 .weight(1f)
                 .hfEntrance(),
-            contentPadding = PaddingValues(top = HfSpace.Lg, bottom = HfSpace.Xxl),
+            contentPadding = PaddingValues(top = HfSpace.Lg, bottom = HfSpace.Xl),
         ) {
             item {
                 ScopeChips(
-                    modifier = Modifier.padding(bottom = HfSpace.Lg),
+                    modifier = Modifier.padding(bottom = HfSpace.Sm),
                     options = state.scopeOptions(data),
                     selectedId = scopeId,
                     onSelect = { state.selectScopeId(it) },
@@ -244,9 +242,9 @@ fun HoldingsScreen(
                         .padding(
                             start = HfShape.PageMargin,
                             end = HfShape.PageMargin,
-                            bottom = HfSpace.Lg,
+                            bottom = HfSpace.Sm,
                         )
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 56.dp)
                         .semantics { contentDescription = "Search holdings" },
                     placeholder = {
                         Text(
@@ -282,6 +280,7 @@ fun HoldingsScreen(
                         null
                     },
                     singleLine = true,
+                    textStyle = HfTextStyles.Body.copy(color = HfColors.Ivory),
                     shape = RoundedCornerShape(HfShape.ControlRadius),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = HfColors.Raised,
@@ -296,7 +295,7 @@ fun HoldingsScreen(
             }
             item {
                 LazyRow(
-                    modifier = Modifier.padding(bottom = HfSpace.Lg),
+                    modifier = Modifier.padding(bottom = HfSpace.Md),
                     horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
                     contentPadding = PaddingValues(horizontal = HfShape.PageMargin),
                 ) {
@@ -437,8 +436,7 @@ fun HoldingsScreen(
                         modifier = Modifier.padding(
                             start = HfShape.PageMargin,
                             end = HfShape.PageMargin,
-                            top = HfSpace.Xxl,
-                            bottom = HfSpace.Sm,
+                            top = HfSpace.SectionGap,
                         ),
                     ) {
                         SectionTitle("Closed positions")
@@ -503,38 +501,44 @@ private fun TotalStrip(
         Spacer(Modifier.height(HfSpace.Xs))
         Hairline()
         Spacer(Modifier.height(HfSpace.Lg))
-        // Top-aligned stacks: label and count share the first line
-        // (same style), figure and meta start together below it.
-        Row(verticalAlignment = Alignment.Top) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                )
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = totalText,
-                    modifier = Modifier.semantics { contentDescription = totalSpoken },
-                    style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
-                )
-            }
+        // Baseline rows, not top-aligned stacks: label/count share a
+        // baseline, and the meta caption's first line sits on the
+        // figure's baseline. The figure keeps its intrinsic width;
+        // meta wraps in what remains instead of squeezing it.
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = label,
+                modifier = Modifier
+                    .weight(1f)
+                    .alignByBaseline(),
+                style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+            )
             Spacer(Modifier.width(HfSpace.Lg))
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = countText,
-                    style = HfTextStyles.BodySmall.copy(
-                        color = HfColors.Secondary,
-                        fontFeatureSettings = HfTabularFigures,
-                    ),
-                    textAlign = TextAlign.End,
-                )
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = metaText,
-                    style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                    textAlign = TextAlign.End,
-                )
-            }
+            Text(
+                text = countText,
+                modifier = Modifier.alignByBaseline(),
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                textAlign = TextAlign.End,
+            )
+        }
+        Spacer(Modifier.height(HfSpace.Xs))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = totalText,
+                modifier = Modifier
+                    .alignByBaseline()
+                    .semantics { contentDescription = totalSpoken },
+                style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
+            )
+            Spacer(Modifier.width(HfSpace.Lg))
+            Text(
+                text = metaText,
+                modifier = Modifier
+                    .weight(1f)
+                    .alignByBaseline(),
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                textAlign = TextAlign.End,
+            )
         }
     }
 }
@@ -567,13 +571,13 @@ private fun FilterChip(
             text = label,
             style = HfTextStyles.Label.copy(
                 color = if (selected) HfColors.OnChampagne else HfColors.Secondary,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             ),
         )
     }
 }
 
-/** Sort chip in the filter row: rectangular, distinct from filter pills. */
+/** Sort chip in the filter row: same pill geometry as filter chips,
+ * told apart by colour (higher surface, champagne when selected). */
 @Composable
 private fun SortChip(
     label: String,
@@ -581,7 +585,7 @@ private fun SortChip(
     contentDescription: String,
     onSelect: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(HfShape.SmallRadius)
+    val shape = RoundedCornerShape(HfShape.PillRadius)
     Box(
         modifier = Modifier
             .heightIn(min = HfShape.MinTouchTarget)
@@ -594,14 +598,13 @@ private fun SortChip(
             )
             .selectable(selected = selected, role = Role.Tab) { onSelect() }
             .semantics { this.contentDescription = contentDescription }
-            .padding(horizontal = HfSpace.Md, vertical = HfSpace.Md),
+            .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = HfTextStyles.Label.copy(
                 color = if (selected) HfColors.Champagne else HfColors.Secondary,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             ),
         )
     }
@@ -658,21 +661,17 @@ private fun HoldingLedgerRow(
                 .clickable(role = Role.Button) { onClick() }
                 .semantics(mergeDescendants = true) { contentDescription = spoken }
                 .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Lg),
-            verticalAlignment = Alignment.Top,
         ) {
-            // 2dp offset: the 15sp title's baseline sits that much
-            // higher than the 18sp figure's, so first lines meet.
+            // First-line baselines meet (15sp name, 18sp figure) at
+            // any font scale — no fixed offset.
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(top = 2.dp),
+                    .alignByBaseline(),
             ) {
                 Text(
                     text = row.name,
-                    style = HfTextStyles.CardTitle.copy(
-                        color = HfColors.Ivory,
-                        fontWeight = FontWeight.Medium,
-                    ),
+                    style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
@@ -696,13 +695,13 @@ private fun HoldingLedgerRow(
                 }
             }
             Spacer(Modifier.width(HfSpace.Lg))
-            Column(horizontalAlignment = Alignment.End) {
+            Column(
+                modifier = Modifier.alignByBaseline(),
+                horizontalAlignment = Alignment.End,
+            ) {
                 Text(
                     text = valueText,
-                    style = HfTextStyles.SectionTitle.copy(
-                        color = HfColors.Ivory,
-                        fontFeatureSettings = HfTabularFigures,
-                    ),
+                    style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
                     textAlign = TextAlign.End,
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
@@ -710,7 +709,7 @@ private fun HoldingLedgerRow(
                     DeltaText(
                         percent = row.gainPercent?.toDouble(),
                         hidden = amountsHidden,
-                        fontSize = HfTextStyles.BodySmall.fontSize.value.toInt(),
+                        style = HfTextStyles.BodySmall,
                     )
                 } else {
                     // Quiet status text, not a badge pill.
@@ -728,7 +727,7 @@ private fun HoldingLedgerRow(
                 }
             }
         }
-        Hairline(modifier = Modifier.padding(start = HfShape.PageMargin))
+        Hairline(modifier = Modifier.padding(horizontal = HfShape.PageMargin))
     }
 }
 
@@ -784,21 +783,16 @@ private fun ClosedLedgerRow(
                 .clickable(role = Role.Button) { onClick() }
                 .semantics(mergeDescendants = true) { contentDescription = spoken }
                 .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Lg),
-            verticalAlignment = Alignment.Top,
         ) {
-            // 2dp offset, as in HoldingLedgerRow: title and figure
-            // first-line baselines meet despite the size difference.
+            // First-line baselines meet, as in HoldingLedgerRow.
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(top = 2.dp),
+                    .alignByBaseline(),
             ) {
                 Text(
                     text = row.name,
-                    style = HfTextStyles.CardTitle.copy(
-                        color = HfColors.Ivory,
-                        fontWeight = FontWeight.Medium,
-                    ),
+                    style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
@@ -815,7 +809,10 @@ private fun ClosedLedgerRow(
                 )
             }
             Spacer(Modifier.width(HfSpace.Lg))
-            Column(horizontalAlignment = Alignment.End) {
+            Column(
+                modifier = Modifier.alignByBaseline(),
+                horizontalAlignment = Alignment.End,
+            ) {
                 Text(
                     text = gainText,
                     style = HfTextStyles.SectionTitle.copy(
@@ -824,7 +821,6 @@ private fun ClosedLedgerRow(
                             gain.signum() >= 0 -> HfColors.Champagne
                             else -> HfColors.LossRose
                         },
-                        fontFeatureSettings = HfTabularFigures,
                     ),
                     textAlign = TextAlign.End,
                 )
@@ -836,6 +832,6 @@ private fun ClosedLedgerRow(
                 )
             }
         }
-        Hairline(modifier = Modifier.padding(start = HfShape.PageMargin))
+        Hairline(modifier = Modifier.padding(horizontal = HfShape.PageMargin))
     }
 }

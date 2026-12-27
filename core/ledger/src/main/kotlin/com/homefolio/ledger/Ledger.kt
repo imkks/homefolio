@@ -81,14 +81,6 @@ class AppendOnlyLedger(initial: Collection<LedgerEvent> = emptyList()) {
 
     fun isReversed(eventId: UUID): Boolean = eventId in reversedIds
 
-    /**
-     * Events that currently take effect: reversals and their targets excluded,
-     * in deterministic projection order. With [asOf], a reversal only applies
-     * once its business date is reached (undated reversals always apply), and
-     * dated events after [asOf] are excluded; undated events are included.
-     */
-    fun effectiveEvents(asOf: LocalDate? = null): List<LedgerEvent> =
-        effectiveEventsOf(stored, asOf)
 }
 
 /** Shared effective-event computation for [AppendOnlyLedger] and the projector. */

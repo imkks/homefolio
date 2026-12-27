@@ -169,9 +169,8 @@ data class ImportBatch(
     val conflictCount: Int,
     /** Rows the mapper could not turn into events (see review UI). */
     val needsReviewCount: Int,
-    val insertedEventIds: List<UUID> = emptyList(),
     /** Events actually appended (persisted batches; 0 before commit). */
-    val insertedCount: Int = insertedEventIds.size,
+    val insertedCount: Int = 0,
     val skippedRows: Int = 0,
     val panMasked: String? = null,
     val fileHash: String? = null,
@@ -368,7 +367,7 @@ class InMemoryImportRepository(
         }.getOrNull()
         val updated = entry.batch.copy(
             status = ImportBatchStatus.COMMITTED,
-            insertedEventIds = insertedEvents.map { it.id },
+            insertedCount = insertedEvents.size,
         )
         synchronized(this) {
             pending[batchId] = entry.copy(

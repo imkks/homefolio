@@ -1,6 +1,5 @@
 package com.homefolio.app.feature.privacy
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,11 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -54,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.homefolio.app.feature.backup.BackupSection
 import com.homefolio.app.feature.manual.FormField
 import com.homefolio.app.ui.components.BackHeader
+import com.homefolio.app.ui.components.DoubleArchMark
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfDialog
@@ -62,10 +58,11 @@ import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
-import com.homefolio.app.ui.components.HomefolioSwitch
+import com.homefolio.app.ui.components.NavRow
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionTitle
+import com.homefolio.app.ui.components.SwitchRow
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.instantText
@@ -119,7 +116,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
             verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
         ) {
             Column(modifier = Modifier.hfEntrance()) {
-                DoubleArchMark(modifier = Modifier.size(width = 36.dp, height = 44.dp))
+                DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(
                     text = "Nothing personal leaves this phone",
@@ -169,7 +166,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         DoubleArchMark(
-                            modifier = Modifier.size(width = 44.dp, height = 52.dp),
+                            modifier = Modifier.size(HfShape.ArchMarkLarge),
                         )
                         Spacer(Modifier.height(HfSpace.Lg))
                         Text(
@@ -203,7 +200,6 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = HfShape.MinTouchTarget)
                                 .clip(RoundedCornerShape(HfShape.ControlRadius))
                                 .clickable(role = Role.Button) {
                                     fullLogShown = !fullLogShown
@@ -215,7 +211,8 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                                         "See full request log, ${entries.size} requests"
                                     }
                                 }
-                                .padding(vertical = HfSpace.Md),
+                                .padding(vertical = HfSpace.Md)
+                                .heightIn(min = 24.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -365,7 +362,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                         Text(
                             text = "Auto-lock",
                             color = HfColors.Ivory,
-                            style = HfTextStyles.Body,
+                            style = HfTextStyles.CardTitle,
                         )
                         Spacer(Modifier.height(HfSpace.Xs))
                         Text(
@@ -459,7 +456,6 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     style = HfTextStyles.Caption,
                 )
             }
-            Spacer(Modifier.height(HfSpace.Sm))
         }
     }
 
@@ -474,17 +470,11 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
             },
             dismissText = "Close",
         ) {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Text(
-                    text = csv,
-                    color = HfColors.Secondary,
-                    style = HfTextStyles.MonoCaption,
-                )
-            }
+            Text(
+                text = csv,
+                color = HfColors.Secondary,
+                style = HfTextStyles.MonoCaption,
+            )
         }
     }
 
@@ -595,7 +585,7 @@ private fun LogRow(source: String, time: String, detail: String) {
                     .weight(1f)
                     .alignByBaseline(),
                 color = HfColors.Ivory,
-                style = HfTextStyles.Body.copy(fontWeight = FontWeight.SemiBold),
+                style = HfTextStyles.CardTitle,
             )
             Spacer(Modifier.width(HfSpace.Md))
             Text(
@@ -611,48 +601,6 @@ private fun LogRow(source: String, time: String, detail: String) {
             text = "Sent: $detail",
             color = HfColors.Secondary,
             style = HfTextStyles.MonoCaption,
-        )
-    }
-}
-
-@Composable
-private fun SwitchRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null,
-) {
-    val haptics = LocalHapticFeedback.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .padding(vertical = HfSpace.Md),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                color = HfColors.Ivory,
-                style = HfTextStyles.Body,
-            )
-            if (subtitle != null) {
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = subtitle,
-                    color = HfColors.MutedSlate,
-                    style = HfTextStyles.Caption,
-                )
-            }
-        }
-        Spacer(Modifier.width(HfSpace.Lg))
-        HomefolioSwitch(
-            checked = checked,
-            onCheckedChange = { value ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(value)
-            },
-            contentDescription = label,
         )
     }
 }
@@ -702,55 +650,11 @@ private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
                 Text(
                     text = label,
                     color = if (selected) HfColors.Champagne else HfColors.Secondary,
-                    style = HfTextStyles.Label.copy(fontWeight = if (selected) {
-                            FontWeight.SemiBold
-                        } else {
-                            FontWeight.Normal
-                        }),
+                    style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
                     textAlign = TextAlign.Center,
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun NavRow(label: String, onClick: () -> Unit, subtitle: String? = null) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(HfShape.ControlRadius))
-            .clickable(role = Role.Button) { onClick() }
-            .semantics(mergeDescendants = true) {
-                contentDescription = if (subtitle != null) "$label. $subtitle" else label
-            }
-            .padding(vertical = HfSpace.Md),
-        // Chevron (20dp) centres on the Body title line, not the
-        // title+subtitle stack, so it stays put when the subtitle wraps.
-        verticalAlignment = Alignment.Top,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                color = HfColors.Ivory,
-                style = HfTextStyles.Body,
-            )
-            if (subtitle != null) {
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = subtitle,
-                    color = HfColors.MutedSlate,
-                    style = HfTextStyles.Caption,
-                )
-            }
-        }
-        Spacer(Modifier.width(HfSpace.Md))
-        HfIcon(
-            icon = HfIcons.chevronRight,
-            contentDescription = null,
-            tint = HfColors.MutedSlate,
-        )
     }
 }
 
@@ -761,54 +665,34 @@ private fun DestructiveRow(
     contentDescription: String,
     onClick: () -> Unit,
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 64.dp)
             .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) { onClick() }
             .semantics(mergeDescendants = true) {
                 this.contentDescription = contentDescription
             }
-            .padding(vertical = HfSpace.Md),
+            .padding(vertical = HfSpace.Md)
+            .heightIn(min = 40.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Text(
-            text = label,
-            color = HfColors.LossRose,
-            style = HfTextStyles.Body.copy(fontWeight = FontWeight.SemiBold),
-        )
-        Spacer(Modifier.height(HfSpace.Xs))
-        Text(
-            text = subtitle,
-            color = HfColors.MutedSlate,
-            style = HfTextStyles.Caption,
-        )
-    }
-}
-
-// ------------------------------------------------- local thin-line marks
-
-/** Signature double arch with a champagne lamp dot, drawn locally. */
-@Composable
-private fun DoubleArchMark(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val stroke = 2.dp.toPx()
-        fun arch(inset: Float, color: Color) {
-            val path = Path().apply {
-                moveTo(inset, size.height - stroke)
-                lineTo(inset, size.height * 0.44f)
-                quadraticTo(inset, inset, size.width / 2f, inset)
-                quadraticTo(size.width - inset, inset, size.width - inset, size.height * 0.44f)
-                lineTo(size.width - inset, size.height - stroke)
-            }
-            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = HfColors.LossRose,
+                style = HfTextStyles.CardTitle,
+            )
+            Spacer(Modifier.height(HfSpace.Xs))
+            Text(
+                text = subtitle,
+                color = HfColors.MutedSlate,
+                style = HfTextStyles.Caption,
+            )
         }
-        arch(stroke, HfColors.Champagne)
-        arch(size.width * 0.18f, HfColors.Hairline)
-        drawCircle(
-            color = HfColors.Champagne,
-            radius = 3.dp.toPx(),
-            center = Offset(size.width / 2f, size.height * 0.60f),
-        )
+        // Reserve the NavRow chevron slot so the text column ends at the
+        // same coordinate as the navigable rows above and below.
+        Spacer(Modifier.width(HfSpace.Md))
+        Spacer(Modifier.size(HfShape.IconSize))
     }
 }

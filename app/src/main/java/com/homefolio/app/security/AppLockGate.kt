@@ -5,7 +5,6 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,11 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -39,6 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.homefolio.app.ui.components.DoubleArchMark
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
@@ -75,7 +70,7 @@ fun LockScreen(
     ) {
         DoubleArchMark(
             modifier = Modifier
-                .size(width = 72.dp, height = 88.dp)
+                .size(HfShape.ArchMarkLarge)
                 .semantics { contentDescription = "Homefolio is locked" },
         )
         Spacer(Modifier.height(HfSpace.Xxl))
@@ -101,17 +96,27 @@ fun LockScreen(
             style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
             textAlign = TextAlign.Center,
         )
-        if (errorMessage != null) {
-            Spacer(Modifier.height(HfSpace.Xl))
-            Text(
-                text = errorMessage,
-                modifier = Modifier
-                    .widthIn(max = 400.dp)
-                    .semantics { liveRegion = LiveRegionMode.Assertive },
-                style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
-                textAlign = TextAlign.Center,
-            )
-        }
+        Spacer(Modifier.height(HfSpace.Xl))
+        Text(
+            text = errorMessage ?: " ",
+            modifier = Modifier
+                .widthIn(max = 400.dp)
+                .then(
+                    if (errorMessage != null) {
+                        Modifier.semantics { liveRegion = LiveRegionMode.Assertive }
+                    } else {
+                        Modifier
+                    }
+                ),
+            style = HfTextStyles.BodySmall.copy(
+                color = if (errorMessage != null) {
+                    HfColors.LossRose
+                } else {
+                    HfColors.Background
+                },
+            ),
+            textAlign = TextAlign.Center,
+        )
         Spacer(Modifier.height(HfSpace.Xxxl))
         PrimaryButton(
             text = "Unlock",
@@ -124,31 +129,6 @@ fun LockScreen(
                 .fillMaxWidth(),
         )
     }
-    }
-}
-
-/** Signature double arch with a champagne lamp dot, drawn locally. */
-@Composable
-internal fun DoubleArchMark(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val stroke = 2.dp.toPx()
-        fun arch(inset: Float, color: Color) {
-            val path = Path().apply {
-                moveTo(inset, size.height - stroke)
-                lineTo(inset, size.height * 0.44f)
-                quadraticTo(inset, inset, size.width / 2f, inset)
-                quadraticTo(size.width - inset, inset, size.width - inset, size.height * 0.44f)
-                lineTo(size.width - inset, size.height - stroke)
-            }
-            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
-        }
-        arch(stroke, HfColors.Champagne)
-        arch(size.width * 0.18f, HfColors.Hairline)
-        drawCircle(
-            color = HfColors.Champagne,
-            radius = 3.dp.toPx(),
-            center = Offset(size.width / 2f, size.height * 0.60f),
-        )
     }
 }
 

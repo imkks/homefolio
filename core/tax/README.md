@@ -34,8 +34,8 @@ Locked invariants:
 Integration point: this module conceptually depends on `:core:model` and
 `:core:ledger`, but their APIs were not assumed. It defines its own DTOs
 (`RealisedLot`, `OpenLot`, `IncomeEvent` in `Models.kt`/`IncomeSummary.kt`);
-map model/ledger types onto them in the app/feature layer and uncomment
-the project dependencies in `build.gradle.kts`. FIFO lot matching, bonus/
+map model/ledger types onto them in the app/feature layer (this module
+intentionally has no project dependencies in `build.gradle.kts`). FIFO lot matching, bonus/
 rights/merger cost adjustments and holding-period tacking are the ledger
 layer's job — lots arriving here must already be matched.
 

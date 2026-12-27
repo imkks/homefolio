@@ -8,12 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +36,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.data.mapper.LedgerTaxMapper
 import com.homefolio.app.data.mapper.TaxClassSource
@@ -50,6 +47,7 @@ import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.HfShape
+import com.homefolio.app.ui.components.KeyValueRow
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
@@ -95,26 +93,45 @@ fun HoldingTaxSection(
     }
     var editing by remember { mutableStateOf(false) }
 
-    SectionTitle("Tax")
-    SectionCard(contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs)) {
-        TaxFactRow(
-            label = "Tax class",
-            value = taxClassLabel(resolved.taxAssetClass),
-            note = listOfNotNull(
+    // One section group in the Detail scroll: title -> card 12,
+    // card -> action 12, SectionGap around the group.
+    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+        SectionTitle("Tax")
+        SectionCard(
+            contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
+        ) {
+            // KeyValueRow is the ledger row; the provenance note sits
+            // under it at the same left edge, merged for screen readers.
+            val classNote = listOfNotNull(
                 classSourceLabel(resolved.classSource),
                 resolved.classNote,
-            ).joinToString(" "),
-        )
-        if (instrument.assetClass == AssetClass.EQUITY ||
-            instrument.assetClass == AssetClass.MUTUAL_FUND
-        ) {
-            Hairline()
-            TaxFactRow(
-                label = "Value on 31 Jan 2018",
-                value = resolved.fmv31Jan2018PerUnit.moneyText(
-                    hidden = amountsHidden, decimals = 2,
-                ),
-                note = when {
+            ).joinToString(" ")
+            Column(
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = listOf(
+                        "Tax class",
+                        taxClassLabel(resolved.taxAssetClass),
+                        classNote,
+                    ).filter { it.isNotBlank() }.joinToString(". ")
+                },
+            ) {
+                KeyValueRow(
+                    label = "Tax class",
+                    value = taxClassLabel(resolved.taxAssetClass),
+                )
+                if (classNote.isNotBlank()) {
+                    Text(
+                        text = classNote,
+                        modifier = Modifier.padding(bottom = HfSpace.Md),
+                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    )
+                }
+            }
+            if (instrument.assetClass == AssetClass.EQUITY ||
+                instrument.assetClass == AssetClass.MUTUAL_FUND
+            ) {
+                Hairline()
+                val fmvNote = when {
                     resolved.fmv31Jan2018PerUnit != null ->
                         "${resolved.fmvSource?.label}. Used only for lots bought " +
                             "before 1 Feb 2018 (grandfathering)."
@@ -123,43 +140,84 @@ fun HoldingTaxSection(
                             "enter it if you bought before 1 Feb 2018."
                     else ->
                         "Unknown. Enter it if you bought before 1 Feb 2018."
-                },
-            )
-            Hairline()
-            TaxFactRow(
-                label = "STT",
-                value = sttLabel(
+                }
+                Column(
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = "Value on 31 Jan 2018. " +
+                            resolved.fmv31Jan2018PerUnit.moneyText(
+                                hidden = amountsHidden, decimals = 2,
+                            ) + ". " + fmvNote
+                    },
+                ) {
+                    KeyValueRow(
+                        label = "Value on 31 Jan 2018",
+                        value = resolved.fmv31Jan2018PerUnit.moneyText(
+                            hidden = amountsHidden, decimals = 2,
+                        ),
+                    )
+                    Text(
+                        text = fmvNote,
+                        modifier = Modifier.padding(bottom = HfSpace.Md),
+                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    )
+                }
+                Hairline()
+                val sttValue = sttLabel(
                     instrument.assetClass,
                     resolved.sttPaidOnAcquisition,
                     resolved.sttPaidOnTransfer,
                     userSet = override?.sttPaidOnAcquisition != null ||
                         override?.sttPaidOnTransfer != null,
-                ),
-                note = "111A/112A rates need STT paid. Change this if you bought " +
-                    "off-market, by gift, or in an IPO allotment.",
-            )
-        }
-        if (instrument.assetClass == AssetClass.SGB) {
-            Hairline()
-            val tranche = resolved.sgbTranche
-            TaxFactRow(
-                label = "Maturity",
-                value = tranche?.maturityDate.dateText(),
-                note = if (tranche != null) {
+                )
+                val sttNote = "111A/112A rates need STT paid. Change this if you bought " +
+                    "off-market, by gift, or in an IPO allotment."
+                Column(
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = "STT. $sttValue. $sttNote"
+                    },
+                ) {
+                    KeyValueRow(label = "STT", value = sttValue)
+                    Text(
+                        text = sttNote,
+                        modifier = Modifier.padding(bottom = HfSpace.Md),
+                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    )
+                }
+            }
+            if (instrument.assetClass == AssetClass.SGB) {
+                Hairline()
+                val tranche = resolved.sgbTranche
+                val maturityNote = if (tranche != null) {
                     "${tranche.symbol}, issued ${tranche.issueDate.dateText()}. " +
                         "Redemption at maturity is exempt only if you held it " +
                         "from the original issue."
                 } else {
                     "Tranche not recognised from its ISIN or symbol, so the " +
                         "maturity exemption cannot be worked out automatically."
-                },
-            )
+                }
+                Column(
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = "Maturity. " +
+                            tranche?.maturityDate.dateText() + ". " + maturityNote
+                    },
+                ) {
+                    KeyValueRow(
+                        label = "Maturity",
+                        value = tranche?.maturityDate.dateText(),
+                    )
+                    Text(
+                        text = maturityNote,
+                        modifier = Modifier.padding(bottom = HfSpace.Md),
+                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    )
+                }
+            }
         }
+        SecondaryButton(
+            text = "Edit tax details",
+            onClick = { editing = true },
+        )
     }
-    SecondaryButton(
-        text = "Edit tax details",
-        onClick = { editing = true },
-    )
 
     if (editing) {
         TaxDetailsDialog(
@@ -398,44 +456,6 @@ private fun <T> ChoiceGroup(
                     ),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun TaxFactRow(label: String, value: String, note: String?) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = HfSpace.Md)
-            .semantics(mergeDescendants = true) {
-                contentDescription = listOfNotNull(label, value, note).joinToString(". ")
-            },
-        verticalArrangement = Arrangement.spacedBy(HfSpace.Xs),
-    ) {
-        // Baseline-aligned label/value; the value wraps in a clean
-        // right-aligned column instead of squeezing the label.
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = label,
-                modifier = Modifier
-                    .weight(1f)
-                    .alignByBaseline(),
-                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-            )
-            Spacer(Modifier.width(HfSpace.Lg))
-            Text(
-                text = value,
-                modifier = Modifier.alignByBaseline(),
-                style = HfTextStyles.Label.copy(color = HfColors.Ivory),
-                textAlign = TextAlign.End,
-            )
-        }
-        if (!note.isNullOrBlank()) {
-            Text(
-                text = note,
-                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-            )
         }
     }
 }

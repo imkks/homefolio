@@ -77,9 +77,6 @@ data class FeedConsent(
     fun grant(now: Instant): FeedConsent =
         copy(state = ConsentState.GRANTED, decidedAt = now)
 
-    fun deny(now: Instant): FeedConsent =
-        copy(state = ConsentState.DENIED, decidedAt = now)
-
     /** Toggling a source never implies consent; [canFetch] still gates. */
     fun withToggle(source: FeedSource, enabled: Boolean): FeedConsent =
         copy(toggles = toggles + (source to enabled))
