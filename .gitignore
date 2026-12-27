@@ -2,7 +2,7 @@
 .gradle/
 local.properties
 /build/
-*/build/
+**/build/
 captures/
 .externalNativeBuild/
 .cxx/
@@ -10,3 +10,5 @@ app/src/main/res/font/*.ttf
 local.properties
 *.apk
 *.aab
+*.keystore
+*.jks

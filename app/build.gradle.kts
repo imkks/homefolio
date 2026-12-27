@@ -10,8 +10,25 @@ android {
         applicationId = "com.homefolio.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.0"
+        versionCode = 7
+        versionName = "0.3.2"
+    }
+    // Stable debug signing: the VM's default /root/.android/debug.keystore is
+    // regenerated on restart, which changes the APK signature and blocks
+    // updates (INSTALL_FAILED_UPDATE_INCOMPATIBLE) — this already bit Selvane
+    // and Homefolio v3->v4. Prefer the persistent workspace keystore when
+    // present; fall back to the default elsewhere (CI / fresh checkout),
+    // where a one-time uninstall may be needed.
+    signingConfigs {
+        getByName("debug") {
+            val ks = file("../../tools/android-debug.keystore")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
     buildTypes { release { isMinifyEnabled = true; isShrinkResources = true } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
