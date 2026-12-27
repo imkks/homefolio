@@ -706,12 +706,16 @@ private fun FactRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = HfSpace.Lg),
+            .padding(vertical = HfSpace.Md),
         verticalAlignment = Alignment.Top,
     ) {
         Text(
             text = label,
-            modifier = Modifier.weight(1f),
+            // 2dp offset: BodySmall label baseline meets the larger
+            // serif figure's first-line baseline.
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = 2.dp),
             style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
         )
         Spacer(Modifier.width(HfSpace.Lg))
@@ -722,6 +726,7 @@ private fun FactRow(
                 textAlign = TextAlign.End,
             )
             if (valueNote != null) {
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = valueNote,
                     style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
@@ -761,7 +766,7 @@ private fun LotRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = HfSpace.Lg)
+            .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) { contentDescription = spoken },
         verticalAlignment = Alignment.Top,
     ) {
@@ -797,7 +802,9 @@ private fun androidx.compose.foundation.layout.RowScope.LotCell(
 ) {
     Text(
         text = text,
-        modifier = Modifier.weight(weight),
+        modifier = Modifier
+            .weight(weight)
+            .alignByBaseline(),
         style = (if (header) HfTextStyles.Caption else HfTextStyles.BodySmall).copy(
             color = color,
             fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal,

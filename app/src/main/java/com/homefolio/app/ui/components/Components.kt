@@ -253,20 +253,26 @@ fun KeyValueRow(
     valueColor: Color = HfColors.Ivory,
     valueSerif: Boolean = true
 ) {
+    // Baseline, not centre: the serif figure and sans label have different
+    // cap heights, so centring their boxes leaves the figure sitting high.
+    // Trimmed line boxes (Typography.kt) make the shared baseline exact,
+    // including when the label wraps to a second line.
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = HfSpace.Md),
-        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .alignByBaseline(),
             style = HfTextStyles.Body.copy(color = HfColors.Secondary),
         )
         Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = value,
+            modifier = Modifier.alignByBaseline(),
             style = (if (valueSerif) HfTextStyles.Figure else HfTextStyles.FigureSmall)
                 .copy(color = valueColor),
             textAlign = TextAlign.End
@@ -311,6 +317,7 @@ fun LedgerRow(
                 style = HfTextStyles.Body.copy(color = HfColors.Secondary),
             )
             if (supporting != null) {
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = supporting,
                     style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
@@ -516,7 +523,7 @@ fun DeltaText(
     percent: Double? = null,
     suffix: String = "",
     hidden: Boolean = false,
-    fontSize: Int = 15,
+    fontSize: Int = 14,
     modifier: Modifier = Modifier
 ) {
     val reference = amount?.toDouble() ?: percent ?: 0.0
@@ -542,7 +549,7 @@ fun DeltaText(
         style = HfTextStyles.FigureSmall.copy(
             color = if (isGain) HfColors.Champagne else HfColors.LossRose,
             fontSize = fontSize.sp,
-            lineHeight = (fontSize + 8).sp,
+            lineHeight = (fontSize + 4).sp,
         ),
     )
 }

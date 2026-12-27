@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import com.homefolio.app.feature.backup.BackupRestoreHost
@@ -477,13 +479,15 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
                         .semantics {
                             contentDescription = t.label + if (selected) ", selected" else ""
                         }
-                        .padding(vertical = HfSpace.Sm),
+                        .padding(vertical = HfSpace.Sm, horizontal = HfSpace.Xs),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     HfIcon(icon = t.icon, contentDescription = null, tint = tint)
                     Spacer(Modifier.height(HfSpace.Xs))
                     Text(
                         t.label,
+                        textAlign = TextAlign.Center,
                         style = HfTextStyles.Caption.copy(
                             color = tint,
                             fontWeight = if (selected) {
@@ -574,7 +578,9 @@ private fun MoreRow(
                 contentDescription = "$title. $sub"
             }
             .padding(vertical = HfSpace.Lg),
-        verticalAlignment = Alignment.CenterVertically,
+        // Tile top aligns with the title and the 20dp chevron centres
+        // on the CardTitle line, so neither drifts when the sub wraps.
+        verticalAlignment = Alignment.Top,
     ) {
         Box(
             modifier = Modifier

@@ -503,7 +503,9 @@ private fun TotalStrip(
         Spacer(Modifier.height(HfSpace.Xs))
         Hairline()
         Spacer(Modifier.height(HfSpace.Lg))
-        Row(verticalAlignment = Alignment.Bottom) {
+        // Top-aligned stacks: label and count share the first line
+        // (same style), figure and meta start together below it.
+        Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
@@ -526,6 +528,7 @@ private fun TotalStrip(
                     ),
                     textAlign = TextAlign.End,
                 )
+                Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = metaText,
                     style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
@@ -657,7 +660,13 @@ private fun HoldingLedgerRow(
                 .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Lg),
             verticalAlignment = Alignment.Top,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            // 2dp offset: the 15sp title's baseline sits that much
+            // higher than the 18sp figure's, so first lines meet.
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(top = 2.dp),
+            ) {
                 Text(
                     text = row.name,
                     style = HfTextStyles.CardTitle.copy(
@@ -714,6 +723,7 @@ private fun HoldingLedgerRow(
                                 HfColors.MutedSlate
                             },
                         ),
+                        textAlign = TextAlign.End,
                     )
                 }
             }
@@ -776,7 +786,13 @@ private fun ClosedLedgerRow(
                 .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Lg),
             verticalAlignment = Alignment.Top,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            // 2dp offset, as in HoldingLedgerRow: title and figure
+            // first-line baselines meet despite the size difference.
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(top = 2.dp),
+            ) {
                 Text(
                     text = row.name,
                     style = HfTextStyles.CardTitle.copy(

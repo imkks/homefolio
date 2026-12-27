@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.data.mapper.LedgerTaxMapper
 import com.homefolio.app.data.mapper.TaxClassSource
@@ -412,19 +413,22 @@ private fun TaxFactRow(label: String, value: String, note: String?) {
             },
         verticalArrangement = Arrangement.spacedBy(HfSpace.Xs),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // Baseline-aligned label/value; the value wraps in a clean
+        // right-aligned column instead of squeezing the label.
+        Row(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = label,
+                modifier = Modifier
+                    .weight(1f)
+                    .alignByBaseline(),
                 style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
             )
             Spacer(Modifier.width(HfSpace.Lg))
             Text(
                 text = value,
+                modifier = Modifier.alignByBaseline(),
                 style = HfTextStyles.Label.copy(color = HfColors.Ivory),
+                textAlign = TextAlign.End,
             )
         }
         if (!note.isNullOrBlank()) {

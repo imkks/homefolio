@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -186,6 +187,7 @@ fun StatementImportHost(
                     Text(
                         text = "Remember on this phone (encrypted, " +
                             "deletable in Privacy)",
+                        modifier = Modifier.weight(1f),
                         color = HfColors.Secondary,
                         style = HfTextStyles.BodySmall,
                     )
@@ -333,9 +335,12 @@ fun InboxScreen(
                                         "$addedTotal transactions added from " +
                                         "${committed.size} committed imports"
                                 },
-                            verticalAlignment = Alignment.Bottom,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .alignBy(LastBaseline),
+                            ) {
                                 Text(
                                     text = "Transactions added",
                                     color = HfColors.MutedSlate,
@@ -351,6 +356,7 @@ fun InboxScreen(
                             Text(
                                 text = "from ${committed.size} committed " +
                                     if (committed.size == 1) "import" else "imports",
+                                modifier = Modifier.alignBy(LastBaseline),
                                 color = HfColors.Secondary,
                                 style = HfTextStyles.BodySmall,
                                 textAlign = TextAlign.End,
@@ -399,11 +405,11 @@ private fun ImportHistoryRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = HfSpace.Lg),
-        verticalAlignment = Alignment.Top,
     ) {
         Column(
             modifier = Modifier
                 .weight(1f)
+                .alignByBaseline()
                 .semantics {
                     contentDescription = "$sourceLabel import, $statusText, " +
                         "${batch.insertedCount} transactions added"
@@ -458,6 +464,7 @@ private fun ImportHistoryRow(
             Text(
                 text = "Undo",
                 modifier = Modifier
+                    .alignByBaseline()
                     .heightIn(min = HfShape.MinTouchTarget)
                     .clip(RoundedCornerShape(HfShape.ControlRadius))
                     .clickable(role = Role.Button, enabled = !busy) { onUndo() }
@@ -465,7 +472,7 @@ private fun ImportHistoryRow(
                         contentDescription =
                             "Undo ${batch.fileName ?: sourceLabel} import"
                     }
-                    .padding(horizontal = HfSpace.Md, vertical = HfSpace.Md),
+                    .padding(horizontal = HfSpace.Md),
                 color = if (busy) HfColors.MutedSlate else HfColors.LossRose,
                 style = HfTextStyles.Label,
             )

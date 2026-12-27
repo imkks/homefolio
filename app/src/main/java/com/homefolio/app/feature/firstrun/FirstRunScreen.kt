@@ -131,7 +131,7 @@ fun FirstRunScreen(
                     text = restoreStatus,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = HfSpace.Xs),
+                        .padding(horizontal = HfSpace.Md),
                     style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
                 )
             }
@@ -200,7 +200,7 @@ private fun FirstRunOption(
         },
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 80.dp)
+            .heightIn(min = 72.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $subtitle"
             },
@@ -214,7 +214,7 @@ private fun FirstRunOption(
     ) {
         Row(
             modifier = Modifier.padding(horizontal = HfSpace.Xl, vertical = HfSpace.Lg),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
             // Icon sits in a nested 12dp tile: card 16, tile 12, icon 20.
             Box(

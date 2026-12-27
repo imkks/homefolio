@@ -484,13 +484,13 @@ private fun LedgerRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = "$label, $spokenValue"
             },
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
             modifier = Modifier
                 .weight(1f)
-                .then(if (subRow) Modifier.padding(start = HfSpace.Lg) else Modifier),
+                .then(if (subRow) Modifier.padding(start = HfSpace.Lg) else Modifier)
+                .alignByBaseline(),
             style = if (subRow) {
                 HfTextStyles.BodySmall.copy(color = HfColors.Secondary)
             } else {
@@ -500,6 +500,7 @@ private fun LedgerRow(
         Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = value,
+            modifier = Modifier.alignByBaseline(),
             style = HfTextStyles.Figure.copy(color = valueColor),
             textAlign = TextAlign.End,
         )
@@ -571,16 +572,20 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
         label = "headroom",
     )
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row {
             Text(
                 text = person.personName,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .alignByBaseline(),
                 style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
             )
             person.maskedIdentifier?.let { masked ->
                 Text(
                     text = masked,
+                    modifier = Modifier.alignByBaseline(),
                     style = HfTextStyles.MonoCaption.copy(color = HfColors.MutedSlate),
+                    textAlign = TextAlign.End,
                 )
             }
         }
@@ -645,7 +650,9 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = "${estimate.exemptionUsed.moneyText(hidden = amountsHidden)} used",
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .alignByBaseline(),
                 style = HfTextStyles.Caption.copy(
                     color = HfColors.MutedSlate,
                     fontFeatureSettings = HfTabularFigures,
@@ -653,6 +660,7 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
             )
             Text(
                 text = "of ${estimate.exemptionLimit.moneyText(hidden = amountsHidden)}",
+                modifier = Modifier.alignByBaseline(),
                 style = HfTextStyles.Caption.copy(
                     color = HfColors.MutedSlate,
                     fontFeatureSettings = HfTabularFigures,
@@ -778,15 +786,18 @@ private fun CandidateRow(
             .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) { contentDescription = spoken },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row {
             Text(
                 text = name,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .alignByBaseline(),
                 style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
             )
             Spacer(Modifier.width(HfSpace.Lg))
             Text(
                 text = figure,
+                modifier = Modifier.alignByBaseline(),
                 style = HfTextStyles.Figure.copy(color = figureColor),
                 textAlign = TextAlign.End,
             )

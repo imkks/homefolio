@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -643,14 +645,22 @@ private fun ModeRow(
             .padding(vertical = HfSpace.Sm),
         verticalAlignment = Alignment.Top,
     ) {
-        RadioButton(
-            selected = selected,
-            onClick = onSelect,
-            colors = RadioButtonDefaults.colors(
-                selectedColor = HfColors.Champagne,
-                unselectedColor = HfColors.MutedSlate,
-            ),
-        )
+        // Slot is one Label line tall so the 20dp radio circle centres
+        // on the title's first line; the button's 48dp target overflows
+        // the slot, and the whole row is selectable regardless.
+        Box(
+            modifier = Modifier.size(width = 24.dp, height = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = onSelect,
+                colors = RadioButtonDefaults.colors(
+                    selectedColor = HfColors.Champagne,
+                    unselectedColor = HfColors.MutedSlate,
+                ),
+            )
+        }
         Spacer(Modifier.width(HfSpace.Sm))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -704,8 +714,10 @@ private fun PasswordField(
         value = value,
         onValueChange = onValueChange,
         label = {
-            Text(text = label,
-    style = HfTextStyles.BodySmall)
+            Text(
+                text = label,
+                style = HfTextStyles.BodySmall,
+            )
         },
         singleLine = true,
         shape = RoundedCornerShape(HfShape.ControlRadius),

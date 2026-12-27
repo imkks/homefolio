@@ -142,13 +142,20 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
             }
 
             Column(modifier = Modifier.hfEntrance(delayMillis = 40)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionTitle("What left this phone", modifier = Modifier.weight(1f))
+                Row {
+                    SectionTitle(
+                        "What left this phone",
+                        modifier = Modifier
+                            .weight(1f)
+                            .alignByBaseline(),
+                    )
                     if (privacy.requestLog.isNotEmpty()) {
                         Text(
                             text = "${privacy.requestLog.size} logged",
+                            modifier = Modifier.alignByBaseline(),
                             color = HfColors.MutedSlate,
                             style = HfTextStyles.MonoCaption,
+                            textAlign = TextAlign.End,
                         )
                     }
                 }
@@ -581,18 +588,22 @@ private fun LogRow(source: String, time: String, detail: String) {
                 contentDescription = "$time, $source, sent $detail"
             },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row {
             Text(
                 text = source,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .alignByBaseline(),
                 color = HfColors.Ivory,
                 style = HfTextStyles.Body.copy(fontWeight = FontWeight.SemiBold),
             )
             Spacer(Modifier.width(HfSpace.Md))
             Text(
                 text = time,
+                modifier = Modifier.alignByBaseline(),
                 color = HfColors.MutedSlate,
                 style = HfTextStyles.MonoCaption,
+                textAlign = TextAlign.End,
             )
         }
         Spacer(Modifier.height(HfSpace.Xs))
@@ -715,7 +726,9 @@ private fun NavRow(label: String, onClick: () -> Unit, subtitle: String? = null)
                 contentDescription = if (subtitle != null) "$label. $subtitle" else label
             }
             .padding(vertical = HfSpace.Md),
-        verticalAlignment = Alignment.CenterVertically,
+        // Chevron (20dp) centres on the Body title line, not the
+        // title+subtitle stack, so it stays put when the subtitle wraps.
+        verticalAlignment = Alignment.Top,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(

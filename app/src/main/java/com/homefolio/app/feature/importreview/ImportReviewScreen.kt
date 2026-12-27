@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -163,15 +164,16 @@ fun ImportReviewScreen(
                                 contentDescription =
                                     "$inserted transactions added to your ledger"
                             },
-                            verticalAlignment = Alignment.Bottom,
                         ) {
                             Text(
                                 text = "$inserted",
+                                modifier = Modifier.alignBy(LastBaseline),
                                 style = HfTextStyles.FigureLarge.copy(color = HfColors.Champagne),
                             )
                             Spacer(Modifier.width(HfSpace.Md))
                             Text(
                                 text = "transactions added\nto your ledger",
+                                modifier = Modifier.alignBy(LastBaseline),
                                 color = HfColors.Secondary,
                                 style = HfTextStyles.BodySmall,
                             )
@@ -395,7 +397,6 @@ fun ImportReviewScreen(
                                 contentDescription = "Holder, PAN ending " +
                                     "${masked?.filter { it.isDigit() }?.takeLast(4) ?: "unknown"}, $count rows"
                             },
-                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = buildAnnotatedString {
@@ -414,13 +415,16 @@ fun ImportReviewScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .alignByBaseline(),
                             color = HfColors.Ivory,
                             style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
                         )
                         Spacer(Modifier.width(HfSpace.Lg))
                         Text(
                             text = "$count rows",
+                            modifier = Modifier.alignByBaseline(),
                             style = HfTextStyles.BodySmall.copy(
                                 fontFeatureSettings = HfTabularFigures,
                                 color = HfColors.Secondary,
@@ -474,13 +478,15 @@ fun ImportReviewScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = HfSpace.Lg),
                         ) {
-                            Row(verticalAlignment = Alignment.Top) {
+                            Row {
                                 Text(
                                     text = holding.instrument.name
                                         ?: holding.instrument.symbol
                                         ?: holding.instrument.isin
                                         ?: "Unknown instrument",
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .alignByBaseline(),
                                     color = HfColors.Ivory,
                                     style = HfTextStyles.CardTitle.copy(
                                         fontWeight = FontWeight.Medium,
@@ -490,6 +496,7 @@ fun ImportReviewScreen(
                                 Text(
                                     text = holding.currentValue
                                         .moneyText(hidden = amountsHidden),
+                                    modifier = Modifier.alignByBaseline(),
                                     style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                                     textAlign = TextAlign.End,
                                 )
@@ -546,7 +553,6 @@ fun ImportReviewScreen(
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             ApplyAllOption("Keep existing") {
                                 haptics.performHapticFeedback(
@@ -604,7 +610,7 @@ fun ImportReviewScreen(
                     style = HfTextStyles.BodySmall,
                 )
                 if (importState.needsReview.size > 1) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row {
                         ApplyAllOption("Exclude all of these rows") {
                             haptics.performHapticFeedback(
                                 HapticFeedbackType.LongPress,
@@ -745,9 +751,12 @@ private fun SummaryRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = "$count $label transactions. $note"
             },
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .alignByBaseline(),
+        ) {
             Text(
                 text = label,
                 color = HfColors.Ivory,
@@ -763,6 +772,7 @@ private fun SummaryRow(
         Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = "$count",
+            modifier = Modifier.alignByBaseline(),
             style = HfTextStyles.SectionTitle.copy(color = countColor),
             textAlign = TextAlign.End,
         )
@@ -836,16 +846,19 @@ private fun TransactionRow(
                 }
             },
     ) {
-        Row(verticalAlignment = Alignment.Top) {
+        Row {
             Text(
                 text = tx.instrument.name ?: "Unknown instrument",
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .alignByBaseline(),
                 color = HfColors.Ivory,
                 style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
             )
             Spacer(Modifier.width(HfSpace.Lg))
             Text(
                 text = tx.amount.moneyText(hidden = amountsHidden),
+                modifier = Modifier.alignByBaseline(),
                 style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                 textAlign = TextAlign.End,
             )
@@ -881,17 +894,23 @@ private fun TransactionRow(
 /** Quiet text action, 48dp target, used for apply-to-all rows. */
 @Composable
 private fun ApplyAllOption(label: String, onClick: () -> Unit) {
-    Text(
-        text = label,
+    // Glyphs flush with the text above and centred in the 48dp target;
+    // the end padding keeps neighbouring targets apart.
+    Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) { onClick() }
             .semantics { contentDescription = label }
-            .padding(horizontal = HfSpace.Sm, vertical = HfSpace.Md),
-        color = HfColors.Champagne,
-        style = HfTextStyles.Label,
-    )
+            .padding(end = HfSpace.Lg),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = label,
+            color = HfColors.Champagne,
+            style = HfTextStyles.Label,
+        )
+    }
 }
 
 private fun plainFieldName(field: String): String = when (field) {
@@ -1036,9 +1055,12 @@ private fun CompareRow(
                     (quantity?.let { "${it.quantityText()} units, " } ?: "") +
                     if (amountsHidden) "amount hidden" else amount.moneyText()
             },
-        verticalAlignment = Alignment.Top,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .alignByBaseline(),
+        ) {
             Text(
                 text = label,
                 color = HfColors.Ivory,
@@ -1059,6 +1081,7 @@ private fun CompareRow(
         Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = amount.moneyText(hidden = amountsHidden),
+            modifier = Modifier.alignByBaseline(),
             style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
             textAlign = TextAlign.End,
         )
@@ -1207,7 +1230,7 @@ private fun EditField(
         Text(
             text = label,
             color = HfColors.Ivory,
-            style = HfTextStyles.Label,
+            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
         )
         Spacer(Modifier.height(HfSpace.Sm))
         OutlinedTextField(
@@ -1302,11 +1325,12 @@ private fun ReconciliationCard(
                                 reconciliation.difference.signedMoneyText()
                             }
                     },
-                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "Difference",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .alignByBaseline(),
                     color = HfColors.Ivory,
                     style = HfTextStyles.Label,
                 )
@@ -1314,6 +1338,7 @@ private fun ReconciliationCard(
                 Text(
                     text = reconciliation.difference
                         .signedMoneyText(hidden = amountsHidden),
+                    modifier = Modifier.alignByBaseline(),
                     style = HfTextStyles.Figure.copy(color = if (reconciliation.status ==
                             ReconciliationStatus.DIFFERS
                         ) {
@@ -1348,10 +1373,12 @@ private fun ReconciliationCard(
                         .fillMaxWidth()
                         .padding(vertical = HfSpace.Md),
                 ) {
-                    Row(verticalAlignment = Alignment.Top) {
+                    Row {
                         Text(
                             text = line.name,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .alignByBaseline(),
                             color = HfColors.Ivory,
                             style = HfTextStyles.Label,
                         )
@@ -1359,6 +1386,7 @@ private fun ReconciliationCard(
                         Text(
                             text = line.valueDifference
                                 .signedMoneyText(hidden = amountsHidden),
+                            modifier = Modifier.alignByBaseline(),
                             style = HfTextStyles.Figure.copy(color = HfColors.LossRose),
                             textAlign = TextAlign.End,
                         )
@@ -1408,17 +1436,19 @@ private fun TotalRow(
                 contentDescription = "$label, " +
                     if (amountsHidden) "amount hidden" else amount.moneyText()
             },
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .alignByBaseline(),
             color = HfColors.Secondary,
             style = HfTextStyles.BodySmall,
         )
         Spacer(Modifier.width(HfSpace.Lg))
         Text(
             text = amount.moneyText(hidden = amountsHidden),
+            modifier = Modifier.alignByBaseline(),
             style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
             textAlign = TextAlign.End,
         )

@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.ui.components.ArchMark
 import com.homefolio.app.ui.components.BackHeader
@@ -218,11 +219,12 @@ fun DataHealthScreen(
                                         contentDescription =
                                             "${group.kind.title}: ${group.count}"
                                     },
-                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = group.kind.title,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .alignByBaseline(),
                                     style = HfTextStyles.BodySmall.copy(
                                         color = HfColors.Secondary,
                                     ),
@@ -230,9 +232,11 @@ fun DataHealthScreen(
                                 Spacer(Modifier.width(HfSpace.Lg))
                                 Text(
                                     text = group.count.toString(),
+                                    modifier = Modifier.alignByBaseline(),
                                     style = HfTextStyles.Figure.copy(
                                         color = HfColors.LossRose,
                                     ),
+                                    textAlign = TextAlign.End,
                                 )
                             }
                         }
@@ -254,11 +258,12 @@ fun DataHealthScreen(
                                         contentDescription =
                                             "${group.kind.title}, ${group.count}"
                                     },
-                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = group.kind.title,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .alignByBaseline(),
                                     style = HfTextStyles.SectionTitle.copy(
                                         color = HfColors.Ivory,
                                     ),
@@ -266,9 +271,11 @@ fun DataHealthScreen(
                                 Spacer(Modifier.width(HfSpace.Lg))
                                 Text(
                                     text = group.count.toString(),
+                                    modifier = Modifier.alignByBaseline(),
                                     style = HfTextStyles.Figure.copy(
                                         color = HfColors.LossRose,
                                     ),
+                                    textAlign = TextAlign.End,
                                 )
                             }
                             Spacer(Modifier.height(HfSpace.Xs))
@@ -357,7 +364,7 @@ private fun HealthRow(
                 }
                 .semantics(mergeDescendants = true) { contentDescription = spoken }
                 .padding(vertical = HfSpace.Md),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -408,7 +415,7 @@ private fun HealthRow(
 @Composable
 private fun HealthFooter(isSample: Boolean) {
     Column(modifier = Modifier.padding(vertical = HfSpace.Sm)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.Top) {
             ArchMark(modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(HfSpace.Md))
             Text(
@@ -505,7 +512,7 @@ fun DataHealthEntryRow(
                     contentDescription = "Data health. $subtitle"
                 }
                 .padding(vertical = HfSpace.Lg),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
             Box(
                 modifier = Modifier

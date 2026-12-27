@@ -81,19 +81,23 @@ fun LockScreen(
         Spacer(Modifier.height(HfSpace.Xxl))
         Text(
             text = "Homefolio",
-            modifier = Modifier.semantics { heading() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { heading() },
             style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(HfSpace.Sm))
         Text(
             text = "Your family's wealth, kept at home",
+            modifier = Modifier.fillMaxWidth(),
             style = HfTextStyles.Body.copy(color = HfColors.Secondary),
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = "Unlock with fingerprint, face or your device PIN",
+            modifier = Modifier.fillMaxWidth(),
             style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
             textAlign = TextAlign.Center,
         )
@@ -116,8 +120,8 @@ fun LockScreen(
                 onUnlockClick()
             },
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 400.dp),
+                .widthIn(max = 400.dp)
+                .fillMaxWidth(),
         )
     }
     }

@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.ui.components.ArchMark
 import com.homefolio.app.ui.components.DeltaText
@@ -256,6 +257,7 @@ fun SummaryScreen(
                             Text(
                                 text = if (loaded) "Nothing here yet" else "Loading your ledger",
                                 style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
+                                textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(HfSpace.Sm))
                             Text(
@@ -263,6 +265,7 @@ fun SummaryScreen(
                                     "Inbox, or explore the sample family portfolio. " +
                                     "Everything stays on this phone.",
                                 style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+                                textAlign = TextAlign.Center,
                             )
                         }
                         Spacer(Modifier.height(HfSpace.Lg))
@@ -304,6 +307,7 @@ fun SummaryScreen(
                                     ?.toDouble(),
                                 suffix = " today",
                                 hidden = amountsHidden,
+                                fontSize = HfTextStyles.FigureSmall.fontSize.value.toInt(),
                             )
                         } else {
                             Text(
@@ -412,15 +416,18 @@ fun SummaryScreen(
                             value = snapshot.invested.moneyText(hidden = amountsHidden),
                         )
                         Hairline()
+                        // Label (sans) and figure (serif) share a baseline,
+                        // not a centre line: their sizes differ.
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = HfSpace.Md),
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "Gain",
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .alignByBaseline(),
                                 style = HfTextStyles.Body.copy(color = HfColors.Secondary),
                             )
                             Spacer(Modifier.width(HfSpace.Lg))
@@ -430,11 +437,14 @@ fun SummaryScreen(
                                     percent = snapshot.gainPercent?.toDouble(),
                                     hidden = amountsHidden,
                                     fontSize = HfTextStyles.Figure.fontSize.value.toInt(),
+                                    modifier = Modifier.alignByBaseline(),
                                 )
                             } else {
                                 Text(
                                     text = "—",
+                                    modifier = Modifier.alignByBaseline(),
                                     style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
+                                    textAlign = TextAlign.End,
                                 )
                             }
                         }
@@ -539,9 +549,9 @@ fun SummaryScreen(
                         // second chart.
                         if (snapshot.assetMix.isNotEmpty()) {
                             Hairline()
-                            Spacer(Modifier.height(HfSpace.Lg))
+                            Spacer(Modifier.height(HfSpace.Md))
                             SectionHeader("Asset mix")
-                            Spacer(Modifier.height(HfSpace.Lg))
+                            Spacer(Modifier.height(HfSpace.Md))
                             val segmentColors = listOf(
                                 HfColors.SegmentIvory,
                                 HfColors.Champagne,
@@ -571,7 +581,7 @@ fun SummaryScreen(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(HfSpace.Lg))
+                            Spacer(Modifier.height(HfSpace.Md))
                             snapshot.assetMix.chunked(2).forEach { pair ->
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     pair.forEach { slice ->
@@ -591,6 +601,7 @@ fun SummaryScreen(
                                                     color = HfColors.Secondary,
                                                 ),
                                             )
+                                            Spacer(Modifier.width(HfSpace.Sm))
                                             Text(
                                                 text = slice.sharePercent
                                                     .percentPointsText(decimals = 0)
@@ -599,6 +610,7 @@ fun SummaryScreen(
                                                     color = HfColors.Ivory,
                                                     fontFeatureSettings = HfTabularFigures,
                                                 ),
+                                                textAlign = TextAlign.End,
                                             )
                                         }
                                     }

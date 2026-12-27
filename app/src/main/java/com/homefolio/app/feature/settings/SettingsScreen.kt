@@ -454,7 +454,9 @@ private fun NavRow(title: String, subtitle: String, onClick: () -> Unit) {
                 contentDescription = "$title. $subtitle"
             }
             .padding(vertical = HfSpace.Md),
-        verticalAlignment = Alignment.CenterVertically,
+        // Chevron (20dp) centres on the Body title line, not the
+        // title+subtitle stack, so it stays put when the subtitle wraps.
+        verticalAlignment = Alignment.Top,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(

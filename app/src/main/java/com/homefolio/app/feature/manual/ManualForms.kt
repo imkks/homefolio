@@ -919,7 +919,7 @@ fun TransactionFormDialog(
                 )
                 Text(
                     text = ":",
-                    modifier = Modifier.padding(top = 48.dp),
+                    modifier = Modifier.padding(top = 40.dp),
                     color = HfColors.MutedSlate,
                     style = HfTextStyles.SectionTitle.copy(fontFamily = HfType.Body),
                 )
