@@ -1,5 +1,7 @@
 package com.homefolio.feeds
 
+import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
@@ -31,8 +33,12 @@ class ConsentRequiredException(val source: FeedSource) :
 class SourceDisabledException(val source: FeedSource) :
     IllegalStateException("${source.displayName} is toggled off by the user")
 
-class FeedHttpException(val source: FeedSource, val httpStatus: Int) :
-    IllegalStateException("${source.displayName} returned HTTP $httpStatus")
+class FeedHttpException(
+    val source: FeedSource,
+    val httpStatus: Int,
+    /** Server Retry-After, when sent; callers must not retry sooner. */
+    val retryAfterSeconds: Long? = null,
+) : IllegalStateException("${source.displayName} returned HTTP $httpStatus")
 
 /** Endpoint construction. Only scheme codes / symbols ever enter a URL. */
 object Endpoints {
@@ -94,6 +100,7 @@ class FeedGateway(
         url: String,
         identifiersSent: List<SentIdentifier>,
     ): FetchResponse {
+        validateRequest(source, url, identifiersSent)
         val now = clock()
         val c = consent()
         if (c.state != ConsentState.GRANTED) {
@@ -129,8 +136,79 @@ class FeedGateway(
                 httpStatus = response.httpStatus,
             ),
         )
-        if (!ok) throw FeedHttpException(source, response.httpStatus)
+        if (!ok) {
+            throw FeedHttpException(source, response.httpStatus, response.retryAfterSeconds)
+        }
         return response
+    }
+
+    /**
+     * The URL, the toggled source and the logged identifiers must agree.
+     * Without this, a caller could fetch a per-holding mfapi/Yahoo URL
+     * under a default-on bulk source (bypassing the opt-in toggle) or log
+     * "nothing sent" for a request that carried a symbol — the request
+     * log would be false. A mismatch is a programmer error: nothing is
+     * fetched and nothing is logged, because nothing left the phone.
+     */
+    private fun validateRequest(
+        source: FeedSource,
+        url: String,
+        identifiersSent: List<SentIdentifier>,
+    ) {
+        val uri = runCatching { URI(url) }.getOrNull()
+            ?: throw IllegalArgumentException("Unparseable feed URL for ${source.displayName}")
+        require(uri.scheme == "https" && uri.host == source.host) {
+            "URL host ${uri.host} does not match ${source.displayName} (${source.host})"
+        }
+        val path = uri.rawPath ?: ""
+        fun requireBulk() = require(
+            identifiersSent == listOf(SentIdentifier.NoneBulk),
+        ) { "${source.displayName} is a bulk file; identifiers must be NoneBulk" }
+        fun requireScheme(codeInPath: String?) {
+            val logged = identifiersSent.singleOrNull() as? SentIdentifier.SchemeCode
+            require(logged != null && logged.code == codeInPath) {
+                "Logged scheme code does not match the ${source.displayName} URL"
+            }
+        }
+        when (source) {
+            FeedSource.AMFI_NAV -> {
+                require(path == "/spages/NAVAll.txt") { "Unexpected AMFI path: $path" }
+                requireBulk()
+            }
+            FeedSource.NSE_BHAVCOPY -> {
+                require(
+                    path.startsWith("/content/cm/BhavCopy_NSE_CM_") &&
+                        path.endsWith(".csv.zip"),
+                ) { "Unexpected NSE bhavcopy path: $path" }
+                requireBulk()
+            }
+            FeedSource.MFAPI_HISTORY -> requireScheme(
+                Regex("""/mf/(\d+)(/latest)?""").matchEntire(path)?.groupValues?.get(1),
+            )
+            FeedSource.BENCHMARK_NIFTY50 -> {
+                // Default-on only because the code is a fixed public
+                // constant; any other scheme here would be a per-holding
+                // lookup smuggled past the mfapi opt-in.
+                requireScheme(
+                    Regex("""/mf/(\d+)""").matchEntire(path)?.groupValues?.get(1),
+                )
+                require(
+                    (identifiersSent.single() as SentIdentifier.SchemeCode).code ==
+                        NiftyBenchmark.SCHEME_CODE,
+                ) { "Benchmark source may only fetch the fixed proxy scheme" }
+            }
+            FeedSource.YAHOO_CHART -> {
+                val segment = Regex("""/v8/finance/chart/(.+)""")
+                    .matchEntire(path)?.groupValues?.get(1)
+                val symbolInPath = segment?.let {
+                    runCatching { URLDecoder.decode(it, Charsets.UTF_8) }.getOrNull()
+                }
+                val logged = identifiersSent.singleOrNull() as? SentIdentifier.Symbol
+                require(logged != null && logged.symbol == symbolInPath) {
+                    "Logged symbol does not match the Yahoo URL"
+                }
+            }
+        }
     }
 
     // Typed conveniences -----------------------------------------------------
@@ -149,7 +227,7 @@ class FeedGateway(
             Endpoints.mfApiHistory(schemeCode, from, to),
             listOf(SentIdentifier.SchemeCode(schemeCode)),
         )
-        return MfApiParser.parse(r.bodyText)
+        return MfApiParser.parse(r.bodyText).also { requireScheme(it, schemeCode) }
     }
 
     fun latestNav(schemeCode: String): MfApiHistory {
@@ -158,7 +236,14 @@ class FeedGateway(
             Endpoints.mfApiLatest(schemeCode),
             listOf(SentIdentifier.SchemeCode(schemeCode)),
         )
-        return MfApiParser.parse(r.bodyText)
+        return MfApiParser.parse(r.bodyText).also { requireScheme(it, schemeCode) }
+    }
+
+    /** A redirected/reused code upstream must never price the wrong fund. */
+    private fun requireScheme(history: MfApiHistory, schemeCode: String) {
+        require(history.schemeCode == schemeCode) {
+            "mfapi scheme mismatch: asked $schemeCode, got ${history.schemeCode}"
+        }
     }
 
     fun equityCloses(date: LocalDate): ParseResult<BhavcopyRow> {
@@ -200,6 +285,15 @@ class FeedGateway(
             FeedSource.YAHOO_CHART, RequestPurpose.EQUITY_PRICE_FALLBACK,
             Endpoints.yahooChart(symbol), listOf(SentIdentifier.Symbol(symbol)),
         )
-        return YahooChartParser.parse(r.bodyText)
+        val chart = YahooChartParser.parse(r.bodyText)
+        // Never price a holding from a different symbol's chart, and never
+        // book a non-INR close as rupees for an Indian listing.
+        require(chart.symbol.equals(symbol, ignoreCase = true)) {
+            "Yahoo symbol mismatch: asked $symbol, got ${chart.symbol}"
+        }
+        require(chart.currency == null || chart.currency == "INR") {
+            "Yahoo currency mismatch for $symbol: ${chart.currency}"
+        }
+        return chart
     }
 }

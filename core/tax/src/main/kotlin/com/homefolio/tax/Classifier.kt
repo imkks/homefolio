@@ -52,18 +52,29 @@ object GainsClassifier {
         }
         return when (rules.specifiedMfDefinition) {
             SpecifiedMfDefinition.EQUITY_NOT_MORE_THAN_35_PCT -> when {
-                fundEquityPct == null -> FundTaxKind.UNKNOWN
-                fundEquityPct <= BigDecimal("35") -> FundTaxKind.SPECIFIED
-                else -> FundTaxKind.RESIDUAL
+                fundEquityPct != null && fundEquityPct <= BigDecimal("35") ->
+                    FundTaxKind.SPECIFIED
+                fundEquityPct != null -> FundTaxKind.RESIDUAL
+                // Debt/money-market above 65% leaves at most 35% for
+                // domestic equity shares, so the old test is met too.
+                fundDebtMoneyMarketPct != null &&
+                    fundDebtMoneyMarketPct > BigDecimal("65") -> FundTaxKind.SPECIFIED
+                else -> FundTaxKind.UNKNOWN
             }
             SpecifiedMfDefinition.DEBT_MORE_THAN_65_PCT -> when {
                 fundDebtMoneyMarketPct != null && fundDebtMoneyMarketPct > BigDecimal("65") ->
                     FundTaxKind.SPECIFIED
                 fundOfFundsIntoSpecifiedPct != null &&
                     fundOfFundsIntoSpecifiedPct >= BigDecimal("65") -> FundTaxKind.SPECIFIED
-                fundDebtMoneyMarketPct == null && fundOfFundsIntoSpecifiedPct == null &&
-                    fundEquityPct == null -> FundTaxKind.UNKNOWN
-                else -> FundTaxKind.RESIDUAL
+                // Known not specified: debt share itself is at most 65%,
+                // or equity above 35% leaves at most 65% for debt. A
+                // missing debt share with low/unknown equity could still
+                // be a specified fund, so that stays UNKNOWN, never a
+                // residual guess that would understate tax.
+                fundDebtMoneyMarketPct != null -> FundTaxKind.RESIDUAL
+                fundEquityPct != null && fundEquityPct > BigDecimal("35") ->
+                    FundTaxKind.RESIDUAL
+                else -> FundTaxKind.UNKNOWN
             }
         }
     }
@@ -114,19 +125,40 @@ object GainsClassifier {
             longTermThresholdMonths = threshold, warnings = warnings.toList(),
         )
 
-        // SGB redemption exemption: not a transfer for an individual when
-        // redeemed at maturity (conditions narrowed in later amendments to
-        // holding from original issue — flagged uncertain in README, so both
-        // conditions must be explicitly true here).
+        // SGB redemption exemption (old s.47(viic) / 2025 Act s.70(1)(x),
+        // Chavanni reading): for a redemption before 1 Apr 2026 only the
+        // 2015-I tranche (the 2015 Scheme the old text names) is exempt,
+        // with no holding condition; later/unknown series are taxable
+        // and not verified. From 1 Apr 2026 exemption needs both holding
+        // from original issue and redemption at maturity, explicitly
+        // true. An exchange sale is always a taxable transfer.
         if (assetClass == AssetClass.SOVEREIGN_GOLD_BOND) {
-            if (lot.sgbRedeemedAtMaturity == true && lot.sgbHeldFromOriginalIssue == true) {
+            val exempt = if (lot.saleDate.isBefore(LocalDate.of(2026, 4, 1))) {
+                lot.isin?.trim()?.uppercase() == SgbTranches.all.first().isin &&
+                    lot.sgbRedeemedAtMaturity != false
+            } else {
+                lot.sgbRedeemedAtMaturity == true && lot.sgbHeldFromOriginalIssue == true
+            }
+            if (exempt) {
                 val gain = lot.costTotal?.let { lot.saleConsiderationTotal - it - lot.transferExpenses }
                 return result(Term.EXEMPT_REDEMPTION, RateKind.EXEMPT, SectionKind.EXEMPT,
                     null, gain, lot.costTotal)
             }
-            if (lot.sgbRedeemedAtMaturity == null || lot.sgbHeldFromOriginalIssue == null) {
-                warnings += "SGB exemption conditions unknown; treated as a normal transfer. " +
-                    "Redemption at maturity may be exempt — verify."
+            if (lot.sgbRedeemedAtMaturity == false &&
+                lot.isin?.trim()?.uppercase() == SgbTranches.all.first().isin &&
+                lot.saleDate.isBefore(LocalDate.of(2026, 4, 1))
+            ) {
+                warnings += "2015-I SGB sold before maturity: an early redemption " +
+                    "before 1 Apr 2026 may be exempt, an exchange sale is taxable. " +
+                    "Set the maturity-redemption flag if this was a redemption."
+            } else if (lot.sgbRedeemedAtMaturity != false) {
+                warnings += if (lot.saleDate.isBefore(LocalDate.of(2026, 4, 1))) {
+                    "SGB redemption before 1 Apr 2026: only the 2015-I series is " +
+                        "confirmed exempt; this series is treated as taxable (not verified)."
+                } else {
+                    "SGB exemption needs holding from original issue to maturity; " +
+                        "treated as a normal transfer — verify."
+                }
             }
         }
 
@@ -135,7 +167,10 @@ object GainsClassifier {
             return result(Term.UNKNOWN, RateKind.UNKNOWN, SectionKind.UNKNOWN, null, null, null)
         }
         if (lot.saleDate.isBefore(lot.acquisitionDate)) {
-            warnings += "Sale date is before acquisition date; check source data."
+            // Impossible lot: never let a fabricated term/gain into totals.
+            warnings += "Sale date is before acquisition date; term and gain cannot " +
+                "be determined — check source data."
+            return result(Term.UNKNOWN, RateKind.UNKNOWN, SectionKind.UNKNOWN, null, null, null)
         }
 
         val longTerm = isLongTerm(lot.acquisitionDate, lot.saleDate, threshold)

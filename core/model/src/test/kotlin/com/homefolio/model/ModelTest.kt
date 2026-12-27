@@ -88,6 +88,8 @@ class DatesQualityTest {
         assertEquals(LocalDate.of(2026, 4, 1), BusinessDates.financialYearStart(LocalDate.of(2027, 2, 1)))
         assertEquals("FY 2026-27", BusinessDates.financialYearLabel(LocalDate.of(2026, 12, 25)))
         assertEquals("FY 2025-26", BusinessDates.financialYearLabel(LocalDate.of(2026, 3, 31)))
+        // Century boundary pads to two digits, never "FY 2099-0".
+        assertEquals("FY 2099-00", BusinessDates.financialYearLabel(LocalDate.of(2099, 6, 1)))
     }
 
     @Test fun `unknown cost and date are partial never complete`() {
@@ -145,6 +147,27 @@ class LedgerEventModelTest {
         val m = meta().copy(dedupKey = "cas:abc", occurrenceIndex = 2)
         assertEquals("cas:abc#2", m.dedupIdentity)
         assertNull(meta().dedupIdentity)
+    }
+
+    @Test fun `negative totals and fees rejected`() {
+        // A negative totalCost/fees silently manufactured negative
+        // invested amounts and inflated gains; pricePerUnit was the
+        // only field validated before the audit.
+        assertThrows(IllegalArgumentException::class.java) {
+            Buy(meta(), BigDecimal("10"), totalCost = Money.of("-100"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Buy(meta(), BigDecimal("10"), BigDecimal("100"), fees = Money.of("-5"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Sell(meta(), BigDecimal("10"), totalProceeds = Money.of("-100"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            OpeningLot(meta(), BigDecimal("10"), totalCost = Money.of("-1"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            TransferIn(meta(), BigDecimal("10"), totalCost = Money.of("-1"))
+        }
     }
 
     @Test fun `instrument isin validation`() {

@@ -170,4 +170,59 @@ class WorksheetHarvestIncomeTest {
         assertMoney("5000", ws.rows.single().balanceGain)
         assertMoney("5000", ws.totalBalanceGain)
     }
+
+    @Test fun `worksheet csv keeps unit precision and total is null when lots excluded`() {
+        val lot = equityLot(id = "units", quantity = "123.456", cost = "10000", sale = "15000")
+        val ws = Schedule112A.worksheet(listOf(lot), FiscalYear(2025))
+        assertTrue(ws.toCsv().contains("123.456"))
+        assertMoney("5000", ws.totalBalanceGain)
+
+        val unknownStt = equityLot(id = "nostt", cost = "10000", sale = "15000")
+            .copy(sttPaidOnTransfer = null)
+        val withExcluded = Schedule112A.worksheet(listOf(lot, unknownStt), FiscalYear(2025))
+        assertEquals(1, withExcluded.rows.size)
+        assertEquals(1, withExcluded.excludedLotIdsWithReasons.size)
+        // A partial sum must not pose as the worksheet total.
+        assertEquals(null, withExcluded.totalBalanceGain)
+    }
+
+    @Test fun `pre april 2020 dividends exempt with 115BBDA excess`() {
+        val events = listOf(
+            IncomeEvent("1", d("2019-08-01"), IncomeKind.DIVIDEND_EQUITY, bd("900000")),
+            IncomeEvent("2", d("2019-11-01"), IncomeKind.DIVIDEND_EQUITY, bd("300000")),
+            IncomeEvent("3", d("2019-09-01"), IncomeKind.MF_IDCW, bd("50000")),
+            IncomeEvent("4", d("2020-03-31"), IncomeKind.FD_INTEREST, bd("40000")),
+        )
+        val s = IncomeSummariser.summarise(events, FiscalYear(2019))
+        assertMoney("40000", s.slabTaxableTotal) // interest only
+        assertMoney("1050000", s.exemptTotal) // 10,00,000 dividend + 50,000 IDCW
+        assertMoney("200000", s.specialRateTaxableTotal) // above Rs 10 lakh
+        assertMoney("20000", s.specialRateTax) // 10% on the excess
+        // On/after 1 Apr 2020 the same dividend is slab income.
+        val after = IncomeSummariser.summarise(
+            listOf(IncomeEvent("5", d("2020-04-01"), IncomeKind.DIVIDEND_EQUITY, bd("10000"))),
+            FiscalYear(2020),
+        )
+        assertMoney("10000", after.slabTaxableTotal)
+        assertMoney("0", after.exemptTotal)
+    }
+
+    @Test fun `harvesting headroom includes unused realised losses`() {
+        // Realised LT loss 2,00,000 this FY: headroom is loss + exemption.
+        val realised = listOf(
+            equityLot(id = "loss", acquired = "2023-01-10", sold = "2026-09-10",
+                cost = "600000", sale = "400000")
+        )
+        val open = listOf(
+            OpenLot(
+                id = "winner", assetClass = AssetClass.LISTED_EQUITY, name = "Winner",
+                quantity = bd("100"), acquisitionDate = d("2023-01-10"),
+                costTotal = bd("200000"), currentValueTotal = bd("500000"),
+                sttPaidOnAcquisition = true,
+            )
+        )
+        val report = Harvesting.analyse(open, realised, asOf = d("2026-12-01"))
+        assertMoney("325000", report.exemptionHeadroom)
+        assertMoney("300000", report.gainCandidates.single().suggestedHarvestGain)
+    }
 }

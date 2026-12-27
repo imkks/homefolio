@@ -95,7 +95,17 @@ private val PASSWORD_MARKER = Regex(
  */
 fun isPasswordProtectedPdf(pdfBytes: ByteArray): Boolean {
     // ISO-8859-1 keeps bytes 1:1 so the ASCII marker survives conversion.
-    val text = pdfBytes.toString(Charsets.ISO_8859_1)
+    // The trailer lives at the end (linearized files also carry one at
+    // the start), so scan head+tail instead of copying a huge PDF into
+    // a String. A miss is safe: extraction failure still prompts.
+    val window = 1024 * 1024
+    val text = if (pdfBytes.size <= window * 2) {
+        pdfBytes.toString(Charsets.ISO_8859_1)
+    } else {
+        pdfBytes.copyOfRange(0, window).toString(Charsets.ISO_8859_1) +
+            pdfBytes.copyOfRange(pdfBytes.size - window, pdfBytes.size)
+                .toString(Charsets.ISO_8859_1)
+    }
     return text.contains("/Encrypt")
 }
 
@@ -144,7 +154,11 @@ class CasImportService(
 // Shared CAS text helpers
 // ---------------------------------------------------------------------------
 
-private val ISIN_PATTERN = Regex("""(?<![A-Z0-9])IN[A-Z0-9]{10}(?![A-Z0-9])""")
+private val ISIN_PATTERN = Regex("""(?i)(?<![A-Z0-9])IN[A-Z0-9]{10}(?![A-Z0-9])""")
+
+// Depository statements can hold foreign securities too; a non-IN ISIN
+// line must not be silently ignored just because it is not Indian.
+private val ANY_ISIN_PATTERN = Regex("""(?i)(?<![A-Z0-9])[A-Z]{2}[A-Z0-9]{9}[0-9](?![A-Z0-9])""")
 private val DATE_TOKEN = """\d{1,2}[-/ ][A-Za-z]{3,9}[-/ ]\d{2,4}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}-\d{2}-\d{2}"""
 private val PERIOD_PATTERN = Regex(
     """(?i)(?:from|period:?)\s*($DATE_TOKEN)\s*(?:to|-|–)\s*($DATE_TOKEN)""",
@@ -199,7 +213,54 @@ object MutualFundCasParser : CasTextParser {
         return score.coerceAtMost(1.0)
     }
 
-    private val folioPattern = Regex("""(?i)Folio\s*(?:No\.?|Number)?\s*[:\-]?\s*([0-9A-Za-z][0-9A-Za-z/\-]*)""")
+    private val folioPattern = Regex(
+        """(?i)Folio\s*(?:No\.?|Number)?\s*[:\-]?\s*([0-9A-Za-z][0-9A-Za-z/\-]*(?:\s*/\s*[0-9A-Za-z]+)?)""",
+    )
+    private val schemeLabelPattern = Regex("""(?i)^Scheme(?:\s+Name)?\s*[:\-]\s*(.+)$""")
+    private val dateStartPattern = Regex("""^\s*($DATE_TOKEN)\b""")
+    private val numericToken = Regex("""^\(?-?[\d,]+(?:\.\d+)?\)?$""")
+
+    private data class CasTxRow(
+        val dateText: String,
+        val description: String,
+        val amountText: String,
+        val unitsText: String,
+        val navText: String,
+        val balanceText: String,
+    )
+
+    /**
+     * Fallback for rows the strict decimal pattern misses: integer
+     * amount/units/NAV ("Bonus 0 10 100", "Purchase 5,000 50 100.0000").
+     * Takes the last 4 (amount, units, NAV, balance) or last 3 numeric
+     * tokens, whichever is arithmetically sane, and only when the
+     * description carries a recognisable transaction verb - otherwise
+     * the row is reported as unrecognised instead of guessed.
+     */
+    private fun fallbackTxRow(line: String): CasTxRow? {
+        val dateMatch = dateStartPattern.find(line) ?: return null
+        val rest = line.substring(dateMatch.range.last + 1).trim()
+        val tokens = rest.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        for (take in listOf(4, 3)) {
+            if (tokens.size <= take) continue
+            val numbers = tokens.takeLast(take)
+            if (!numbers.all { numericToken.matches(it) }) continue
+            val description = tokens.dropLast(take).joinToString(" ")
+            if (mapTxType(description) == null) continue
+            val amount = parseMagnitude(numbers[0]) ?: continue
+            val units = parseMagnitude(numbers[1]) ?: continue
+            val nav = parseDecimal(numbers[2]) ?: continue
+            val sane = amount.signum() == 0 || units.signum() == 0 ||
+                amount.subtract(units.multiply(nav)).abs() <=
+                maxOf(BigDecimal("2.00"), amount.multiply(BigDecimal("0.02")))
+            if (!sane) continue
+            return CasTxRow(
+                dateMatch.groupValues[1], description, numbers[0], numbers[1],
+                numbers[2], if (take == 4) numbers[3] else "",
+            )
+        }
+        return null
+    }
     private val txPattern = Regex(
         """^\s*($DATE_TOKEN)\s+(.+?)\s+(\(?-?[\d,]+\.\d+\)?)\s+(\(?-?[\d,]+\.\d+\)?)\s+([\d,]+\.\d+)(?:\s+(\(?-?[\d,]+\.\d+\)?))?\s*$""",
     )
@@ -239,9 +300,12 @@ object MutualFundCasParser : CasTextParser {
         var navDate: LocalDate? = null
         var valuation: BigDecimal? = null
         var schemeStartLine: Int? = null
+        var pendingSchemeName: String? = null
+        var skippedRows = 0
+        var unrecognisedTxLines = 0
 
         fun flushHolding() {
-            val quantity = closingUnits ?: lastBalance
+            val quantity = (closingUnits ?: lastBalance)?.takeIf { it.signum() >= 0 }
             if (schemeName != null || schemeIsin != null) {
                 if (quantity != null || valuation != null) {
                     holdings += ParsedHolding(
@@ -254,10 +318,32 @@ object MutualFundCasParser : CasTextParser {
                         asOfDate = navDate ?: periodEnd,
                         panMasked = blockPanMasked ?: currentPanMasked,
                         confidence = if (closingUnits != null && schemeIsin != null) 0.9 else 0.65,
-                        warnings = if (closingUnits == null) {
-                            listOf("Closing balance not found; quantity taken from last transaction balance")
-                        } else {
-                            emptyList()
+                        warnings = buildList {
+                            if (closingUnits == null) {
+                                add("Closing balance not found; quantity taken from last transaction balance")
+                            }
+                            val closing = closingUnits
+                            val last = lastBalance
+                            if (closing != null && last != null &&
+                                closing.subtract(last).abs() > BigDecimal("0.0015")
+                            ) {
+                                add(
+                                    "Closing unit balance ($closing) does not match the last " +
+                                        "transaction balance ($last); a transaction row may " +
+                                        "have been missed or misread - verify in review",
+                                )
+                            }
+                            if (closing != null && closing.signum() < 0) {
+                                add("Closing unit balance is negative; quantity treated as unknown")
+                            }
+                            val value = valuation
+                            val navValue = nav
+                            if (closing != null && value != null && navValue != null &&
+                                closing.multiply(navValue).subtract(value).abs() >
+                                maxOf(BigDecimal("2.00"), value.multiply(BigDecimal("0.01")))
+                            ) {
+                                add("Valuation does not match closing units x NAV; verify columns in review")
+                            }
                         },
                     )
                 }
@@ -280,7 +366,10 @@ object MutualFundCasParser : CasTextParser {
                 }
             }
 
-            folioPattern.find(line)?.let { match ->
+            schemeLabelPattern.find(line)?.let { match ->
+                pendingSchemeName = cleanSchemeName(match.groupValues[1])
+            }
+            if (!txPattern.matches(line)) folioPattern.find(line)?.let { match ->
                 // A new folio ends the previous scheme block.
                 if (folioMasked != null && maskAccountRef(match.groupValues[1]) != folioMasked) {
                     flushHolding()
@@ -290,22 +379,36 @@ object MutualFundCasParser : CasTextParser {
                 blockPanMasked = currentPanMasked
             }
 
-            val isinInLine = ISIN_PATTERN.find(line)?.value
+            val isinInLine = ISIN_PATTERN.find(line)?.value?.uppercase()
             val looksLikeScheme = isinInLine != null &&
                 !txPattern.matches(line) &&
-                line.length > isinInLine.length + 3 &&
                 !line.contains(Regex("""(?i)closing|opening|valuation"""))
             if (looksLikeScheme && isinInLine != schemeIsin) {
                 flushHolding()
                 schemeIsin = isinInLine
-                schemeName = cleanSchemeName(line)
+                // Scheme name may be on its own "Scheme:" line with the
+                // ISIN alone on the next; keep the pending name then.
+                schemeName = cleanSchemeName(line) ?: pendingSchemeName
+                pendingSchemeName = null
                 schemeStartLine = lineNumber
                 blockPanMasked = currentPanMasked
+                // A summary scheme line may carry closing/NAV/valuation
+                // on the same line; do not lose them to the continue.
+                closingPattern.find(line)?.let {
+                    closingUnits = parseDecimal(it.groupValues[1])
+                }
+                navPattern.find(line)?.let {
+                    nav = parseDecimal(it.groupValues[2])
+                    navDate = parseDate(it.groupValues[1].ifEmpty { null }) ?: navDate
+                }
+                valuationPattern.find(line)?.let {
+                    valuation = parseDecimal(it.groupValues[1])
+                }
                 continue
             }
 
             closingPattern.find(line)?.let {
-                closingUnits = parseMagnitude(it.groupValues[1])
+                closingUnits = parseDecimal(it.groupValues[1])
             }
             navPattern.find(line)?.let {
                 nav = parseDecimal(it.groupValues[2])
@@ -315,15 +418,113 @@ object MutualFundCasParser : CasTextParser {
                 valuation = parseDecimal(it.groupValues[1])
             }
 
-            val tx = txPattern.find(line) ?: continue
-            val (dateText, description, amountText, unitsText, navText, balanceText) = tx.destructured
-            val type = mapTxType(description)
+            val txMatch = txPattern.find(line)
+            val txRow = if (txMatch != null) {
+                val (d, desc, amt, units, navT, bal) = txMatch.destructured
+                CasTxRow(d, desc, amt, units, navT, bal)
+            } else {
+                fallbackTxRow(line)
+            }
+            if (txRow == null) {
+                // A dated line with numbers/verbs that we cannot read is
+                // a dropped transaction until proven otherwise: count
+                // and warn instead of silently continuing.
+                val looksLikeTx = dateStartPattern.containsMatchIn(line) &&
+                    !line.contains(Regex("""(?i)opening|closing|valuation|period""")) &&
+                    line.split(Regex("""\s+""")).count { numericToken.matches(it) } >= 2
+                if (looksLikeTx) {
+                    skippedRows++
+                    unrecognisedTxLines++
+                    if (unrecognisedTxLines <= 10) {
+                        warnings += "Line $lineNumber: transaction-like row not recognised " +
+                            "and not imported: ${maskPansInText(line).take(120)}"
+                    }
+                }
+                continue
+            }
+            val (dateText, description, amountText, unitsText, navText, balanceText) = txRow
             val rowWarnings = mutableListOf<String>()
+            // Administrative zero rows (SIP cancelled, nominee/KYC
+            // updates) are not transactions; skip them counted.
+            val signedUnits = parseDecimal(unitsText)
+            val signedAmount = parseDecimal(amountText)
+            val descriptionLower = description.lowercase()
+            val administrative = listOf(
+                "sip cancelled", "sip canceled", "sipcancelled", "nominee",
+                "kyc", "mandate", "address updated",
+            ).any { it in descriptionLower }
+            if (administrative && (signedUnits?.signum() ?: 0) == 0 &&
+                (signedAmount?.signum() ?: 0) == 0
+            ) {
+                skippedRows++
+                warnings += "Line $lineNumber: administrative row skipped: " +
+                    maskPansInText(description.trim()).take(80)
+                continue
+            }
+            var type = mapTxType(description)
+            // Bare "Switch"/"STP"/"Transfer" narrations get direction
+            // from the signed units, with a warning.
+            if (type == null && listOf("switch", "stp", "transfer").any { it in descriptionLower }) {
+                val out = (signedUnits?.signum() ?: 0) < 0
+                type = when {
+                    "transfer" in descriptionLower ->
+                        if (out) TxType.TRANSFER_OUT else TxType.TRANSFER_IN
+                    out -> TxType.SWITCH_OUT
+                    else -> TxType.SWITCH_IN
+                }
+                rowWarnings += "Direction inferred from signed units for narration " +
+                    "'${maskPansInText(description.trim())}'; verify in review"
+            }
+            // Reversal/rejection narrations and negative-unit inflow
+            // rows are the opposite leg, not a fresh purchase: a
+            // "Purchase Reversal (5,000) (50)" must not double-count.
+            val reversalWording = listOf(
+                "reversal", "reversed", "rejection", "rejected",
+                "dishonour", "dishonor", "bounced",
+            ).any { it in descriptionLower }
+            val negativeInflow = (signedUnits?.signum() ?: 0) < 0 && type in setOf(
+                TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN, TxType.TRANSFER_IN,
+            )
+            if (reversalWording || negativeInflow) {
+                val flipped = type?.reversed()
+                if (flipped != null) {
+                    rowWarnings += "Row is a reversal/negative inflow; imported as " +
+                        "opposite leg ($type -> $flipped) - verify in review"
+                    type = flipped
+                } else if (type != null) {
+                    rowWarnings += "Row has reversal wording/negative amount but no " +
+                        "reversible type; classify manually in review"
+                    type = null
+                }
+            }
+            // A negative dividend/charge is a clawback/refund, not income.
+            if ((signedAmount?.signum() ?: 0) < 0 &&
+                type in setOf(TxType.DIVIDEND, TxType.INTEREST, TxType.CHARGE)
+            ) {
+                rowWarnings += "Negative ${type} amount; classify manually in review"
+                type = null
+            }
+            if ("merger" in descriptionLower || "amalgamation" in descriptionLower) {
+                rowWarnings += "Scheme merger leg imported as a transfer; " +
+                    "original cost/acquisition date carry over - verify in review"
+            }
             if (schemeIsin == null && schemeName == null) {
                 rowWarnings += "Transaction found before any scheme header; instrument unknown"
             }
             if (folioMasked == null) rowWarnings += "Folio not identified for this transaction"
-            lastBalance = parseMagnitude(balanceText.ifEmpty { null }) ?: lastBalance
+            lastBalance = parseDecimal(balanceText.ifEmpty { null }) ?: lastBalance
+            // Amount vs units x NAV sanity (stamp duty/STT/exit load
+            // explain small gaps; a large one means misread columns).
+            val amountMagnitude = parseMagnitude(amountText)
+            val unitsMagnitude = parseMagnitude(unitsText)
+            val navValue = parseDecimal(navText)
+            if (amountMagnitude != null && unitsMagnitude != null && navValue != null &&
+                amountMagnitude.signum() > 0 && unitsMagnitude.signum() > 0 &&
+                amountMagnitude.subtract(unitsMagnitude.multiply(navValue)).abs() >
+                maxOf(BigDecimal("2.00"), amountMagnitude.multiply(BigDecimal("0.02")))
+            ) {
+                rowWarnings += "Amount does not match units x NAV beyond charges/rounding; verify columns in review"
+            }
             // IDCW payout / TDS / stamp-duty rows print 0.000 units: that
             // is "no units move", i.e. quantity unknown/not-applicable
             // (null), not a zero-unit transaction.
@@ -359,6 +560,10 @@ object MutualFundCasParser : CasTextParser {
             warnings += "Statement contains ${pansSeen.size} PANs (${pansSeen.joinToString()}); " +
                 "rows are attributed to the nearest preceding PAN - verify holder attribution in review"
         }
+        if (unrecognisedTxLines > 10) {
+            warnings += "$unrecognisedTxLines transaction-like rows were not recognised " +
+                "and not imported (first 10 listed above)"
+        }
         if (transactions.isEmpty() && holdings.isEmpty()) {
             warnings += "No folio/scheme/transaction rows recognised; check this is a detailed (not summary) CAS"
         }
@@ -370,6 +575,7 @@ object MutualFundCasParser : CasTextParser {
             periodStart = periodStart,
             periodEnd = periodEnd,
             warnings = warnings,
+            skippedRows = skippedRows,
         )
     }
 }
@@ -406,7 +612,9 @@ object DepositoryCasParser : CasTextParser {
     }
 
     private val dpPattern = Regex("""(?i)DP\s*ID\s*[:\-]?\s*([A-Za-z0-9]+)""")
-    private val clientPattern = Regex("""(?i)Client\s*ID\s*[:\-]?\s*([A-Za-z0-9]+)""")
+    private val clientPattern = Regex(
+        """(?i)(?:Client|BO|Beneficiary\s+Owner)\s*ID\s*[:\-]?\s*([A-Za-z0-9]+)""",
+    )
     private val pureNumber = Regex("""^\(?-?[\d,]+(?:\.\d+)?\)?$""")
     private val dateAtStart = Regex("""^\s*($DATE_TOKEN)\b""")
     private val actionWords = Regex(
@@ -430,6 +638,7 @@ object DepositoryCasParser : CasTextParser {
         var currentDp: String? = null
         var currentClient: String? = null
         val pansSeen = linkedSetOf<String>()
+        var skippedRows = 0
         fun accountMasked(): String? = maskAccountRef(
             listOfNotNull(currentDp, currentClient).joinToString("").ifEmpty { null },
         )
@@ -438,23 +647,36 @@ object DepositoryCasParser : CasTextParser {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
             val upper = line.uppercase()
-            if ("TRANSACTION" in upper && ("DETAIL" in upper || "STATEMENT" in upper || upper.endsWith("TRANSACTIONS"))) {
+            if ("TRANSACTION" in upper &&
+                ("DETAIL" in upper || "STATEMENT" in upper || "HISTORY" in upper ||
+                    upper.endsWith("TRANSACTIONS"))
+            ) {
                 inTransactionSection = true
                 continue
             }
-            if ("HOLDING" in upper && ISIN_PATTERN.find(line) == null) {
+            if ("HOLDING" in upper && ANY_ISIN_PATTERN.find(line) == null) {
                 inTransactionSection = false
                 continue
             }
-            if (ISIN_PATTERN.find(line) == null) {
+            if (ANY_ISIN_PATTERN.find(line) == null) {
                 findMaskedPan(line)?.let { currentPanMasked = it; pansSeen += it }
                 dpPattern.find(line)?.let { currentDp = it.groupValues[1] }
                 clientPattern.find(line)?.let { currentClient = it.groupValues[1] }
+                // A dated credit/debit line with no ISIN is a dropped
+                // transaction until proven otherwise: count and warn.
+                if (inTransactionSection && dateAtStart.containsMatchIn(line) &&
+                    actionWords.containsMatchIn(line)
+                ) {
+                    skippedRows++
+                    warnings += "Line ${index + 1}: transaction row without an ISIN " +
+                        "not imported: ${maskPansInText(line).take(120)}"
+                }
                 continue
             }
-            val isin = ISIN_PATTERN.find(line)!!.value
+            val isinMatch = ANY_ISIN_PATTERN.find(line)!!
+            val isin = isinMatch.value.uppercase()
             val lineNumber = index + 1
-            val afterIsin = line.substringAfter(isin).trim()
+            val afterIsin = line.substring(isinMatch.range.last + 1).trim()
             // Numbers are the trailing pure-number tokens. Security names
             // contain numbers of their own - an SGB tranche reads
             // "2.5% GOLDBONDS 2028 SR III 10 12440.61 124406.10" and the
@@ -477,7 +699,13 @@ object DepositoryCasParser : CasTextParser {
                 // credit is a corporate action, not a transfer in, and an
                 // SGB interest credit is interest, not a transfer.
                 val specific = mapTxType(line)
+                // Pledge/earmark/freeze movements change encumbrance,
+                // not ownership: never import them as transfers.
+                val encumbrance = listOf(
+                    "pledge", "unpledge", "earmark", "freeze", "unfreeze", "lock in", "lock-in",
+                ).any { it in line.lowercase() }
                 val type = when {
+                    encumbrance -> null
                     specific != null &&
                         specific !in setOf(TxType.TRANSFER_IN, TxType.TRANSFER_OUT) -> specific
                     Regex("""(?i)\bcredit\b""").containsMatchIn(line) -> TxType.TRANSFER_IN
@@ -510,7 +738,18 @@ object DepositoryCasParser : CasTextParser {
                         accountMasked = accountMasked(),
                         panMasked = currentPanMasked,
                         confidence = 0.65,
-                        warnings = listOf("Depository transaction row parsed best-effort; verify quantity/price columns"),
+                        warnings = buildList {
+                            add("Depository transaction row parsed best-effort; verify quantity/price columns")
+                            if (encumbrance) {
+                                add("Pledge/earmark/freeze row: ownership does not change; classify manually or exclude")
+                            }
+                            if (numbers.size > 3) {
+                                add(
+                                    "Row has ${numbers.size} numeric columns; only the first " +
+                                        "ones were read as quantity/price - verify in review",
+                                )
+                            }
+                        },
                         rawFields = sanitizeRawFields(mapOf("line" to line)),
                     ),
                 )
@@ -530,10 +769,23 @@ object DepositoryCasParser : CasTextParser {
                     accountMasked = accountMasked(),
                     panMasked = currentPanMasked,
                     confidence = if (quantity != null && value != null) 0.8 else 0.6,
-                    warnings = if (value == null) {
-                        listOf("Holdings row has no recognisable value column")
-                    } else {
-                        emptyList()
+                    warnings = buildList {
+                        if (value == null) {
+                            add("Holdings row has no recognisable value column")
+                        }
+                        if (numbers.size > 3) {
+                            add(
+                                "Holdings row has ${numbers.size} numeric columns " +
+                                    "(free/pledged/locked balances?); first three read as " +
+                                    "quantity/price/value - verify in review",
+                            )
+                        }
+                        if (quantity != null && price != null && value != null &&
+                            quantity.multiply(price).subtract(value).abs() >
+                            maxOf(BigDecimal("2.00"), value.abs().multiply(BigDecimal("0.01")))
+                        ) {
+                            add("Holdings value does not match quantity x price; verify columns in review")
+                        }
                     },
                     rawFields = sanitizeRawFields(mapOf("line" to line)),
                 )
@@ -555,6 +807,7 @@ object DepositoryCasParser : CasTextParser {
             periodStart = periodStart,
             periodEnd = periodEnd,
             warnings = warnings,
+            skippedRows = skippedRows,
         )
     }
 }

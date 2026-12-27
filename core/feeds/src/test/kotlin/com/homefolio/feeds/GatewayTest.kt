@@ -85,4 +85,73 @@ class GatewayTest {
             Endpoints.yahooChart("RELIANCE.NS"),
         )
     }
+
+    @Test
+    fun `url source and logged identifiers must agree, no toggle bypass`() {
+        val fetcher = FakeFetcher(ok("{}"))
+        val log = RequestLog()
+        val consent = FeedConsent().grant(now) // mfapi/yahoo opt-in OFF
+        val gateway = FeedGateway(fetcher, { consent }, log, clock = { now })
+        // Per-holding mfapi URL smuggled under default-on bulk source.
+        assertThrows<IllegalArgumentException> {
+            gateway.fetch(
+                FeedSource.AMFI_NAV, RequestPurpose.LATEST_NAV_BULK,
+                "https://api.mfapi.in/mf/135762/latest",
+                listOf(SentIdentifier.NoneBulk),
+            )
+        }
+        // Benchmark source (default-on) may only fetch the fixed proxy code.
+        assertThrows<IllegalArgumentException> {
+            gateway.fetch(
+                FeedSource.BENCHMARK_NIFTY50, RequestPurpose.BENCHMARK_HISTORY,
+                "https://api.mfapi.in/mf/135762",
+                listOf(SentIdentifier.SchemeCode("135762")),
+            )
+        }
+        // Log must not claim "nothing sent" for a symbol-bearing URL.
+        val yahooOn = FeedGateway(
+            fetcher, { consent.withToggle(FeedSource.YAHOO_CHART, true) }, log,
+            clock = { now },
+        )
+        assertThrows<IllegalArgumentException> {
+            yahooOn.fetch(
+                FeedSource.YAHOO_CHART, RequestPurpose.EQUITY_PRICE_FALLBACK,
+                Endpoints.yahooChart("RELIANCE.NS"),
+                listOf(SentIdentifier.NoneBulk),
+            )
+        }
+        assertTrue(fetcher.requestedUrls.isEmpty())
+    }
+
+    @Test
+    fun `mfapi and yahoo responses for a different instrument are rejected`() {
+        val mfapiBody = """{"meta":{"scheme_code":999999,"scheme_name":"Other"},
+            "data":[{"date":"24-12-2026","nav":"10.0"}],"status":"SUCCESS"}"""
+        val consent = FeedConsent().grant(now)
+            .withToggle(FeedSource.MFAPI_HISTORY, true)
+            .withToggle(FeedSource.YAHOO_CHART, true)
+        val mfGateway = FeedGateway(
+            FakeFetcher(ok(mfapiBody)), { consent }, RequestLog(), clock = { now },
+        )
+        assertThrows<IllegalArgumentException> { mfGateway.latestNav("135762") }
+
+        val yahooBody = """{"chart":{"result":[{"meta":{"symbol":"TCS.NS",
+            "currency":"INR","exchangeTimezoneName":"Asia/Kolkata"},
+            "timestamp":[1798070400],"indicators":{"quote":[{"close":[100.0]}]}}],
+            "error":null}}"""
+        val yGateway = FeedGateway(
+            FakeFetcher(ok(yahooBody)), { consent }, RequestLog(), clock = { now },
+        )
+        assertThrows<IllegalArgumentException> { yGateway.yahooFallback("RELIANCE") }
+    }
+
+    @Test
+    fun `http exception carries retry-after`() {
+        val gateway = FeedGateway(
+            FakeFetcher(FetchResponse(429, ByteArray(0), retryAfterSeconds = 120)),
+            { FeedConsent().grant(now) }, RequestLog(), clock = { now },
+        )
+        val e = assertThrows<FeedHttpException> { gateway.latestNavs() }
+        assertEquals(120L, e.retryAfterSeconds)
+    }
 }

@@ -140,6 +140,8 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                 )
                 else -> Quad(null, null, null, null)
             }
+            val account = data.accountsById[event.meta.accountId]
+            val person = data.peopleById[event.meta.personId]
             ExistingTransaction(
                 id = event.id.toString(),
                 // Source is not recoverable from the dedup key; the
@@ -149,7 +151,14 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                     isin = instrument?.isin,
                     symbol = instrument?.symbol,
                     name = instrument?.name,
+                    folioMasked = if (account?.type == AccountType.MF_FOLIO) {
+                        account.identifierMasked
+                    } else {
+                        null
+                    },
                 ),
+                accountMasked = account?.identifierMasked,
+                panMasked = person?.panMasked,
                 type = type,
                 tradeDate = event.meta.businessDate,
                 quantity = quantity,
@@ -292,12 +301,23 @@ class StatementIdentityResolver(
         ref.isin?.uppercase()?.let { isin ->
             known.firstOrNull { it.isin?.uppercase() == isin }?.let { return it }
         }
+        // Symbol/name matching must never merge two different ISINs
+        // (same ticker reused, same fund name in another plan): only
+        // match a known instrument whose ISIN is absent or identical.
+        val refIsin = ref.isin?.trim()?.uppercase()?.ifEmpty { null }
+        fun isinCompatible(knownIsin: String?): Boolean =
+            refIsin == null || knownIsin.isNullOrBlank() ||
+                knownIsin.trim().uppercase() == refIsin
         ref.symbol?.trim()?.uppercase()?.let { symbol ->
-            known.firstOrNull { it.symbol?.uppercase() == symbol }?.let { return it }
+            known.firstOrNull {
+                it.symbol?.uppercase() == symbol && isinCompatible(it.isin)
+            }?.let { return it }
         }
         val name = ref.name?.trim()?.takeIf { it.isNotEmpty() }
         if (name != null) {
-            known.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it }
+            known.firstOrNull {
+                it.name.equals(name, ignoreCase = true) && isinCompatible(it.isin)
+            }?.let { return it }
         }
         val displayName = name ?: ref.symbol ?: ref.isin ?: "Unknown instrument"
         val isinUpper = ref.isin?.trim()?.uppercase()

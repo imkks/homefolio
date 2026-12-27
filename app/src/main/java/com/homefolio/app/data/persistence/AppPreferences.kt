@@ -34,13 +34,7 @@ class AppPreferences(
 ) {
     private val store = context.applicationContext.dataStore
 
-    val prefs: Flow<AppPrefs> = store.data.catch { error ->
-        if (error is kotlinx.coroutines.CancellationException) throw error
-        // Empty prefs would look like a fresh install (first-run over
-        // existing data), so the failure must be surfaced, not masked.
-        onError(error)
-        emit(androidx.datastore.preferences.core.emptyPreferences())
-    }.map { p ->
+    val prefs: Flow<AppPrefs> = prefsFlow(store.data, onError).map { p ->
         AppPrefs(
             onboarded = p[ONBOARDED] ?: false,
             isSample = p[IS_SAMPLE] ?: false,
@@ -70,6 +64,24 @@ class AppPreferences(
         store.edit { it[HIDE_ON_OPEN] = value }
     }
 
+    /**
+     * Backup-restore display prefs in ONE edit, so a crash cannot
+     * leave onboarded=true with a stale scope/hide-amounts mix.
+     */
+    suspend fun applyRestored(
+        amountsHidden: Boolean,
+        hideAmountsOnOpen: Boolean,
+        scopeId: String,
+    ) {
+        store.edit {
+            it[ONBOARDED] = true
+            it[IS_SAMPLE] = false
+            it[AMOUNTS_HIDDEN] = amountsHidden
+            it[HIDE_ON_OPEN] = hideAmountsOnOpen
+            it[SCOPE_ID] = scopeId
+        }
+    }
+
     /** Delete-all: back to first-run defaults. */
     suspend fun clearAll() {
         store.edit { it.clear() }
@@ -82,4 +94,23 @@ class AppPreferences(
         val AMOUNTS_HIDDEN = booleanPreferencesKey("amounts_hidden")
         val HIDE_ON_OPEN = booleanPreferencesKey("hide_amounts_on_open")
     }
+}
+
+/**
+ * Fail closed on a DataStore failure: report it, then rethrow so every
+ * collector's own error handling (startup error screen, backup export
+ * failure) sees it. The previous behaviour emitted empty preferences
+ * and completed — empty looks like a fresh install (first-run over
+ * existing data, scope/hide-amounts silently reset, backup snapshot
+ * silently exporting defaults), and completing killed the collector
+ * for the rest of the process so later preference writes were never
+ * observed again.
+ */
+internal fun prefsFlow(
+    source: Flow<Preferences>,
+    onError: (Throwable) -> Unit,
+): Flow<Preferences> = source.catch { error ->
+    if (error is kotlinx.coroutines.CancellationException) throw error
+    onError(error)
+    throw error
 }

@@ -56,6 +56,7 @@ import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
+import com.homefolio.app.ui.components.HideAmountsIconButton
 import com.homefolio.app.ui.components.QuietAction
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.LedgerLoadingState
@@ -959,35 +960,5 @@ private fun ClosedLedgerRow(
             }
         }
         Hairline(modifier = Modifier.padding(horizontal = HfShape.PageMargin))
-    }
-}
-
-/**
- * Icon-only hide/show-amounts toggle for the screen header. The shared
- * labelled HideAmountsButton is ~115dp wide; beside "Add" and the arch
- * mark it left ~71dp for the "Holdings" title at 320dp (98dp of
- * serif), so the title wrapped mid-word, and at font_scale 1.3 it
- * wraps on a 360dp phone too. A 48dp eye target keeps the title on
- * one line; the spoken label is unchanged. Hoist into Components.kt
- * as a compact variant when the shared file opens (Summary has the
- * same private copy for the same reason).
- */
-@Composable
-private fun HideAmountsIconButton(hidden: Boolean, onToggle: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(HfShape.MinTouchTarget)
-            .clip(RoundedCornerShape(HfShape.ControlRadius))
-            .clickable(role = Role.Button) { onToggle() }
-            .semantics {
-                contentDescription = if (hidden) "Show amounts" else "Hide amounts"
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        HfIcon(
-            icon = if (hidden) HfIcons.eye else HfIcons.eyeOff,
-            contentDescription = null,
-            tint = HfColors.Secondary,
-        )
     }
 }

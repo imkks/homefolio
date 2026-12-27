@@ -25,9 +25,12 @@ data class DayChange(
 )
 
 fun dayChange(currentValue: BigDecimal, previousValue: BigDecimal): DayChange {
-    val amount = (currentValue - previousValue).roundToPaisa()
-    val percent = if (previousValue.signum() == 0) null
-    else amount.divide(previousValue.abs(), 8, RoundingMode.HALF_UP)
+    val exact = currentValue - previousValue
+    val amount = exact.roundToPaisa()
+    // Percent from the exact difference, not the paisa-rounded amount,
+    // so a sub-paisa move does not report a flat 0%.
+    val percent = if (previousValue.signum() <= 0) null
+    else exact.divide(previousValue, 8, RoundingMode.HALF_UP)
     return DayChange(amount, percent)
 }
 
@@ -56,7 +59,12 @@ data class PortfolioValuation(
     val missingPriceCount: Int,
     /** Null when any holding has unknown cost or missing price. */
     val totalUnrealisedGain: BigDecimal?,
-    /** Null when any priced holding lacks a previous price. */
+    /**
+     * Over exactly the holdings that have a previous price (Chavanni
+     * day-change summary): the percent denominator is those holdings'
+     * previous value only, so unpriced / one-NAV holdings neither hide
+     * nor dilute a known day change. Null when none contribute.
+     */
     val dayChange: DayChange?,
     val assetMix: List<AssetMixEntry>,
     val quality: DataQuality,
@@ -70,14 +78,20 @@ object Analytics {
         instruments: Map<UUID, Instrument> = emptyMap(),
     ): PortfolioValuation {
         val valued = holdings.map { holding ->
+            // A non-positive price is missing data, not a valuation
+            // (same rule as DatedPrice): never a zero/negative market
+            // value, never a crash on a corrupt feed row.
             val quote = prices[holding.key.instrumentId]
+                ?.takeIf { it.pricePerUnit.signum() > 0 }
             var quality = holding.quality
             if (quote == null) quality = quality.with(QualityReason.MISSING_PRICE)
             val marketValue = quote?.let { (holding.quantity * it.pricePerUnit).roundToPaisa() }
             val unrealised = if (marketValue != null && holding.totalInvested != null)
                 (marketValue - holding.totalInvested).roundToPaisa() else null
-            val change = if (quote?.previousPricePerUnit != null && marketValue != null) {
-                dayChange(marketValue, (holding.quantity * quote.previousPricePerUnit).roundToPaisa())
+            val previousPrice = quote?.previousPricePerUnit
+                ?.takeIf { it.signum() > 0 }
+            val change = if (previousPrice != null && marketValue != null) {
+                dayChange(marketValue, (holding.quantity * previousPrice).roundToPaisa())
             } else null
             ValuedHolding(holding, quote?.pricePerUnit, marketValue, unrealised, change, quality)
         }
@@ -88,12 +102,15 @@ object Analytics {
         val totalUnrealised = if (valued.all { it.unrealisedGain != null })
             valued.mapNotNull { it.unrealisedGain }.fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
         else null
-        val totalDayChange = if (valued.isNotEmpty() && valued.all { it.dayChange != null }) {
-            val amount = valued.mapNotNull { it.dayChange?.amount }
+        val contributors = valued.filter { it.dayChange != null && it.marketValue != null }
+        val totalDayChange = if (contributors.isNotEmpty()) {
+            val amount = contributors.mapNotNull { it.dayChange?.amount }
                 .fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
-            val previous = totalKnown - amount
-            DayChange(amount, if (previous.signum() == 0) null
-                else amount.divide(previous.abs(), 8, RoundingMode.HALF_UP))
+            val previous = contributors.fold(BigDecimal.ZERO) { acc, v ->
+                acc + (v.marketValue!! - v.dayChange!!.amount)
+            }
+            DayChange(amount, if (previous.signum() <= 0) null
+                else amount.divide(previous, 8, RoundingMode.HALF_UP))
         } else null
 
         var quality = valued.fold(DataQuality.COMPLETE) { acc, v -> acc.merge(v.quality) }
@@ -120,7 +137,7 @@ object Analytics {
         instruments: Map<UUID, Instrument>,
     ): List<AssetMixEntry> {
         val byClass = valuedHoldings
-            .filter { it.marketValue != null }
+            .filter { it.marketValue != null && it.marketValue.signum() > 0 }
             .groupBy { instruments[it.holding.key.instrumentId]?.assetClass ?: AssetClass.OTHER }
             .mapValues { (_, list) ->
                 list.mapNotNull { it.marketValue }.fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()

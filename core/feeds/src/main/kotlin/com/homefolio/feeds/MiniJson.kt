@@ -24,17 +24,24 @@ object MiniJson {
         return value
     }
 
+    private const val MAX_DEPTH = 100
+    private const val MAX_NUMBER_CHARS = 64
+
     private class Parser(private val s: String) {
         var pos = 0
         fun atEnd() = pos >= s.length
         fun ws() { while (pos < s.length && s[pos] in " \t\r\n") pos++ }
 
-        fun value(): Any? {
+        fun value(depth: Int = 0): Any? {
+            // Bounded nesting: a hostile/corrupt payload must fail with
+            // IllegalArgumentException, not StackOverflowError (an Error
+            // the refresh layer's Exception handlers cannot catch).
+            require(depth <= MAX_DEPTH) { "JSON nested deeper than $MAX_DEPTH" }
             ws()
             require(pos < s.length) { "Unexpected end of JSON" }
             return when (val c = s[pos]) {
-                '{' -> obj()
-                '[' -> arr()
+                '{' -> obj(depth)
+                '[' -> arr(depth)
                 '"' -> string()
                 't' -> literal("true", true)
                 'f' -> literal("false", false)
@@ -52,7 +59,7 @@ object MiniJson {
             return v
         }
 
-        private fun obj(): Map<String, Any?> {
+        private fun obj(depth: Int): Map<String, Any?> {
             pos++ // {
             val map = LinkedHashMap<String, Any?>()
             ws()
@@ -61,7 +68,7 @@ object MiniJson {
                 ws()
                 val key = string()
                 ws(); expect(':')
-                map[key] = value()
+                map[key] = value(depth + 1)
                 ws()
                 if (pos < s.length && s[pos] == ',') { pos++; continue }
                 expect('}')
@@ -69,13 +76,13 @@ object MiniJson {
             }
         }
 
-        private fun arr(): List<Any?> {
+        private fun arr(depth: Int): List<Any?> {
             pos++ // [
             val list = ArrayList<Any?>()
             ws()
             if (pos < s.length && s[pos] == ']') { pos++; return list }
             while (true) {
-                list.add(value())
+                list.add(value(depth + 1))
                 ws()
                 if (pos < s.length && s[pos] == ',') { pos++; continue }
                 expect(']')
@@ -127,7 +134,16 @@ object MiniJson {
                 if (pos < s.length && (s[pos] == '+' || s[pos] == '-')) pos++
                 while (pos < s.length && s[pos].isDigit()) pos++
             }
-            return BigDecimal(s.substring(start, pos))
+            val text = s.substring(start, pos)
+            // Prices/timestamps are short; a giant exponent or digit run
+            // is corrupt input and can make BigDecimal arithmetic explode.
+            require(text.length <= MAX_NUMBER_CHARS) { "JSON number too long at $start" }
+            val expIndex = text.indexOfFirst { it == 'e' || it == 'E' }
+            val exp = if (expIndex >= 0) text.substring(expIndex + 1) else ""
+            require(exp.isEmpty() || (exp.toIntOrNull()?.let { kotlin.math.abs(it) <= 100 } == true)) {
+                "JSON number exponent out of range at $start"
+            }
+            return BigDecimal(text)
         }
 
         private fun expect(c: Char) {

@@ -15,8 +15,11 @@ data class AppLockPolicy(
     val autoLockAfter: Duration = Duration.ofMinutes(1),
     /** Blank the recents thumbnail / block screenshots (FLAG_SECURE). */
     val hideInRecents: Boolean = true,
-    /** Mask amounts until unlocked, even if the app was left open. */
-    val maskAmountsWhileLocked: Boolean = true,
+    // No maskAmountsWhileLocked knob: the lock screen replaces the
+    // whole content tree, so amounts are never composed while locked
+    // — masking is unconditional and a toggle would be a lie. The DB
+    // column / backup field of that name remain for compatibility and
+    // are always written true.
 ) {
     init {
         require(!autoLockAfter.isNegative) { "autoLockAfter must be >= 0 (0 = lock immediately)" }

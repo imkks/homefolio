@@ -149,12 +149,27 @@ object BackupPayloadCodec {
         return out.toString().toByteArray(Charsets.UTF_8)
     }
 
+    /** Plaintext cap: the encrypted file is already capped at 64MB;
+     *  anything larger here did not come from BackupFormat. */
+    private const val MAX_PLAINTEXT_BYTES = 64 * 1024 * 1024
+
+    /** Total rows across every array: per-array caps alone allowed
+     *  ~1.7M rows, whose decoded object graph can OOM a phone. */
+    private const val MAX_TOTAL_ROWS = 600_000
+
     fun decode(bytes: ByteArray): BackupPayload {
+        if (bytes.size > MAX_PLAINTEXT_BYTES) {
+            invalid("This backup is larger than Homefolio can safely restore.")
+        }
         val root = try {
             MiniJson.parse(bytes.toString(Charsets.UTF_8)) as? Map<*, *>
                 ?: invalid("This backup's contents are not readable.")
         } catch (e: BackupException) {
             throw e
+        } catch (e: OutOfMemoryError) {
+            // A hostile/huge payload must fail with a showable message,
+            // not kill the process mid-restore.
+            invalid("This backup is larger than Homefolio can safely restore.")
         } catch (e: Exception) {
             invalid("This backup's contents are not readable.")
         }
@@ -167,6 +182,15 @@ object BackupPayloadCodec {
                 "This backup was made by a newer version of Homefolio. " +
                     "Update Homefolio and try again.",
             )
+        }
+        // Bound the decoded object graph before constructing entities:
+        // per-array caps alone allowed ~1.7M rows.
+        val declaredRows = listOf(
+            "people", "accounts", "instruments", "events", "prices",
+            "imports", "importItems", "taxOverrides",
+        ).sumOf { key -> (map[key] as? List<*>)?.size ?: 0 }
+        if (declaredRows > MAX_TOTAL_ROWS) {
+            invalid("This backup is larger than Homefolio can safely restore.")
         }
         val payload = try {
             val overridesRaw = map["taxOverrides"]
@@ -199,6 +223,8 @@ object BackupPayloadCodec {
             )
         } catch (e: BackupException) {
             throw e
+        } catch (e: OutOfMemoryError) {
+            invalid("This backup is larger than Homefolio can safely restore.")
         } catch (e: Exception) {
             // Entity/domain constructors reject corrupt rows here. The
             // message stays generic: payload values are never echoed.
@@ -375,6 +401,7 @@ object BackupPayloadCodec {
         field("isin", i.isin)
         field("schemeCode", i.schemeCode)
         field("symbol", i.symbol)
+        field("amfiCategory", i.amfiCategory)
         field("currency", i.currency)
         field("createdAt", i.createdAt.toString())
         field("updatedAt", i.updatedAt.toString())
@@ -533,6 +560,7 @@ object BackupPayloadCodec {
         isin = m.optString("isin"),
         schemeCode = m.optString("schemeCode"),
         symbol = m.optString("symbol"),
+        amfiCategory = m.optString("amfiCategory"),
         currency = m.optString("currency") ?: "INR",
         createdAt = m.reqInstant("createdAt"),
         updatedAt = m.reqInstant("updatedAt"),

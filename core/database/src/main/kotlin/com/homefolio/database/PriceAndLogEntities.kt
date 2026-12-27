@@ -66,6 +66,10 @@ data class PriceEntity(
         require(source.isNotBlank()) { "source must not be blank" }
         require(feedInstrumentKey.isNotBlank()) { "feedInstrumentKey must not be blank" }
         require(price.signum() > 0) { "price must be positive; missing prices are absent, not zero" }
+        requireSaneDecimal(price)
+        require(currency.length == 3 && currency.all { it.isUpperCase() }) {
+            "currency must be an ISO-4217 alpha code"
+        }
     }
 }
 

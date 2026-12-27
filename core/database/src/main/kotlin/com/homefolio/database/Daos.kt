@@ -99,6 +99,10 @@ interface InstrumentDao {
     @Query("SELECT * FROM instruments WHERE id = :id")
     suspend fun getById(id: UUID): InstrumentEntity?
 
+    /** Existing row for an ISIN (unique index), for collision healing. */
+    @Query("SELECT * FROM instruments WHERE isin = :isin")
+    suspend fun getByIsin(isin: String): InstrumentEntity?
+
     /**
      * ABORT on conflict: a duplicate ISIN means the caller should have
      * reused/merged the existing instrument, and silently ignoring would
@@ -115,6 +119,12 @@ interface InstrumentDao {
 
     @Update
     suspend fun update(instrument: InstrumentEntity)
+
+    /** Record the AMFI category heading seen on price refresh (tax class input). */
+    @Query(
+        "UPDATE instruments SET amfi_category = :category, updated_at = :at WHERE id = :id",
+    )
+    suspend fun updateAmfiCategory(id: UUID, category: String, at: Instant)
 
     /** Delete-data plan ONLY. Events/prices referencing instruments must go first. */
     @Query("DELETE FROM instruments")
@@ -298,6 +308,30 @@ interface SettingsDao {
      */
     @Query("UPDATE settings SET ledger_version = ledger_version + 1, updated_at = :at WHERE id = 1")
     suspend fun incrementLedgerVersion(at: Instant)
+
+    /**
+     * Targeted column updates: a whole-row @Update from a stale read
+     * would silently revert concurrent ledger_version increments (or
+     * consent/lock changes) made by other repositories.
+     */
+    @Query(
+        "UPDATE settings SET feed_consent_state = :state, " +
+            "feed_consent_decided_at = :decidedAt, updated_at = :at WHERE id = 1",
+    )
+    suspend fun updateFeedConsent(state: String, decidedAt: Instant?, at: Instant)
+
+    @Query(
+        "UPDATE settings SET app_lock_method = :method, " +
+            "auto_lock_seconds = :autoLockSeconds, hide_in_recents = :hideInRecents, " +
+            "mask_amounts_while_locked = :maskAmountsWhileLocked, updated_at = :at WHERE id = 1",
+    )
+    suspend fun updateAppLock(
+        method: String,
+        autoLockSeconds: Long,
+        hideInRecents: Boolean,
+        maskAmountsWhileLocked: Boolean,
+        at: Instant,
+    )
 
     @Query("SELECT * FROM feed_source_toggles")
     fun observeFeedToggles(): Flow<List<FeedSourceToggleEntity>>

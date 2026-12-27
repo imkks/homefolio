@@ -141,15 +141,69 @@ class ClassifierTest {
     }
 
     @Test fun `SGB maturity redemption from original issue is exempt, secondary sale is not`() {
-        fun sgb(held: Boolean?, redeemed: Boolean?) = RealisedLot(
+        fun sgb(held: Boolean?, redeemed: Boolean?, sold: String = "2026-06-01",
+                isin: String? = null) = RealisedLot(
             id = "sgb", assetClass = AssetClass.SOVEREIGN_GOLD_BOND, name = "SGB",
+            isin = isin,
             acquisitionDate = d("2018-01-01"), costTotal = bd("300000"),
-            saleDate = d("2026-01-01"), saleConsiderationTotal = bd("600000"),
+            saleDate = d(sold), saleConsiderationTotal = bd("600000"),
             sgbHeldFromOriginalIssue = held, sgbRedeemedAtMaturity = redeemed,
         )
+        // From 1 Apr 2026: both conditions explicitly true.
         assertEquals(Term.EXEMPT_REDEMPTION, GainsClassifier.classify(sgb(true, true)).term)
+        assertEquals(Term.LONG, GainsClassifier.classify(sgb(false, true)).term)
         val secondary = GainsClassifier.classify(sgb(false, false))
         assertEquals(Term.LONG, secondary.term)
         assertMoney("0.125", secondary.specialRate)
+
+        // Before 1 Apr 2026 only the 2015-I series is confirmed exempt,
+        // with no holding condition; later/unknown series are taxable
+        // even when held from issue to maturity (not verified).
+        val first = SgbTranches.all.first().isin
+        assertEquals(Term.EXEMPT_REDEMPTION,
+            GainsClassifier.classify(sgb(false, true, sold = "2023-11-30", isin = first)).term)
+        val laterSeries = GainsClassifier.classify(
+            sgb(true, true, sold = "2026-01-01", isin = "IN0020180033"))
+        assertEquals(Term.LONG, laterSeries.term)
+        assertTrue(laterSeries.warnings.any { it.contains("2015-I") })
+        assertEquals(Term.LONG,
+            GainsClassifier.classify(sgb(true, true, sold = "2026-01-01")).term)
+    }
+
+    @Test fun `sale before acquisition is unknown, never classified`() {
+        val c = GainsClassifier.classify(
+            equityLot(acquired = "2025-09-10", sold = "2025-01-10"))
+        assertEquals(Term.UNKNOWN, c.term)
+        assertEquals(RateKind.UNKNOWN, c.rateKind)
+        assertNull(c.gain)
+    }
+
+    @Test fun `fund kind unknown when debt share missing and equity low`() {
+        val new = TaxRulesCatalog.forTransferDate(d("2025-09-01"))
+        // 10% equity, debt share unknown: could be >65% debt (specified)
+        // or mostly gold/overseas (residual) — never guess residual.
+        assertEquals(FundTaxKind.UNKNOWN, GainsClassifier.fundTaxKind(new, bd("10"), null))
+        assertEquals(FundTaxKind.UNKNOWN, GainsClassifier.fundTaxKind(new, null, null, bd("50")))
+        assertEquals(FundTaxKind.RESIDUAL, GainsClassifier.fundTaxKind(new, bd("50"), null))
+        // Old test: >65% debt implies at most 35% domestic equity.
+        val old = TaxRulesCatalog.forTransferDate(d("2024-09-01"))
+        assertEquals(FundTaxKind.SPECIFIED, GainsClassifier.fundTaxKind(old, null, bd("70")))
+    }
+
+    @Test fun `listed non equity units were 36 months before budget 2024`() {
+        fun lot(sold: String) = RealisedLot(
+            id = "goldetf", assetClass = AssetClass.LISTED_OTHER_SECURITY,
+            name = "Gold ETF", acquisitionDate = d("2021-01-10"),
+            costTotal = bd("100000"), saleDate = d(sold),
+            saleConsiderationTotal = bd("130000"),
+        )
+        // 29 months, sold before 23 Jul 2024: still short-term at slab.
+        val before = GainsClassifier.classify(lot("2023-06-10"))
+        assertEquals(Term.SHORT, before.term)
+        assertEquals(RateKind.SLAB, before.rateKind)
+        // Same holding sold after 23 Jul 2024: 12-month rule, long-term.
+        val after = GainsClassifier.classify(lot("2024-08-10"))
+        assertEquals(Term.LONG, after.term)
+        assertMoney("0.125", after.specialRate)
     }
 }

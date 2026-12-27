@@ -339,6 +339,46 @@ class BackupTest {
         assertFalse(plan.isNoOp)
     }
 
+    @Test
+    fun `merge downgrades items for pre-existing events so undo cannot reverse them`() {
+        val existing = fixturePayload()
+        // A new import batch from the backup whose item points at an
+        // event that already exists here. Keeping classification NEW
+        // would let undo of the merged batch reverse that old event.
+        val newImportId = UUID.randomUUID()
+        val incoming = existing.copy(
+            imports = listOf(
+                existing.imports.single().copy(id = newImportId),
+            ),
+            importItems = listOf(
+                existing.importItems.single().copy(
+                    id = UUID.randomUUID(),
+                    importId = newImportId,
+                ),
+            ),
+        )
+        val plan = BackupMergePlanner.plan(existing, incoming)
+        assertEquals(0, plan.newEvents)
+        val item = plan.importItemsToInsert.single()
+        assertEquals(existing.events[0].id, item.eventId)
+        assertEquals(ImportItemEntity.DUPLICATE, item.classification)
+    }
+
+    @Test
+    fun `decode rejects oversized plaintext and row floods`() {
+        assertThrows(BackupException::class.java) {
+            BackupPayloadCodec.decode(ByteArray(64 * 1024 * 1024 + 1))
+        }
+        val flood = buildString {
+            append("{\"schemaVersion\":1,\"exportedAt\":\"2026-12-26T10:00:00Z\",\"events\":[")
+            repeat(600_001) { append("{},") }
+            append("{}]}")
+        }
+        assertThrows(BackupException::class.java) {
+            BackupPayloadCodec.decode(flood.toByteArray(Charsets.UTF_8))
+        }
+    }
+
     // ------------------------------------------------------------ fixture
 
     private fun fixturePayload(): BackupPayload {

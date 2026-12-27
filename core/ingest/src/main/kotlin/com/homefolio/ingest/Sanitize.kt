@@ -10,26 +10,35 @@ package com.homefolio.ingest
 // ("CAS_ABCDE1234F_2024.pdf"), and '_' is a word character so \b misses it.
 private val PAN_PATTERN = Regex("""(?i)(?<![A-Z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Z0-9])""")
 
+// Statements and hand-typed CSVs also print PANs spaced/hyphenated
+// ("ABCDE 1234F", "ABCDE-1234-F"); those must not survive in raw fields,
+// warnings or file names either.
+private val SPACED_PAN_PATTERN =
+    Regex("""(?i)(?<![A-Z0-9])[A-Z]{5}[\s-][0-9]{4}[\s-]?[A-Z](?![A-Z0-9])""")
+
 /**
  * `ABCDE1234F` -> `XXXXX1234F`. Keeps only the 4 digits + final letter,
  * enough for a user to recognise which PAN a statement belongs to.
  * Returns null for anything that is not PAN-shaped (unknown = null).
  */
 fun maskPan(raw: String?): String? {
-    val candidate = raw?.trim()?.uppercase() ?: return null
+    val candidate = raw?.trim()?.uppercase()?.replace(Regex("""[\s-]"""), "") ?: return null
     if (!PAN_PATTERN.matches(candidate)) return null
     return "XXXXX" + candidate.substring(5)
 }
 
-fun containsPan(text: String): Boolean = PAN_PATTERN.containsMatchIn(text)
+fun containsPan(text: String): Boolean =
+    PAN_PATTERN.containsMatchIn(text) || SPACED_PAN_PATTERN.containsMatchIn(text)
 
 /** Mask every PAN-shaped token inside free text (warnings, notes, names). */
 fun maskPansInText(text: String): String =
-    PAN_PATTERN.replace(text) { match -> maskPan(match.value) ?: "XXXXX0000X" }
+    SPACED_PAN_PATTERN.replace(PAN_PATTERN.replace(text) { match ->
+        maskPan(match.value) ?: "XXXXX0000X"
+    }) { match -> maskPan(match.value) ?: "XXXXX0000X" }
 
 /** First PAN found in [text], returned masked only. */
 fun findMaskedPan(text: String): String? =
-    PAN_PATTERN.find(text)?.value?.let(::maskPan)
+    (PAN_PATTERN.find(text) ?: SPACED_PAN_PATTERN.find(text))?.value?.let(::maskPan)
 
 /**
  * Mask an account / folio / DP-client reference: keep the last 4 characters.

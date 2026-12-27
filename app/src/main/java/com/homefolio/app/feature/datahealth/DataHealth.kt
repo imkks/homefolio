@@ -14,6 +14,7 @@ import com.homefolio.model.LedgerEvent
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.PanScope
 import com.homefolio.model.QualityReason
+import com.homefolio.model.Reversal
 import com.homefolio.model.Sell
 import com.homefolio.model.Split
 import com.homefolio.model.TransferIn
@@ -463,10 +464,23 @@ object DataHealth {
             )
         }
 
-        // Possible duplicates among the effective (non-reversed) entries
-        // the projection actually applied.
+        // Possible duplicates among effective (non-reversed, in-scope,
+        // reached) entries BEFORE the projector's dedup: appliedEvents
+        // has already collapsed a repeated dedup identity to one entry,
+        // so signal 1 could never fire on it. The projector still
+        // prevents double-counting; this list only surfaces the clash.
+        val reversedIds = data.events.filterIsInstance<Reversal>()
+            .filter { it.meta.businessDate == null || !it.meta.businessDate!!.isAfter(asOf) }
+            .map { it.reversesEventId }.toSet()
+        val effectiveEvents = data.events.filter { event ->
+            event !is Reversal &&
+                event.id !in reversedIds &&
+                scope.includes(event.meta.personId) &&
+                (event.meta.businessDate == null ||
+                    !event.meta.businessDate!!.isAfter(asOf))
+        }
         items += duplicateItems(
-            events = projection.appliedEvents,
+            events = effectiveEvents,
             holdings = holdings,
             titleOf = { instrumentId ->
                 instruments[instrumentId]?.name?.takeIf { it.isNotBlank() }

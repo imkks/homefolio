@@ -203,7 +203,10 @@ class TaxWiringTest {
         assertEquals(true, lot.sgbHeldFromOriginalIssue)
         assertEquals(true, lot.sgbRedeemedAtMaturity)
         val classified = GainsClassifier.classify(lot)
-        assertEquals(com.homefolio.tax.Term.EXEMPT_REDEMPTION, classified.term)
+        // Sold before 1 Apr 2026: only the 2015-I series is confirmed
+        // exempt under the old text; this 2017 tranche is a taxable
+        // long-term transfer even redeemed at maturity (see Classifier).
+        assertEquals(com.homefolio.tax.Term.LONG, classified.term)
 
         // Secondary purchase sold early: neither condition.
         val early = mapped(
@@ -330,29 +333,54 @@ class TaxWiringTest {
     }
 
     @Test
-    fun `amfi category is captured from nav rows`() {
-        val adapter = FeedPriceCacheAdapter()
-        adapter.putAmfi(
-            listOf(
-                AmfiNav(
-                    schemeCode = "122639", isinGrowthOrPayout = "INF879O01027",
-                    isinReinvestment = null, schemeName = "Parag Parikh Flexi Cap Fund",
-                    plan = null, option = null, nav = BigDecimal("80.5"),
-                    date = LocalDate.of(2026, 6, 1), fundHouse = "PPFAS",
-                    category = "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)",
+    fun `user class override beats allocation percentages`() {
+        // Percentages say equity-oriented (70%), the user said specified:
+        // the mapped lot must not carry percentages that re-derive equity.
+        val lot = mapped(
+            TaxInstrumentInfo(
+                name = "Some Fund",
+                modelAssetClass = ModelAssetClass.MUTUAL_FUND,
+                override = TaxOverride(
+                    key = "k", taxAssetClass = TaxAssetClass.DEBT_MF_SPECIFIED,
                 ),
+                fundEquityPct = BigDecimal("70"),
             ),
-            Instant.parse("2026-06-01T12:00:00Z"),
         )
-        val byScheme = Instrument(
-            assetClass = ModelAssetClass.MUTUAL_FUND, name = "F", schemeCode = "122639",
+        assertEquals(TaxAssetClass.DEBT_MF_SPECIFIED, lot.assetClass)
+        assertNull(lot.fundEquityPct)
+        assertEquals(
+            com.homefolio.tax.Term.DEEMED_SHORT,
+            GainsClassifier.classify(lot).term,
         )
-        val byIsin = Instrument(
-            assetClass = ModelAssetClass.MUTUAL_FUND, name = "F", isin = "INF879O01027",
+    }
+
+    @Test
+    fun `foreign share is not taxed under indian equity special rates`() {
+        val resolved = LedgerTaxMapper.resolve(
+            TaxInstrumentInfo(
+                name = "Apple Inc",
+                isin = "US0378331005",
+                modelAssetClass = ModelAssetClass.EQUITY,
+                currency = "USD",
+            ),
+            saleDate = LocalDate.of(2026, 6, 1),
         )
-        assertTrue(adapter.categoryFor(byScheme)!!.contains("Flexi Cap"))
-        assertTrue(adapter.categoryFor(byIsin)!!.contains("Flexi Cap"))
-        adapter.clear()
-        assertNull(adapter.categoryFor(byScheme))
+        assertEquals(TaxAssetClass.OTHER_CAPITAL_ASSET, resolved.taxAssetClass)
+        assertNull(resolved.sttPaidOnTransfer)
+    }
+
+    @Test
+    fun `bundled fmv table is not attached to non equity classes`() {
+        // Reliance ISIN is in the 2018 table, but as an OTHER holding
+        // (not a 112A class) no grandfathering value may attach.
+        val resolved = LedgerTaxMapper.resolve(
+            TaxInstrumentInfo(
+                name = "Reliance Industries",
+                isin = "INE002A01018",
+                modelAssetClass = ModelAssetClass.OTHER,
+            ),
+            saleDate = LocalDate.of(2026, 6, 1),
+        )
+        assertNull(resolved.fmv31Jan2018PerUnit)
     }
 }

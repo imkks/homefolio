@@ -126,16 +126,15 @@ class RoomBackupStore(
             payload.prices.forEach { db.priceDao().upsert(it) }
             applyRestoredSettings(payload.settings, now)
         }
-        // Only after the ledger commit: a crash before this leaves the
-        // restored ledger with the old display prefs, which is safe.
-        taxOverrideStore?.let { store ->
-            store.clearAll()
-            payload.taxOverrides.forEach { store.save(it) }
-        }
-        preferences.setOnboarded(onboarded = true, isSample = false)
-        preferences.setAmountsHidden(payload.settings.amountsHidden)
-        preferences.setHideAmountsOnOpen(payload.settings.hideAmountsOnOpen)
-        preferences.setScopeId(payload.settings.scopeId)
+        // Only after the ledger commit. Each store is updated in a
+        // single edit (no clear-then-save crash window); onboarded
+        // flips in the same prefs edit as the display settings.
+        taxOverrideStore?.replaceAll(payload.taxOverrides)
+        preferences.applyRestored(
+            amountsHidden = payload.settings.amountsHidden,
+            hideAmountsOnOpen = payload.settings.hideAmountsOnOpen,
+            scopeId = payload.settings.scopeId,
+        )
         return RestoreResult(
             backupCounts = payload.counts,
             newEvents = payload.events.size,
@@ -169,9 +168,12 @@ class RoomBackupStore(
             }
             plan
         }
-        taxOverrideStore?.let { store ->
-            plan.taxOverridesToSave.forEach { store.save(it) }
-        }
+        taxOverrideStore?.addMissing(plan.taxOverridesToSave)
+        // First-run merge-restore must onboard too: without this the
+        // restored ledger sat behind the first-run screen on every
+        // restart. Merging into an onboarded install is a no-op;
+        // merging while exploring sample data exits sample mode.
+        preferences.setOnboarded(onboarded = true, isSample = false)
         return RestoreResult(
             backupCounts = payload.counts,
             newEvents = plan.newEvents,

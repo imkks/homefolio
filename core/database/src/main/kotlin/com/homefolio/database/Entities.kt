@@ -112,12 +112,30 @@ data class InstrumentEntity(
     @ColumnInfo(name = "scheme_code") val schemeCode: String? = null,
     /** Exchange symbol for equity/SGB, e.g. "RELIANCE", "SGBFEB32". */
     @ColumnInfo(name = "symbol") val symbol: String? = null,
+    /**
+     * AMFI category heading from the NAVAll file (e.g. "Open Ended
+     * Schemes(Equity Scheme - Large Cap Fund)"), captured on price
+     * refresh for mutual-fund tax classification. Public scheme
+     * metadata; null = never seen in a refresh, never guessed.
+     */
+    @ColumnInfo(name = "amfi_category") val amfiCategory: String? = null,
     @ColumnInfo(name = "currency") val currency: String = Money.INR,
     @ColumnInfo(name = "created_at") val createdAt: Instant,
     @ColumnInfo(name = "updated_at") val updatedAt: Instant,
 ) {
     init {
         require(name.isNotBlank()) { "name must not be blank" }
+        // A blank/garbled ISIN would occupy the unique ISIN index and
+        // collide with (or shadow) a real instrument on merge/import;
+        // unknown ISIN is NULL. Mirrors core:model Instrument.
+        require(isin == null || ISIN_SHAPE.matches(isin)) { "invalid ISIN" }
+        require(currency.length == 3 && currency.all { it.isUpperCase() }) {
+            "currency must be an ISO-4217 alpha code"
+        }
+    }
+
+    private companion object {
+        val ISIN_SHAPE = Regex("^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
     }
 }
 

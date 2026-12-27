@@ -56,11 +56,18 @@ data class StalenessPolicy(
  * an older as-of date (e.g. a stale scheme row still present in NAVAll, or a
  * holiday bhavcopy re-serving the previous session) cannot overwrite newer.
  */
-class PriceCache(private val policy: StalenessPolicy = StalenessPolicy()) {
+class PriceCache(
+    private val policy: StalenessPolicy = StalenessPolicy(),
+    /** IST today; feed as-of dates are IST valuation dates. */
+    private val today: () -> LocalDate = { LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")) },
+) {
     private val latest = HashMap<Pair<FeedSource, String>, PricePoint>()
 
     /** Returns true if [point] became the cached value. */
     fun put(point: PricePoint): Boolean {
+        // A future-dated point would win every comparison and then block
+        // the real (earlier-dated) price from ever replacing it.
+        if (point.asOf.isAfter(today())) return false
         val key = point.source to point.instrumentId
         val existing = latest[key]
         val wins = existing == null ||

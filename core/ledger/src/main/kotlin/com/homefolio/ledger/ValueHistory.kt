@@ -112,16 +112,29 @@ object PortfolioAnalytics {
         scope: PanScope = PanScope.Family,
     ): List<DatedPrice> {
         val scoped = events.filter { scope.includes(it.meta.personId) }
-        return effectiveEventsOf(scoped, asOf = null).mapNotNull { event ->
-            val date = event.meta.businessDate ?: return@mapNotNull null
-            val unit = when (event) {
-                is Buy -> event.unitCost
-                is Sell -> event.resolvedProceeds?.amount
-                    ?.divide(event.quantity, 8, RoundingMode.HALF_UP)
-                else -> null
-            } ?: return@mapNotNull null
-            if (unit.signum() <= 0) null
-            else DatedPrice(event.meta.instrumentId, date, unit)
+        // Aggregate same instrument/date trades quantity-weighted: with
+        // several buys/sells that day, whichever happened to sort first
+        // is not the day's price.
+        val totals = linkedMapOf<Pair<UUID, LocalDate>, Pair<BigDecimal, BigDecimal>>()
+        for (event in effectiveEventsOf(scoped, asOf = null)) {
+            val date = event.meta.businessDate ?: continue
+            val (quantity, amount) = when (event) {
+                is Buy -> event.quantity to (event.resolvedTotalCost?.amount ?: continue)
+                is Sell -> event.quantity to (event.resolvedProceeds?.amount ?: continue)
+                else -> continue
+            }
+            if (amount.signum() <= 0) continue
+            val key = event.meta.instrumentId to date
+            val (qtySoFar, amountSoFar) = totals[key] ?: (BigDecimal.ZERO to BigDecimal.ZERO)
+            totals[key] = (qtySoFar + quantity) to (amountSoFar + amount)
+        }
+        return totals.map { (key, qtyAmount) ->
+            val (instrumentId, date) = key
+            val (quantity, amount) = qtyAmount
+            DatedPrice(
+                instrumentId, date,
+                amount.divide(quantity, 8, RoundingMode.HALF_UP),
+            )
         }
     }
 
@@ -174,9 +187,12 @@ object PortfolioAnalytics {
      * TransferOut −market value on departure. Split/Bonus are not flows.
      * The base is the value at [from] including that day's events; flows in
      * (from, to] split the period. A sub-period return is
-     * `valueBefore(next flow) / valueAfter(previous flow) − 1`, where
-     * valueBefore uses holdings before that day's events at prices on/before
-     * that day.
+     * `(valueAfter(flow day) − flow) / valueAfter(previous flow) − 1`
+     * (Chavanni's formulation): the flow-day value already reflects the
+     * day's events, so subtracting the external flow isolates market
+     * movement. This is what makes income count once — a dividend does
+     * not change holdings, so `value − (−dividend)` adds the cash back
+     * as return instead of subtracting it from the next base.
      */
     fun twr(
         events: Collection<LedgerEvent>,
@@ -274,47 +290,53 @@ object PortfolioAnalytics {
         var previousAfter = base.knownValue!!
         for ((date, flow) in flowsByDate) {
             if (!date.isAfter(start)) continue
-            val before = valueAt(events, book, scope, date, inclusive = false, excluded = excluded)
-            if (before.unpricedInstrumentIds.isNotEmpty() || before.knownValue == null) {
+            val after = valueAt(events, book, scope, date, inclusive = true, excluded = excluded)
+            if (after.unpricedInstrumentIds.isNotEmpty()) {
                 return unavailable(
                     "a holding has no stored price on $date",
                     excluded = excluded.size,
                     start = start,
                 )
             }
-            val beforeValue = before.knownValue
-            if (previousAfter.signum() > 0) {
-                returns += beforeValue.divide(previousAfter, 10, RoundingMode.HALF_UP) -
-                    BigDecimal.ONE
-            } else if (beforeValue.signum() != 0) {
-                return unavailable(
-                    "value appears without a recorded contribution",
-                    excluded = excluded.size,
-                    start = start,
-                )
-            }
-            previousAfter = beforeValue + flow
-            if (previousAfter.signum() < 0) {
+            // Everything may have been sold that day: after-value is a
+            // genuine zero, not a gap, when nothing unpriced is held.
+            val afterValue = after.knownValue ?: BigDecimal.ZERO
+            val marketValue = afterValue - flow
+            if (marketValue.signum() < 0) {
                 return unavailable(
                     "recorded withdrawals exceed the portfolio value",
                     excluded = excluded.size,
                     start = start,
                 )
             }
+            if (previousAfter.signum() > 0) {
+                returns += marketValue.divide(previousAfter, 10, RoundingMode.HALF_UP) -
+                    BigDecimal.ONE
+            } else if (marketValue.signum() != 0) {
+                return unavailable(
+                    "value appears without a recorded contribution",
+                    excluded = excluded.size,
+                    start = start,
+                )
+            }
+            previousAfter = afterValue
         }
 
         val end = valueAt(events, book, scope, to, inclusive = true, excluded = excluded)
-        if (end.unpricedInstrumentIds.isNotEmpty() || end.knownValue == null) {
+        if (end.unpricedInstrumentIds.isNotEmpty()) {
             return unavailable(
                 "a holding has no stored price at the period end",
                 excluded = excluded.size,
                 start = start,
             )
         }
+        // Null with nothing unpriced held = fully exited: a genuine
+        // zero end value, not a missing price.
+        val endValue = end.knownValue ?: BigDecimal.ZERO
         if (previousAfter.signum() > 0) {
-            returns += end.knownValue.divide(previousAfter, 10, RoundingMode.HALF_UP) -
+            returns += endValue.divide(previousAfter, 10, RoundingMode.HALF_UP) -
                 BigDecimal.ONE
-        } else if (end.knownValue.signum() != 0) {
+        } else if (endValue.signum() != 0) {
             return unavailable(
                 "value appears without a recorded contribution",
                 excluded = excluded.size,

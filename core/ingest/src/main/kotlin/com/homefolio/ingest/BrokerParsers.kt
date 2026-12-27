@@ -34,11 +34,88 @@ private fun mfType(type: TxType?): TxType? = when (type) {
     else -> type
 }
 
-private val NON_EXECUTED = listOf("cancel", "reject", "fail", "pending", "expired", "void")
+// Closed / not-yet-executed order states (cross-checked against the
+// Chavanni status vocabulary). "Partially executed" deliberately does
+// not match: its filled quantity is a real trade.
+private val NON_EXECUTED = listOf(
+    "cancel", "reject", "fail", "pending", "expir", "void", "unfilled",
+    "not executed", "declined", "in progress", "processing",
+)
 
 private fun isNonExecuted(status: String?): Boolean {
-    val value = status?.lowercase() ?: return false
-    return NON_EXECUTED.any { it in value }
+    val value = status?.lowercase()?.trim() ?: return false
+    if ("partial" in value && ("execut" in value || "filled" in value)) return false
+    return NON_EXECUTED.any { it in value } || value == "open" ||
+        Regex("""\bplaced\b""").containsMatchIn(value)
+}
+
+private val ISIN_SHAPE = Regex("""[A-Z]{2}[A-Z0-9]{9}[0-9]""")
+
+/**
+ * Normalise an ISIN cell (spaces/hyphens removed, upper-cased). A value
+ * that is not ISIN-shaped is not an identity: drop it with a warning
+ * rather than minting a bogus instrument keyed on a typo or a folio.
+ */
+private fun cleanIsin(raw: String?, warnings: MutableList<String>): String? {
+    val candidate = raw?.trim()?.uppercase()?.replace(Regex("""[\s-]"""), "")
+        ?.ifEmpty { null } ?: return null
+    if (ISIN_SHAPE.matches(candidate)) return candidate
+    warnings += "ISIN value '${maskPansInText(candidate).take(20)}' is not ISIN-shaped; ignored"
+    return null
+}
+
+/** Some exports put the ISIN in the symbol column; move it where it belongs. */
+private fun isinAndSymbol(
+    isinRaw: String?,
+    symbolRaw: String?,
+    warnings: MutableList<String>,
+): Pair<String?, String?> {
+    val isin = cleanIsin(isinRaw, warnings)
+    val symbol = symbolRaw?.trim()?.ifEmpty { null }
+    if (isin == null && symbol != null) {
+        val asIsin = symbol.uppercase().replace(Regex("""[\s-]"""), "")
+        if (ISIN_SHAPE.matches(asIsin)) return asIsin to null
+    }
+    return isin to symbol
+}
+
+/** Charges are a positive magnitude; a negative cell is a credit/refund
+ *  whose meaning we do not guess - unknown (null) plus a warning. */
+private fun chargesValue(raw: String?, warnings: MutableList<String>): BigDecimal? {
+    val signed = parseDecimal(raw) ?: return null
+    if (signed.signum() < 0) {
+        warnings += "Negative charges cell treated as unknown (possible credit/refund); verify in review"
+        return null
+    }
+    return signed
+}
+
+/**
+ * A "Net Amount" column may already include charges; the ledger adds
+ * charges on top of amount, so flag the basis instead of guessing.
+ */
+private fun netAmountWarning(data: TabularData): String? =
+    if (data.headers.any { normalizeHeader(it) == "netamount" }) {
+        "Amount column is 'Net Amount' and may already include charges; " +
+            "verify the amount basis in review so charges are not counted twice"
+    } else {
+        null
+    }
+
+/** Stated amount vs quantity x price sanity (NAV/unit rounding allowed). */
+private fun amountMismatchWarning(
+    stated: BigDecimal?,
+    quantity: BigDecimal?,
+    price: BigDecimal?,
+): String? {
+    val derived = derivedAmount(quantity, price) ?: return null
+    if (stated == null) return null
+    val tolerance = maxOf(BigDecimal("2.00"), stated.abs().multiply(BigDecimal("0.005")))
+    return if (stated.subtract(derived).abs() > tolerance) {
+        "Stated amount differs from quantity x price beyond rounding; stated amount kept - verify in review"
+    } else {
+        null
+    }
 }
 
 /**
@@ -72,7 +149,15 @@ private fun applySignConvention(
             "Row has $signal; imported as opposite leg ($type -> $flipped) with positive magnitudes - verify in review",
         )
     } else {
-        type to listOf(
+        // A negative dividend/interest/charge is a clawback or refund,
+        // not income/a charge at the positive magnitude: unclassify it
+        // so review decides instead of the mapper importing it as-is.
+        val unclassified = if (type in setOf(TxType.DIVIDEND, TxType.INTEREST, TxType.CHARGE)) {
+            null
+        } else {
+            type
+        }
+        unclassified to listOf(
             "Row has $signal but no reversible base type; classify manually in review",
         )
     }
@@ -102,6 +187,9 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
         "tradeId" to listOf("trade_id", "trade id"),
         "orderId" to listOf("order_id", "order id"),
         "executionTime" to listOf("order_execution_time", "order execution time"),
+        "name" to listOf("instrument name", "security name", "company name"),
+        "status" to listOf("status", "order status"),
+        "clientId" to listOf("client_id", "client id", "user_id", "user id"),
         "expiry" to listOf("expiry_date", "expiry date"),
         "strike" to listOf("strike_price", "strike price"),
         "optionType" to listOf("option_type", "option type"),
@@ -110,12 +198,28 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
     override val knownHeaders: Set<String> =
         aliases.values.flatten().toSet() + setOf("trade_id", "order_execution_time", "auction", "series")
 
+    // Distinctive Zerodha columns only: generic quantity/price/trade-date
+    // words also appear in Upstox/Groww exports and must not win detection.
     override fun headerConfidence(headers: List<String>): Double =
-        signatureConfidence(headers, listOf("symbol", "trade_date", "trade_type", "quantity", "price", "trade_id", "order_id", "segment"))
+        signatureConfidence(
+            headers,
+            listOf(
+                "symbol", "trade_type", "trade_id", "order_id",
+                "order_execution_time", "auction", "series", "segment",
+            ),
+        )
 
     override fun parse(data: TabularData): ParseResult {
-        val transactions = data.rows.map { row ->
+        val usable = usableRows(data)
+        var skipped = usable.skipped
+        val fileWarnings = data.warnings + usable.warnings
+        val transactions = mutableListOf<ParsedTransaction>()
+        for (row in usable.rows) {
             val r = RowReader(data.headers, row, aliases)
+            if (isNonExecuted(r.get("status"))) {
+                skipped++
+                continue
+            }
             val quantitySigned = parseDecimal(r.get("quantity"))
             val quantity = quantitySigned?.abs()
             val price = parseDecimal(r.get("price"))?.abs()
@@ -123,6 +227,7 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
                 mapTxType(r.get("type")), r.get("type"), quantitySigned, null,
             )
             val warnings = signWarnings.toMutableList()
+            val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), warnings)
             if (r.get("auction")?.lowercase() in setOf("true", "yes", "1")) {
                 warnings += "Auction trade"
             }
@@ -134,12 +239,12 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
                 r.get("strike")?.let { "Strike: $it" },
                 r.get("optionType")?.let { "Option: $it" },
             ).joinToString("; ").ifEmpty { null }
-            finishRow(
+            transactions += finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
                     externalId = r.get("tradeId") ?: r.get("orderId"),
-                    instrument = InstrumentRef(isin = r.get("isin")?.uppercase(), symbol = r.get("symbol")),
+                    instrument = InstrumentRef(isin = isin, symbol = symbol, name = r.get("name")),
                     type = type,
                     rawType = r.get("type"),
                     tradeDate = parseDate(r.get("tradeDate") ?: r.get("executionTime")),
@@ -147,6 +252,7 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
                     price = price,
                     amount = derivedAmount(quantity, price),
                     currency = "INR",
+                    accountMasked = maskAccountRef(r.get("clientId")),
                     notes = notes,
                     warnings = warnings,
                     rawFields = rawFieldMap(data.headers, row),
@@ -156,8 +262,15 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
         return ParseResult(
             source = source,
             transactions = transactions,
-            warnings = data.warnings +
+            warnings = fileWarnings + listOfNotNull(
                 "Zerodha tradebook carries no charges/taxes; charges are unknown (null), not zero",
+                if (skipped > usable.skipped) {
+                    "${skipped - usable.skipped} non-executed Zerodha row(s) skipped by status"
+                } else {
+                    null
+                },
+            ),
+            skippedRows = skipped,
         )
     }
 }
@@ -176,11 +289,16 @@ object GrowwParser : TabularParser, KnownHeaders {
         "isin" to listOf("isin"),
         "folio" to listOf("folio", "folio number", "folio no"),
         "type" to listOf("transaction type", "order type", "type", "buy/sell", "action"),
-        "quantity" to listOf("quantity", "qty", "units", "units allotted"),
+        "quantity" to listOf("filled quantity", "executed quantity", "quantity", "qty", "units", "units allotted"),
         "price" to listOf("price", "avg price", "average price", "nav", "execution price"),
         "amount" to listOf("amount", "value", "total amount", "investment amount", "net amount"),
-        "tradeDate" to listOf("date", "order date", "execution date", "transaction date", "trade date"),
-        "externalId" to listOf("order id", "orderid", "transaction id", "reference id"),
+        "tradeDate" to listOf(
+            "execution date and time", "execution datetime", "date", "order date",
+            "execution date", "transaction date", "trade date",
+        ),
+        "externalId" to listOf(
+            "exchange order id", "order id", "orderid", "transaction id", "reference id",
+        ),
         "status" to listOf("status", "order status"),
         "exchange" to listOf("exchange"),
         "charges" to listOf("charges", "brokerage", "fees"),
@@ -192,7 +310,16 @@ object GrowwParser : TabularParser, KnownHeaders {
         // Groww headers are generic words; cap confidence so a distinctive
         // Zerodha/Upstox/Kuvera signature wins, and let the user force
         // Groww in review when detection is ambiguous.
-        val score = signatureConfidence(headers, listOf("stock name", "order type", "quantity", "price", "status"))
+        // Real Groww order history: Stock name, Symbol, ISIN, Type,
+        // Quantity, Value, Exchange, Exchange Order Id,
+        // Execution date and time, Order status (no Price column).
+        val score = signatureConfidence(
+            headers,
+            listOf(
+                "stock name", "symbol", "type", "quantity", "value",
+                "exchange order id", "execution date and time", "order status",
+            ),
+        )
         val mfScore = signatureConfidence(headers, listOf("scheme name", "folio", "nav", "units", "amount"))
         return maxOf(score, mfScore) * 0.85
     }
@@ -201,14 +328,16 @@ object GrowwParser : TabularParser, KnownHeaders {
         val normalized = data.headers.map(::normalizeHeader).toSet()
         val isMutualFund = listOf("schemename", "fundname", "folio", "folionumber", "nav", "units")
             .any { it in normalized }
-        var skipped = 0
-        val warnings = data.warnings.toMutableList()
+        val usable = usableRows(data)
+        var skipped = usable.skipped
+        val warnings = (data.warnings + usable.warnings +
+            listOfNotNull(netAmountWarning(data))).toMutableList()
         val transactions = mutableListOf<ParsedTransaction>()
-        for (row in data.rows) {
+        for (row in usable.rows) {
             val r = RowReader(data.headers, row, aliases)
             if (isNonExecuted(r.get("status"))) {
                 skipped++
-                warnings += "Line ${row.lineNumber}: skipped non-executed order (status: ${r.get("status")})"
+                warnings += "Line ${row.lineNumber}: skipped non-executed order (status: ${maskPansInText(r.get("status").orEmpty())})"
                 continue
             }
             val quantitySigned = parseDecimal(r.get("quantity"))
@@ -219,19 +348,17 @@ object GrowwParser : TabularParser, KnownHeaders {
             val baseType = if (isMutualFund) mfType(mapTxType(r.get("type"))) else mapTxType(r.get("type"))
             val (type, signWarnings) = applySignConvention(baseType, r.get("type"), quantitySigned, amountSigned)
             val rowWarnings = signWarnings.toMutableList()
-            if (statedAmount != null && derivedAmount(quantity, price) != null &&
-                statedAmount.subtract(derivedAmount(quantity, price)).abs() > BigDecimal("1.00")
-            ) {
-                rowWarnings += "Stated amount differs from quantity x price by more than 1.00; stated amount kept"
-            }
+            amountMismatchWarning(statedAmount, quantity, price)?.let { rowWarnings += it }
+            val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
+            val charges = chargesValue(r.get("charges"), rowWarnings)
             transactions += finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
                     externalId = r.get("externalId"),
                     instrument = InstrumentRef(
-                        isin = r.get("isin")?.uppercase(),
-                        symbol = r.get("symbol"),
+                        isin = isin,
+                        symbol = symbol,
                         name = r.get("name"),
                         folioMasked = maskAccountRef(r.get("folio")),
                     ),
@@ -241,7 +368,7 @@ object GrowwParser : TabularParser, KnownHeaders {
                     quantity = quantity,
                     price = price,
                     amount = statedAmount ?: derivedAmount(quantity, price),
-                    charges = parseMagnitude(r.get("charges")),
+                    charges = charges,
                     currency = "INR",
                     notes = r.get("exchange")?.let { "Exchange: $it" },
                     warnings = rowWarnings,
@@ -258,11 +385,11 @@ object KuveraParser : TabularParser, KnownHeaders {
     override val source = SourceKind.KUVERA
 
     private val aliases = mapOf(
-        "name" to listOf("scheme name", "fund name", "scheme", "fund", "name"),
+        "name" to listOf("name of the fund", "scheme name", "fund name", "scheme", "fund", "name"),
         "isin" to listOf("isin"),
         "folio" to listOf("folio", "folio number", "folio no"),
-        "type" to listOf("transaction type", "type", "transaction", "action"),
-        "amount" to listOf("amount", "investment amount", "transaction amount", "net amount"),
+        "type" to listOf("transaction type", "type", "order", "transaction", "action"),
+        "amount" to listOf("amount (inr)", "amount", "investment amount", "transaction amount", "net amount"),
         "quantity" to listOf("units", "quantity", "units allotted"),
         "price" to listOf("nav", "price"),
         "tradeDate" to listOf("date", "transaction date", "trade date"),
@@ -273,18 +400,28 @@ object KuveraParser : TabularParser, KnownHeaders {
 
     override val knownHeaders: Set<String> = aliases.values.flatten().toSet()
 
+    // Real Kuvera report: Date, Folio Number, Name of the Fund, ISIN,
+    // Order, Units, NAV, Amount (INR).
     override fun headerConfidence(headers: List<String>): Double =
-        signatureConfidence(headers, listOf("scheme name", "folio number", "transaction type", "amount", "units", "nav")) * 0.9
+        signatureConfidence(
+            headers,
+            listOf(
+                "folio number", "name of the fund", "order", "units", "nav",
+                "amount (inr)", "scheme name", "transaction type",
+            ),
+        ) * 0.95
 
     override fun parse(data: TabularData): ParseResult {
-        var skipped = 0
-        val warnings = data.warnings.toMutableList()
+        val usable = usableRows(data)
+        var skipped = usable.skipped
+        val warnings = (data.warnings + usable.warnings +
+            listOfNotNull(netAmountWarning(data))).toMutableList()
         val transactions = mutableListOf<ParsedTransaction>()
-        for (row in data.rows) {
+        for (row in usable.rows) {
             val r = RowReader(data.headers, row, aliases)
             if (isNonExecuted(r.get("status"))) {
                 skipped++
-                warnings += "Line ${row.lineNumber}: skipped non-executed transaction (status: ${r.get("status")})"
+                warnings += "Line ${row.lineNumber}: skipped non-executed transaction (status: ${maskPansInText(r.get("status").orEmpty())})"
                 continue
             }
             val quantitySigned = parseDecimal(r.get("quantity"))
@@ -294,13 +431,16 @@ object KuveraParser : TabularParser, KnownHeaders {
             val (type, signWarnings) = applySignConvention(
                 mfType(mapTxType(r.get("type"))), r.get("type"), quantitySigned, amountSigned,
             )
+            val rowWarnings = signWarnings.toMutableList()
+            amountMismatchWarning(amountSigned?.abs(), quantity, price)?.let { rowWarnings += it }
+            val isin = cleanIsin(r.get("isin"), rowWarnings)
             transactions += finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
                     externalId = r.get("externalId"),
                     instrument = InstrumentRef(
-                        isin = r.get("isin")?.uppercase(),
+                        isin = isin,
                         name = r.get("name"),
                         folioMasked = maskAccountRef(r.get("folio")),
                     ),
@@ -312,7 +452,7 @@ object KuveraParser : TabularParser, KnownHeaders {
                     amount = parseMagnitude(r.get("amount")) ?: derivedAmount(quantity, price),
                     currency = "INR",
                     notes = r.get("amc")?.let { "AMC: $it" },
-                    warnings = signWarnings,
+                    warnings = rowWarnings,
                     rawFields = rawFieldMap(data.headers, row),
                 ),
             )
@@ -329,12 +469,12 @@ object UpstoxParser : TabularParser, KnownHeaders {
         "symbol" to listOf("symbol", "trading symbol", "scrip", "instrument"),
         "name" to listOf("scrip name", "security name", "company name", "name"),
         "isin" to listOf("isin"),
-        "type" to listOf("trade type", "transaction type", "buy/sell", "type", "side"),
+        "type" to listOf("trade type", "transaction type", "buy/sell", "side", "type"),
         "quantity" to listOf("quantity", "qty", "traded quantity"),
         "price" to listOf("price", "trade price", "average price", "avg price"),
-        "amount" to listOf("amount", "value", "trade value", "net amount"),
+        "amount" to listOf("trade value", "amount", "value", "net amount"),
         "tradeDate" to listOf("trade date", "date", "order date", "execution date"),
-        "tradeId" to listOf("trade id", "tradeid"),
+        "tradeId" to listOf("trade id", "tradeid", "trade num", "trade number", "trade no"),
         "orderId" to listOf("order id", "orderid"),
         "exchange" to listOf("exchange"),
         "segment" to listOf("segment", "product"),
@@ -344,18 +484,28 @@ object UpstoxParser : TabularParser, KnownHeaders {
 
     override val knownHeaders: Set<String> = aliases.values.flatten().toSet()
 
+    // Real Upstox tradebook: Trade Date, Trade Time, Scrip Name, ISIN,
+    // Exchange, Segment, Side, Quantity, Price, Trade Value, Trade Num.
     override fun headerConfidence(headers: List<String>): Double =
-        signatureConfidence(headers, listOf("symbol", "isin", "trade date", "trade type", "quantity", "price", "trade id", "exchange")) * 0.95
+        signatureConfidence(
+            headers,
+            listOf(
+                "scrip name", "side", "trade num", "trade value", "trade time",
+                "isin", "quantity", "price",
+            ),
+        ) * 0.95
 
     override fun parse(data: TabularData): ParseResult {
-        var skipped = 0
-        val warnings = data.warnings.toMutableList()
+        val usable = usableRows(data)
+        var skipped = usable.skipped
+        val warnings = (data.warnings + usable.warnings +
+            listOfNotNull(netAmountWarning(data))).toMutableList()
         val transactions = mutableListOf<ParsedTransaction>()
-        for (row in data.rows) {
+        for (row in usable.rows) {
             val r = RowReader(data.headers, row, aliases)
             if (isNonExecuted(r.get("status"))) {
                 skipped++
-                warnings += "Line ${row.lineNumber}: skipped non-executed order (status: ${r.get("status")})"
+                warnings += "Line ${row.lineNumber}: skipped non-executed order (status: ${maskPansInText(r.get("status").orEmpty())})"
                 continue
             }
             val quantitySigned = parseDecimal(r.get("quantity"))
@@ -365,14 +515,18 @@ object UpstoxParser : TabularParser, KnownHeaders {
             val (type, signWarnings) = applySignConvention(
                 mapTxType(r.get("type")), r.get("type"), quantitySigned, amountSigned,
             )
+            val rowWarnings = signWarnings.toMutableList()
+            amountMismatchWarning(amountSigned?.abs(), quantity, price)?.let { rowWarnings += it }
+            val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
+            val charges = chargesValue(r.get("charges"), rowWarnings)
             transactions += finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
                     externalId = r.get("tradeId") ?: r.get("orderId"),
                     instrument = InstrumentRef(
-                        isin = r.get("isin")?.uppercase(),
-                        symbol = r.get("symbol"),
+                        isin = isin,
+                        symbol = symbol,
                         name = r.get("name"),
                     ),
                     type = type,
@@ -381,9 +535,9 @@ object UpstoxParser : TabularParser, KnownHeaders {
                     quantity = quantity,
                     price = price,
                     amount = parseMagnitude(r.get("amount")) ?: derivedAmount(quantity, price),
-                    charges = parseMagnitude(r.get("charges")),
+                    charges = charges,
                     currency = "INR",
-                    warnings = signWarnings,
+                    warnings = rowWarnings,
                     notes = listOfNotNull(
                         r.get("exchange")?.let { "Exchange: $it" },
                         r.get("segment")?.let { "Segment: $it" },
@@ -407,21 +561,23 @@ object GenericCsvParser : TabularParser, KnownHeaders {
     override val source = SourceKind.GENERIC_CSV
 
     private val aliases = mapOf(
-        "tradeDate" to listOf("date", "trade date", "trade_date", "transaction date"),
+        "tradeDate" to listOf("trade_date", "trade date", "date", "transaction date"),
         "settlementDate" to listOf("settlement date", "settlement_date", "settlement"),
-        "type" to listOf("type", "transaction type", "trade type", "action"),
+        "type" to listOf("type", "event type", "transaction type", "trade type", "action"),
+        "kind" to listOf("kind", "asset class", "instrument type"),
         "symbol" to listOf("symbol", "ticker", "trading symbol"),
         "isin" to listOf("isin"),
         "name" to listOf("name", "instrument", "scheme name", "security name", "description"),
         "quantity" to listOf("quantity", "qty", "units", "shares"),
         "price" to listOf("price", "nav", "rate", "unit price"),
-        "amount" to listOf("amount", "value", "total", "consideration"),
+        "amount" to listOf("amount", "amount (inr)", "total amount", "value", "total", "consideration"),
         "charges" to listOf("charges", "fees", "brokerage", "taxes"),
         "currency" to listOf("currency", "ccy"),
         "folio" to listOf("folio", "folio number", "folio no"),
         "account" to listOf("account", "account number", "demat account", "client id"),
         "externalId" to listOf("external id", "external_id", "reference", "reference id", "trade id", "order id"),
         "notes" to listOf("notes", "note", "remarks"),
+        "status" to listOf("status", "order status"),
         "pan" to listOf("pan"),
     )
 
@@ -433,26 +589,47 @@ object GenericCsvParser : TabularParser, KnownHeaders {
     override fun parse(data: TabularData): ParseResult {
         var panMasked: String? = null
         val pansSeen = linkedSetOf<String>()
-        val transactions = data.rows.map { row ->
+        val usable = usableRows(data)
+        var skipped = usable.skipped
+        val fileWarnings = (data.warnings + usable.warnings).toMutableList()
+        val transactions = mutableListOf<ParsedTransaction>()
+        for (row in usable.rows) {
             val r = RowReader(data.headers, row, aliases)
             val rowPan = maskPan(r.get("pan"))
             if (panMasked == null) panMasked = rowPan
             rowPan?.let { pansSeen += it }
+            if (isNonExecuted(r.get("status"))) {
+                skipped++
+                fileWarnings += "Line ${row.lineNumber}: skipped non-executed row " +
+                    "(status: ${maskPansInText(r.get("status").orEmpty())})"
+                continue
+            }
             val quantitySigned = parseDecimal(r.get("quantity"))
             val quantity = quantitySigned?.abs()
             val price = parseDecimal(r.get("price"))?.abs()
             val amountSigned = parseDecimal(r.get("amount"))
+            // Chavanni universal CSV carries kind=mutual_fund with
+            // BUY/SELL wording; in an MF context those are
+            // purchase/redemption (folio presence says the same).
+            val kind = r.get("kind")?.lowercase().orEmpty()
+            val isMutualFund = "mutual" in kind || kind == "mf" || r.get("folio") != null
+            val baseType = mapTxType(r.get("type"))
             val (type, signWarnings) = applySignConvention(
-                mapTxType(r.get("type")), r.get("type"), quantitySigned, amountSigned,
+                if (isMutualFund) mfType(baseType) else baseType,
+                r.get("type"), quantitySigned, amountSigned,
             )
-            finishRow(
+            val rowWarnings = signWarnings.toMutableList()
+            amountMismatchWarning(amountSigned?.abs(), quantity, price)?.let { rowWarnings += it }
+            val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
+            val charges = chargesValue(r.get("charges"), rowWarnings)
+            transactions += finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
                     externalId = r.get("externalId"),
                     instrument = InstrumentRef(
-                        isin = r.get("isin")?.uppercase(),
-                        symbol = r.get("symbol"),
+                        isin = isin,
+                        symbol = symbol,
                         name = r.get("name"),
                         folioMasked = maskAccountRef(r.get("folio")),
                     ),
@@ -463,11 +640,11 @@ object GenericCsvParser : TabularParser, KnownHeaders {
                     quantity = quantity,
                     price = price,
                     amount = parseMagnitude(r.get("amount")) ?: derivedAmount(quantity, price),
-                    charges = parseMagnitude(r.get("charges")),
+                    charges = charges,
                     currency = r.get("currency")?.uppercase(),
                     accountMasked = maskAccountRef(r.get("account")),
                     panMasked = rowPan,
-                    warnings = signWarnings,
+                    warnings = rowWarnings,
                     notes = r.get("notes")?.let(::maskPansInText),
                     rawFields = rawFieldMap(data.headers, row),
                 ),
@@ -477,7 +654,7 @@ object GenericCsvParser : TabularParser, KnownHeaders {
             source = source,
             transactions = transactions,
             panMasked = panMasked,
-            warnings = data.warnings + if (pansSeen.size > 1) {
+            warnings = fileWarnings + if (pansSeen.size > 1) {
                 listOf(
                     "File contains ${pansSeen.size} PANs (${pansSeen.joinToString()}); " +
                         "each row keeps its own masked PAN - verify holder attribution in review",
@@ -485,6 +662,7 @@ object GenericCsvParser : TabularParser, KnownHeaders {
             } else {
                 emptyList()
             },
+            skippedRows = skipped,
         )
     }
 }

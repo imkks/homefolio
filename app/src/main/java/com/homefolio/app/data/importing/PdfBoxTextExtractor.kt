@@ -46,12 +46,20 @@ class PdfBoxTextExtractor(context: Context) : PdfTextExtractor {
             val stripper = PDFTextStripper().apply { sortByPosition = true }
             val totalPages = doc.numberOfPages
             val pageLimit = minOf(totalPages, MAX_PAGES)
+            var failedPages = 0
             val pages = (1..pageLimit).map { page ->
                 stripper.startPage = page
                 stripper.endPage = page
-                runCatching { stripper.getText(doc) }.getOrDefault("")
+                runCatching { stripper.getText(doc) }.getOrElse {
+                    failedPages++
+                    ""
+                }
             }
             val warnings = mutableListOf<String>()
+            if (failedPages > 0) {
+                warnings += "Text could not be read from $failedPages page(s) of this PDF; " +
+                    "transactions on those pages are missing from this import."
+            }
             if (totalPages > MAX_PAGES) {
                 warnings += "This PDF has $totalPages pages; only the first $MAX_PAGES pages were read."
             }

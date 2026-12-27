@@ -11,11 +11,7 @@ import org.junit.jupiter.api.Test
 class ManualValidationTest {
 
     @Test
-    fun `pan is masked before storage and raw pan is never returned`() {
-        assertEquals("ABC****F", maskedPanOrNull("ABCDE1234F"))
-        assertEquals("ABC****F", maskedPanOrNull(" abcde1234f "))
-        assertNull(maskedPanOrNull(""))
-        assertNull(maskedPanOrNull("not-a-pan"))
+    fun `optional pan accepts blank or a valid pan shape only`() {
         assertTrue(isValidOptionalPan(""))
         assertTrue(isValidOptionalPan("ABCDE1234F"))
         assertFalse(isValidOptionalPan("ABC1234F"))

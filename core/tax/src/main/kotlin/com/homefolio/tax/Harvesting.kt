@@ -107,6 +107,8 @@ object Harvesting {
                 fundEquityPct = lot.fundEquityPct,
                 fundDebtMoneyMarketPct = lot.fundDebtMoneyMarketPct,
                 fundOfFundsIntoSpecifiedPct = lot.fundOfFundsIntoSpecifiedPct,
+                sgbHeldFromOriginalIssue = lot.sgbHeldFromOriginalIssue,
+                sgbRedeemedAtMaturity = lot.sgbRedeemedAtMaturity,
             )
             val c = GainsClassifier.classify(hypothetical)
             val gain = c.gain
@@ -160,10 +162,12 @@ object Harvesting {
             becomingLongTermSoon = becoming.sortedBy { it.daysUntilLongTerm },
             excludedLotIdsWithReasons = excluded,
             notes = listOf(
-                "Gain candidates use only the remaining Rs ${headroom.toPlainString()} of the " +
-                    "FY ${fy.label} s.112A exemption (limit Rs " +
-                    "${TaxRulesCatalog.exemptionForFinancialYear(fy).toPlainString()}); " +
-                    "realising more would be taxed at ${rules.equityLtcgRate} plus cess/surcharge.",
+                "Gain candidates use only the Rs ${headroom.toPlainString()} of new " +
+                    "s.112A gain that fits inside the FY ${fy.label} exemption (limit Rs " +
+                    "${TaxRulesCatalog.exemptionForFinancialYear(fy).toPlainString()}) and " +
+                    "unused losses after set-off; realising more would raise tax at " +
+                    "${rules.equityLtcgRate} plus cess/surcharge, or pull losses away " +
+                    "from other taxed gains.",
                 "Unused exemption does not carry forward to the next FY.",
                 "Loss candidates save tax only if there are offsetting gains this FY or in the " +
                     "next 8 years, and carry-forward needs a return filed by the due date.",

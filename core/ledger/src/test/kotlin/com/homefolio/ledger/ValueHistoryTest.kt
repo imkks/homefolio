@@ -131,11 +131,15 @@ class ValueHistoryTest {
 
     @Test
     fun `twr adds back dividends and sale proceeds as withdrawals`() {
-        // 10@100 base. Dividend 50 on Feb 1 (price still 100 that day),
-        // sell 5@120 on Mar 1, remaining 5 worth 600 at Mar 1 close 120.
-        // Period 1: 1000/1000-1 = 0, after = 950.
-        // Period 2: value before sell = 10x120 = 1200; 1200/950-1.
-        // Final: 600 / (1200-600) - 1 = 0. TWR = 1200/950 - 1.
+        // 10@100 base. Dividend 50 on Feb 1 (ex-div price still 100 that
+        // day, so wealth is 1000 holdings + 50 cash), sell 5@120 on
+        // Mar 1, remaining 5 worth 600 at Mar 1 close 120.
+        // Period 1: (1000 - (-50))/1000 - 1 = +5% (dividend counted
+        // once, as return), after = 1000.
+        // Period 2: (600 - (-600))/1000 - 1 = +20%.
+        // TWR = 1.05 * 1.20 - 1 = 26%. (The old before/after split
+        // subtracted the dividend from the next base as well and
+        // reported 1200/950 - 1 = 26.32%.)
         val events = listOf(
             buy("10", "100", "2024-01-01"),
             Dividend(meta("2024-02-01"), Money(BigDecimal("50"))),
@@ -150,7 +154,7 @@ class ValueHistoryTest {
             events, prices, PanScope.Family,
             LocalDate.parse("2024-01-01"), LocalDate.parse("2024-03-01"),
         )
-        assertRate("0.263158", result.rate, tolerance = "0.00001")
+        assertRate("0.26", result.rate, tolerance = "0.00001")
     }
 
     @Test

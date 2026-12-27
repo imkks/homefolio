@@ -60,6 +60,9 @@ private fun requirePositiveQuantity(q: BigDecimal) =
 private fun requireNonNegative(value: BigDecimal?, name: String) =
     require(value == null || value.signum() >= 0) { "$name must be >= 0, was $value" }
 
+private fun requireNonNegativeMoney(value: Money?, name: String) =
+    requireNonNegative(value?.amount, name)
+
 /** Purchase / SIP instalment / reinvestment. Cost unknown iff both price and total are null. */
 data class Buy(
     override val meta: EventMeta,
@@ -72,6 +75,8 @@ data class Buy(
     init {
         requirePositiveQuantity(quantity)
         requireNonNegative(pricePerUnit, "pricePerUnit")
+        requireNonNegativeMoney(totalCost, "totalCost")
+        requireNonNegativeMoney(fees, "fees")
     }
 
     /** Total cost incl. fees, or null when unknown (never zero-filled). */
@@ -96,6 +101,8 @@ data class Sell(
     init {
         requirePositiveQuantity(quantity)
         requireNonNegative(pricePerUnit, "pricePerUnit")
+        requireNonNegativeMoney(totalProceeds, "totalProceeds")
+        requireNonNegativeMoney(fees, "fees")
     }
 
     val resolvedProceeds: Money?
@@ -110,6 +117,7 @@ data class Dividend(
 ) : LedgerEvent {
     init {
         require(amount.amount.signum() >= 0) { "dividend amount must be >= 0" }
+        requireNonNegative(quantityHeld, "quantityHeld")
     }
 }
 
@@ -134,7 +142,7 @@ data class Split(
     }
 
     val factor: BigDecimal
-        get() = BigDecimal(ratioNumerator).divide(BigDecimal(ratioDenominator), 8, RoundingMode.HALF_UP)
+        get() = BigDecimal(ratioNumerator).divide(BigDecimal(ratioDenominator), 12, RoundingMode.HALF_UP)
 }
 
 /** Bonus issue: [ratioNumerator] free shares per [ratioDenominator] held (1:1 bonus = 1/1). */
@@ -150,7 +158,7 @@ data class Bonus(
     /** Quantity multiplier, e.g. 1:1 bonus -> 2, 1:2 bonus -> 1.5. */
     val factor: BigDecimal
         get() = BigDecimal.ONE + BigDecimal(ratioNumerator)
-            .divide(BigDecimal(ratioDenominator), 8, RoundingMode.HALF_UP)
+            .divide(BigDecimal(ratioDenominator), 12, RoundingMode.HALF_UP)
 }
 
 /**
@@ -167,6 +175,7 @@ data class OpeningLot(
     init {
         requirePositiveQuantity(quantity)
         requireNonNegative(costPerUnit, "costPerUnit")
+        requireNonNegativeMoney(totalCost, "totalCost")
     }
 
     val resolvedTotalCost: Money?
@@ -200,6 +209,7 @@ data class TransferIn(
     init {
         requirePositiveQuantity(quantity)
         requireNonNegative(costPerUnit, "costPerUnit")
+        requireNonNegativeMoney(totalCost, "totalCost")
     }
 
     val resolvedTotalCost: Money?

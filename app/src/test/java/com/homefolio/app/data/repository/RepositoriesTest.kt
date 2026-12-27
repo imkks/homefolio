@@ -108,20 +108,35 @@ class RepositoriesTest {
         assertTrue(privacy.state.value.feedConsent.canFetch(FeedSource.AMFI_NAV))
         // Yahoo stays opt-in even after consent.
         assertFalse(privacy.state.value.feedConsent.canFetch(FeedSource.YAHOO_CHART))
-        privacy.setFeedSourceEnabled(FeedSource.AMFI_NAV, false)
+        privacy.setFeedSourcesEnabled(mapOf(FeedSource.AMFI_NAV to false))
         assertFalse(privacy.state.value.feedConsent.canFetch(FeedSource.AMFI_NAV))
 
         privacy.setAmountVisibility(AmountVisibility.MASKED)
         assertTrue(privacy.state.value.amountsMasked)
-
-        val disclosure = privacy.networkDisclosure()
-        assertTrue(disclosure.fullText().contains("Never sent"))
 
         val plan = privacy.deletePlan(setOf(DataCategory.HOLDINGS_AND_TRANSACTIONS))
         assertFalse(privacy.executeDelete(plan, "nope"))
         assertFalse(deleted)
         assertTrue(privacy.executeDelete(plan, "DELETE"))
         assertTrue(deleted)
+    }
+
+    @Test
+    fun `single switch grant enables only that source`() {
+        val privacy = InMemoryPrivacyRepository()
+        // What HomefolioState.setFeedEnabled writes from NOT_ASKED:
+        // explicit toggles for every source, only the named one on.
+        privacy.grantFeedConsentWithToggles(
+            FeedSource.entries.associateWith { it == FeedSource.AMFI_NAV },
+        )
+        val consent = privacy.state.value.feedConsent
+        assertEquals(ConsentState.GRANTED, consent.state)
+        assertTrue(consent.canFetch(FeedSource.AMFI_NAV))
+        // Default-on sources the user never switched on stay off.
+        assertFalse(consent.canFetch(FeedSource.NSE_BHAVCOPY))
+        assertFalse(consent.canFetch(FeedSource.BENCHMARK_NIFTY50))
+        assertFalse(consent.canFetch(FeedSource.MFAPI_HISTORY))
+        assertFalse(consent.canFetch(FeedSource.YAHOO_CHART))
     }
 
     @Test

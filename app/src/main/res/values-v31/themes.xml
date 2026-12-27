@@ -2,8 +2,8 @@
 <resources>
     <style name="Theme.Homefolio" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@drawable/window_background</item>
-        <item name="android:statusBarColor">#0B1020</item>
-        <item name="android:navigationBarColor">#0B1020</item>
+        <item name="android:statusBarColor">@color/hf_background</item>
+        <item name="android:navigationBarColor">@color/hf_background</item>
         <item name="android:windowSplashScreenBackground">@color/splash_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_mark</item>
     </style>

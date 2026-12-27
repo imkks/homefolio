@@ -52,6 +52,7 @@ object CsvParser {
     const val MAX_BYTES: Int = 25 * 1024 * 1024
     const val MAX_ROWS: Int = 200_000
     const val MAX_FIELD_CHARS: Int = 64 * 1024
+    const val MAX_FIELDS: Int = 10_000_000
 
     fun parse(
         bytes: ByteArray,
@@ -144,18 +145,38 @@ object CsvParser {
         size >= prefix.size && prefix.indices.all { (this[it].toInt() and 0xFF) == prefix[it] }
 
     private fun detectDelimiter(text: String): Char {
-        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() } ?: return ','
-        // Count candidates outside quotes on the header line.
-        var inQuotes = false
-        val counts = mutableMapOf(',' to 0, '\t' to 0, ';' to 0)
-        for (ch in firstLine) {
-            when {
-                ch == '"' -> inQuotes = !inQuotes
-                !inQuotes && ch in counts -> counts[ch] = counts.getValue(ch) + 1
+        // Score candidates over the first lines, not just line 1: a
+        // title/preamble line ("Report; generated on ...") must not
+        // outvote the tab/semicolon header and data rows below it.
+        // A candidate scores by how many lines use it at least twice
+        // (a real table row), then by total occurrences.
+        val lines = text.lineSequence().filter { it.isNotBlank() }.take(15).toList()
+        var best = ','
+        var bestScore = 0 to 0
+        for (candidate in listOf(',', '\t', ';')) {
+            var linesWith = 0
+            var total = 0
+            for (line in lines) {
+                var inQuotes = false
+                var count = 0
+                for (ch in line) {
+                    when {
+                        ch == '"' -> inQuotes = !inQuotes
+                        !inQuotes && ch == candidate -> count++
+                    }
+                }
+                if (count >= 2) linesWith++
+                total += count
+            }
+            val score = linesWith to total
+            if (score.first > bestScore.first ||
+                (score.first == bestScore.first && score.second > bestScore.second)
+            ) {
+                best = candidate
+                bestScore = score
             }
         }
-        val best = counts.maxByOrNull { it.value } ?: return ','
-        return if (best.value > 0) best.key else ','
+        return if (bestScore.second > 0) best else ','
     }
 
     private fun tokenize(text: String, delimiter: Char): List<CsvRow> {
@@ -164,21 +185,31 @@ object CsvParser {
         val field = StringBuilder()
         var inQuotes = false
         var quotedField = false
+        var afterQuote = false
+        var totalFields = 0
         var line = 1
         var recordStartLine = 1
         var i = 0
 
         fun endField() {
+            totalFields++
+            if (totalFields > MAX_FIELDS) {
+                throw CsvException("Too many cells (limit $MAX_FIELDS)")
+            }
             if (field.length > MAX_FIELD_CHARS) {
                 throw CsvException("Line $recordStartLine: field exceeds $MAX_FIELD_CHARS characters")
             }
             fields += field.toString()
             field.setLength(0)
             quotedField = false
+            afterQuote = false
         }
 
         fun endRecord() {
             endField()
+            if (rows.size >= MAX_ROWS) {
+                throw CsvException("Too many rows (limit $MAX_ROWS)")
+            }
             rows += CsvRow(recordStartLine, fields.toList())
             fields = mutableListOf()
         }
@@ -191,7 +222,7 @@ object CsvParser {
                         field.append('"'); i += 2
                     }
                     ch == '"' -> {
-                        inQuotes = false; i++
+                        inQuotes = false; afterQuote = true; i++
                     }
                     else -> {
                         if (ch == '\n') line++
@@ -201,10 +232,16 @@ object CsvParser {
                 continue
             }
             when {
-                ch == '"' && field.isEmpty() && !quotedField -> {
+                // Excel/broker exports pad cells: ` "a,b" , c` is a
+                // quoted field with surrounding spaces, not damage.
+                ch == '"' && !quotedField && field.all { it == ' ' || it == '\t' } -> {
+                    field.setLength(0)
                     inQuotes = true; quotedField = true; i++
                 }
                 ch == '"' -> throw CsvException("Line $line: unexpected quote inside unquoted field")
+                afterQuote && (ch == ' ' || ch == '\t') -> i++
+                afterQuote && ch != delimiter && ch != '\r' && ch != '\n' ->
+                    throw CsvException("Line $line: unexpected text after closing quote")
                 ch == delimiter -> {
                     endField(); i++
                 }

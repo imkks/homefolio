@@ -10,7 +10,6 @@ import com.homefolio.model.Instrument
 import com.homefolio.tax.AssetClass as TaxAssetClass
 import java.math.BigDecimal
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 /**
@@ -121,11 +120,15 @@ class TaxOverrideStore(context: Context) {
 
     private val store = context.applicationContext.taxOverrideStore
 
+    /**
+     * Fail closed, like AppPreferences.prefsFlow: a DataStore failure
+     * propagates to the collector's error handling (startup error
+     * screen / backup-export failure). Emitting empty preferences
+     * instead silently dropped every user tax override — tax figures
+     * reverted to automatic classification with no sign anything was
+     * wrong, and a backup exported in that state omitted them.
+     */
     val overrides: Flow<Map<String, TaxOverride>> = store.data
-        .catch { error ->
-            if (error is kotlinx.coroutines.CancellationException) throw error
-            emit(androidx.datastore.preferences.core.emptyPreferences())
-        }
         .map { prefs -> TaxOverrideCodec.decode(prefs[KEY]) }
 
     suspend fun save(override: TaxOverride) {
@@ -142,6 +145,31 @@ class TaxOverrideStore(context: Context) {
 
     suspend fun clearAll() {
         store.edit { it.clear() }
+    }
+
+    /**
+     * Replace every override in ONE edit (backup replace-restore):
+     * clear-then-save-per-entry left a crash window with overrides
+     * wiped or half-restored.
+     */
+    suspend fun replaceAll(overrides: Collection<TaxOverride>) {
+        store.edit { prefs ->
+            prefs[KEY] = TaxOverrideCodec.encode(overrides)
+        }
+    }
+
+    /** Add overrides for keys not already set, in one edit (merge). */
+    suspend fun addMissing(overrides: Collection<TaxOverride>) {
+        if (overrides.isEmpty()) return
+        store.edit { prefs ->
+            val current = TaxOverrideCodec.decode(prefs[KEY]).toMutableMap()
+            overrides.forEach { override ->
+                if (!override.isEmpty && override.key !in current) {
+                    current[override.key] = override
+                }
+            }
+            prefs[KEY] = TaxOverrideCodec.encode(current.values)
+        }
     }
 
     private companion object {

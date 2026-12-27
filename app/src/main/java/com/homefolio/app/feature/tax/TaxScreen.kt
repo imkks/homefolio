@@ -44,16 +44,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.isSpecified
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.EmptyState
+import com.homefolio.app.ui.components.FitFigure
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
@@ -573,18 +571,18 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
         }
         Spacer(Modifier.height(HfSpace.Sm))
         FitFigure(
-            text = estimate.exemptionHeadroom.moneyText(hidden = amountsHidden),
+            text = person.effectiveHeadroom.moneyText(hidden = amountsHidden),
             modifier = Modifier.semantics {
                 contentDescription = if (amountsHidden) {
                     "${person.personName} headroom hidden"
                 } else {
                     "${person.personName} can still book " +
-                        "${estimate.exemptionHeadroom.moneyText()} of long-term " +
+                        "${person.effectiveHeadroom.moneyText()} of long-term " +
                         "gains tax-free this year"
                 }
             },
             style = HfTextStyles.FigureLarge.copy(
-                color = if (amountsHidden || estimate.exemptionHeadroom.signum() == 0) {
+                color = if (amountsHidden || person.effectiveHeadroom.signum() == 0) {
                     HfColors.Ivory
                 } else {
                     HfColors.Champagne
@@ -593,8 +591,8 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
         )
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
-            text = if (estimate.exemptionHeadroom.signum() == 0) {
-                "Exemption fully used this year"
+            text = if (person.effectiveHeadroom.signum() == 0) {
+                "No tax-free long-term gain left to book this year"
             } else {
                 "still tax-free to book this year"
             },
@@ -914,54 +912,5 @@ private fun FySelector(
                 )
             }
         }
-    }
-}
-
-/**
- * Hero figure that never wraps mid-number and never leaves the card:
- * measured at the token size, scaled down only when the figure itself
- * (e.g. ₹12,34,56,789 at 320dp / font_scale 1.3) is wider than the
- * card's inner width. Normal figures render at the exact token size.
- * TODO(coordinator): hoist to Components.kt; duplicated per stream file.
- */
-@Composable
-private fun FitFigure(
-    text: String,
-    style: androidx.compose.ui.text.TextStyle,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(modifier = modifier) {
-        val measurer = rememberTextMeasurer()
-        val maxWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-        val measuredWidth = remember(text, style, maxWidthPx) {
-            measurer.measure(
-                text = AnnotatedString(text),
-                style = style,
-                softWrap = false,
-                maxLines = 1,
-            ).size.width
-        }
-        val scale = if (measuredWidth > maxWidthPx && measuredWidth > 0) {
-            maxWidthPx / measuredWidth
-        } else {
-            1f
-        }
-        Text(
-            text = text,
-            style = if (scale < 1f) {
-                style.copy(
-                    fontSize = style.fontSize * scale,
-                    lineHeight = if (style.lineHeight.isSpecified) {
-                        style.lineHeight * scale
-                    } else {
-                        style.lineHeight
-                    },
-                )
-            } else {
-                style
-            },
-            maxLines = 1,
-            softWrap = false,
-        )
     }
 }

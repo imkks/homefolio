@@ -182,6 +182,10 @@ data class ExistingTransaction(
     val price: BigDecimal? = null,
     val amount: BigDecimal? = null,
     val currency: String? = null,
+    /** Masked account/holder refs, when known, so identical trades in
+     *  different folios/accounts are not mistaken for duplicates. */
+    val accountMasked: String? = null,
+    val panMasked: String? = null,
     /** Fingerprint captured at commit time, if the ledger stored one. */
     val fingerprint: String? = null,
 ) {

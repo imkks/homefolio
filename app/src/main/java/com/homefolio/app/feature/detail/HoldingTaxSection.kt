@@ -71,6 +71,8 @@ import java.time.LocalDate
 @Composable
 fun HoldingTaxSection(
     instrument: Instrument?,
+    /** AMFI category heading captured on price refresh; null = unknown. */
+    amfiCategory: String? = null,
     lots: List<Lot>,
     asOf: LocalDate,
     amountsHidden: Boolean,
@@ -86,9 +88,13 @@ fun HoldingTaxSection(
     }
     val override = taxOverrides[TaxOverride.keyFor(instrument)]
     val earliestLot = lots.mapNotNull { it.acquiredDate }.minOrNull()
-    val resolved = remember(instrument, override, asOf, earliestLot) {
+    val resolved = remember(instrument, override, asOf, earliestLot, amfiCategory) {
         LedgerTaxMapper.resolve(
-            TaxInstrumentInfo.from(instrument, override = override),
+            TaxInstrumentInfo.from(
+                instrument,
+                amfiCategory = amfiCategory,
+                override = override,
+            ),
             saleDate = asOf,
             acquisitionDate = earliestLot,
         )
@@ -169,8 +175,9 @@ fun HoldingTaxSection(
                 val tranche = resolved.sgbTranche
                 val maturityNote = if (tranche != null) {
                     "${tranche.symbol}, issued ${tranche.issueDate.dateText()}. " +
-                        "Redemption at maturity is exempt only if you held it " +
-                        "from the original issue."
+                        "From 1 Apr 2026 redemption is exempt only if you held it " +
+                        "from the original issue to maturity; before that only " +
+                        "the 2015-I series is confirmed exempt."
                 } else {
                     "Tranche not recognised from its ISIN or symbol, so the " +
                         "maturity exemption cannot be worked out automatically."
@@ -309,6 +316,29 @@ private fun TaxDetailsDialog(
                         TaxAssetClass.EQUITY_MF to "Equity-oriented fund",
                         TaxAssetClass.DEBT_MF_SPECIFIED to "Specified fund (mostly debt)",
                         TaxAssetClass.MF_OTHER to "Other fund (hybrid, gold, overseas)",
+                    ),
+                    selected = taxClass,
+                    onSelect = { taxClass = it },
+                )
+            }
+            if (instrument.assetClass == AssetClass.EQUITY ||
+                instrument.assetClass == AssetClass.OTHER
+            ) {
+                // Demat holdings are not all equity shares: gold/silver
+                // ETFs, REITs/InvITs, listed bonds and unlisted shares
+                // are taxed differently and must be settable here.
+                ChoiceGroup(
+                    title = "Tax class",
+                    options = listOf(
+                        null to "Automatic",
+                        TaxAssetClass.LISTED_EQUITY to "Listed equity share",
+                        TaxAssetClass.LISTED_OTHER_SECURITY to
+                            "Listed other security (gold/silver ETF)",
+                        TaxAssetClass.BUSINESS_TRUST_LISTED to
+                            "Listed business trust (REIT/InvIT)",
+                        TaxAssetClass.LISTED_BOND_DEBENTURE to "Listed bond/debenture",
+                        TaxAssetClass.UNLISTED_SHARE to "Unlisted share",
+                        TaxAssetClass.OTHER_CAPITAL_ASSET to "Other capital asset",
                     ),
                     selected = taxClass,
                     onSelect = { taxClass = it },

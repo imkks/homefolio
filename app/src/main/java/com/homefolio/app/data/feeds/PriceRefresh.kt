@@ -53,6 +53,42 @@ data class PriceRefreshResult(
     val message: String,
 )
 
+/**
+ * Headers per feed host. AMFI/mfapi/Yahoo answer the identifying
+ * Homefolio UA (live-verified 27 Dec 2026). NSE's archive sits behind
+ * Akamai bot protection and returned HTTP 403 to that UA the same day;
+ * Chavanni's proven recipe for this public bulk file is browser headers
+ * plus a Referer, so only the NSE host gets those. No cookies, no
+ * identifiers in any header.
+ */
+internal fun feedHeadersFor(url: String): Map<String, String> =
+    if (runCatching { URL(url).host }.getOrNull() == FeedSource.NSE_BHAVCOPY.host) {
+        mapOf(
+            "User-Agent" to "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept" to "application/zip,application/octet-stream,*/*;q=0.8",
+            "Referer" to "https://www.nseindia.com/",
+        )
+    } else {
+        mapOf(
+            "User-Agent" to "Homefolio/0.1 (offline-first portfolio ledger)",
+            "Accept" to "*/*",
+        )
+    }
+
+/** Retry-After is either delta-seconds or an HTTP-date; honour both. */
+internal fun parseRetryAfterSeconds(header: String?, now: Instant): Long? {
+    val value = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    value.toLongOrNull()?.let { return it.coerceAtLeast(0) }
+    val date = runCatching {
+        java.time.ZonedDateTime.parse(
+            value,
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+        ).toInstant()
+    }.getOrNull() ?: return null
+    return Duration.between(now, date).seconds.coerceAtLeast(0)
+}
+
 /** HTTPS transport for core:feeds. No identifiers beyond the URL the gateway built. */
 class HttpFetcher : Fetcher {
     override fun fetch(url: String): FetchResponse {
@@ -61,8 +97,9 @@ class HttpFetcher : Fetcher {
             connection.connectTimeout = 15_000
             connection.readTimeout = 60_000
             connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", "Homefolio/0.1 (offline-first portfolio ledger)")
-            connection.setRequestProperty("Accept", "*/*")
+            feedHeadersFor(url).forEach { (name, value) ->
+                connection.setRequestProperty(name, value)
+            }
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.use { input ->
@@ -83,7 +120,10 @@ class HttpFetcher : Fetcher {
             return FetchResponse(
                 httpStatus = status,
                 body = body,
-                retryAfterSeconds = connection.getHeaderField("Retry-After")?.toLongOrNull(),
+                retryAfterSeconds = parseRetryAfterSeconds(
+                    connection.getHeaderField("Retry-After"),
+                    Instant.now(),
+                ),
             )
         } finally {
             connection.disconnect()
@@ -106,6 +146,12 @@ class HttpFetcher : Fetcher {
 class PriceRefresher(
     private val fetcher: Fetcher,
     private val writePrices: suspend (List<PriceEntity>) -> Unit,
+    /**
+     * Persist AMFI category headings by instrument id, captured from the
+     * NAVAll heading lines in the same bulk file as the NAVs. Feeds
+     * mutual-fund tax classification; nothing extra leaves the phone.
+     */
+    private val writeAmfiCategories: suspend (Map<UUID, String>) -> Unit = {},
     private val recordLog: suspend (RequestLogEntry) -> Unit,
     private val clock: () -> Instant = Instant::now,
     private val todayIst: () -> LocalDate = { LocalDate.now(IST) },
@@ -118,19 +164,45 @@ class PriceRefresher(
     private val fetchBenchmark: Boolean = false,
     /** Incremental lower bound for the benchmark fetch; null = full history window. */
     private val benchmarkFrom: LocalDate? = null,
+    /**
+     * Live consent re-read, consulted before each source and before
+     * writing. Revoking consent mid-refresh (manual or worker) must
+     * stop further fetches and discard unwritten prices, not merely
+     * take effect on the next pass. Null = snapshot-only (tests).
+     */
+    private val consentNow: (suspend () -> FeedConsent)? = null,
 ) {
     suspend fun refresh(instruments: List<Instrument>, consent: FeedConsent): PriceRefreshResult =
         withContext(Dispatchers.IO) {
             val log = RequestLog()
+            // Live consent: starts as the caller's snapshot, refreshed
+            // from storage before each source (see consentNow).
+            var currentConsent = consent
+            suspend fun liveConsent(): FeedConsent {
+                consentNow?.let { currentConsent = it() }
+                return currentConsent
+            }
             val gateway = FeedGateway(
                 fetcher = fetcher,
-                consent = { consent },
+                consent = { currentConsent },
                 log = log,
                 rateLimit = RateLimitPolicy(minIntervalPerSource = Duration.ZERO),
                 clock = clock,
             )
             val fetchedAt = clock()
+            // One IST "today" for the whole pass (no midnight-boundary
+            // disagreement between sources). A price dated after today is
+            // corrupt/clock-skewed data: written, it would become the
+            // "latest" observation and shadow every real price until that
+            // date arrives, so future-dated rows are never written.
+            val today = todayIst()
+            // Bulk rows older than the usable window (StalenessPolicy:
+            // 7 days) still get written as history, but must not count
+            // as "priced" and block the opt-in per-holding fallback —
+            // NAVAll keeps defunct schemes with years-old NAV dates.
+            val usableFrom = today.minusDays(7)
             val prices = mutableListOf<PriceEntity>()
+            val amfiCategories = mutableMapOf<UUID, String>()
             val succeeded = mutableListOf<FeedSource>()
             val failed = mutableListOf<FeedSource>()
             var blockedNoConsent = false
@@ -142,8 +214,8 @@ class PriceRefresher(
 
             // --- Bulk: AMFI NAVAll -------------------------------------
             if (funds.isNotEmpty()) {
-                if (!consent.canFetch(FeedSource.AMFI_NAV)) {
-                    blockedNoConsent = consent.state != ConsentState.GRANTED
+                if (!liveConsent().canFetch(FeedSource.AMFI_NAV)) {
+                    blockedNoConsent = currentConsent.state != ConsentState.GRANTED
                     // Record the blocked attempt in the log via gateway gate.
                     runCatching { gateway.latestNavs() }
                 } else {
@@ -158,7 +230,12 @@ class PriceRefresher(
                         funds.forEach { instrument ->
                             val nav = instrument.schemeCode?.let { byCode[it] }
                                 ?: instrument.isin?.uppercase()?.let { byIsin[it] }
-                            if (nav != null && nav.nav.signum() > 0) {
+                            nav?.category?.takeIf { it.isNotBlank() }?.let { category ->
+                                amfiCategories[instrument.id] = category
+                            }
+                            if (nav != null && nav.nav.signum() > 0 &&
+                                !nav.date.isAfter(today)
+                            ) {
                                 prices += PriceEntity(
                                     instrumentId = instrument.id,
                                     source = FeedSource.AMFI_NAV.name,
@@ -170,6 +247,8 @@ class PriceRefresher(
                             }
                         }
                         succeeded += FeedSource.AMFI_NAV
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         failed += FeedSource.AMFI_NAV
                     }
@@ -178,16 +257,17 @@ class PriceRefresher(
 
             // --- Bulk: NSE bhavcopy (walk back over holidays) ----------
             if (equities.isNotEmpty()) {
-                if (!consent.canFetch(FeedSource.NSE_BHAVCOPY)) {
-                    blockedNoConsent = blockedNoConsent || consent.state != ConsentState.GRANTED
-                    runCatching { gateway.equityCloses(todayIst()) }
+                if (!liveConsent().canFetch(FeedSource.NSE_BHAVCOPY)) {
+                    blockedNoConsent = blockedNoConsent ||
+                        currentConsent.state != ConsentState.GRANTED
+                    runCatching { gateway.equityCloses(today) }
                 } else {
                     var done = false
                     var lastError: Exception? = null
                     for (daysBack in 0..6) {
                         if (done) break
                         try {
-                            val rows = gateway.equityCloses(todayIst().minusDays(daysBack.toLong())).items
+                            val rows = gateway.equityCloses(today.minusDays(daysBack.toLong())).items
                             // Prefer EQ series; SGBs trade in GB series.
                             fun pickPreferred(rs: List<com.homefolio.feeds.BhavcopyRow>) =
                                 rs.firstOrNull { it.series.equals("EQ", true) }
@@ -199,9 +279,15 @@ class PriceRefresher(
                                 .groupBy { it.isin!!.uppercase() }
                                 .mapValues { (_, rs) -> pickPreferred(rs) }
                             equities.forEach { instrument ->
-                                val row = instrument.symbol?.uppercase()?.let { bySymbol[it] }
-                                    ?: instrument.isin?.uppercase()?.let { byIsin[it] }
-                                if (row != null && row.close.signum() > 0) {
+                                // ISIN is the security's identity; a ticker
+                                // can be reused by a different company.
+                                // Symbol is the fallback (ISIN changes
+                                // after splits/bonuses, symbol survives).
+                                val row = instrument.isin?.uppercase()?.let { byIsin[it] }
+                                    ?: instrument.symbol?.uppercase()?.let { bySymbol[it] }
+                                if (row != null && row.close.signum() > 0 &&
+                                    !row.date.isAfter(today)
+                                ) {
                                     prices += PriceEntity(
                                         instrumentId = instrument.id,
                                         source = FeedSource.NSE_BHAVCOPY.name,
@@ -218,10 +304,15 @@ class PriceRefresher(
                             lastError = e
                             if (e.httpStatus != 404) break
                             // Holiday/weekend: previous trading day's file.
+                            // Space the walk-back out like every other
+                            // per-source request sequence.
+                            if (daysBack < 6) delay(300)
                         } catch (e: IOException) {
                             lastError = e
                             break
-                        } catch (e: Exception) {
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
                             lastError = e
                             break
                         }
@@ -231,18 +322,22 @@ class PriceRefresher(
             }
 
             // --- Per-scheme mfapi: explicit opt-in only ----------------
-            val pricedIds = prices.map { it.instrumentId }.toMutableSet()
+            val pricedIds = prices
+                .filter { !it.asOf.isBefore(usableFrom) }
+                .map { it.instrumentId }.toMutableSet()
             val unpricedFunds = funds.filter {
                 it.id !in pricedIds && !it.schemeCode.isNullOrBlank() &&
                     it.schemeCode!!.all { c -> c.isDigit() }
             }
-            if (unpricedFunds.isNotEmpty() && consent.canFetch(FeedSource.MFAPI_HISTORY)) {
+            if (unpricedFunds.isNotEmpty() &&
+                liveConsent().canFetch(FeedSource.MFAPI_HISTORY)
+            ) {
                 var anySuccess = false
                 var rateLimited = false
                 for (instrument in unpricedFunds.take(MAX_MFAPI_LOOKUPS)) {
                     try {
                         val history = gateway.latestNav(instrument.schemeCode!!)
-                        val latest = history.navs.maxByOrNull { it.date }
+                        val latest = history.navs.filter { !it.date.isAfter(today) }.maxByOrNull { it.date }
                         if (latest != null && latest.nav.signum() > 0) {
                             prices += PriceEntity(
                                 instrumentId = instrument.id,
@@ -260,6 +355,8 @@ class PriceRefresher(
                             rateLimited = true
                             break
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         // Per-scheme failure: keep old price, log already recorded.
                     }
@@ -273,14 +370,16 @@ class PriceRefresher(
             val unpricedEquities = equities.filter {
                 it.id !in pricedIds && !it.symbol.isNullOrBlank()
             }
-            if (unpricedEquities.isNotEmpty() && consent.canFetch(FeedSource.YAHOO_CHART)) {
+            if (unpricedEquities.isNotEmpty() &&
+                liveConsent().canFetch(FeedSource.YAHOO_CHART)
+            ) {
                 var anySuccess = false
                 var rateLimited = false
                 for (instrument in unpricedEquities.take(MAX_YAHOO_LOOKUPS)) {
                     val symbol = instrument.symbol!!.trim().uppercase()
                     try {
                         val chart = gateway.yahooFallback(symbol)
-                        val latest = chart.closes.maxByOrNull { it.date }
+                        val latest = chart.closes.filter { !it.date.isAfter(today) }.maxByOrNull { it.date }
                         if (latest != null && latest.nav.signum() > 0) {
                             prices += PriceEntity(
                                 instrumentId = instrument.id,
@@ -298,6 +397,8 @@ class PriceRefresher(
                             rateLimited = true
                             break
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         // Per-symbol failure: keep old price, log already recorded.
                     }
@@ -313,18 +414,18 @@ class PriceRefresher(
             // under NiftyBenchmark.INSTRUMENT_ID. Failure keeps the old
             // cache and never blocks holding prices above.
             if (fetchBenchmark) {
-                if (!consent.canFetch(FeedSource.BENCHMARK_NIFTY50)) {
+                if (!liveConsent().canFetch(FeedSource.BENCHMARK_NIFTY50)) {
                     blockedNoConsent = blockedNoConsent ||
-                        consent.state != ConsentState.GRANTED
+                        currentConsent.state != ConsentState.GRANTED
                     // Record the blocked attempt in the log via gateway gate.
                     runCatching { gateway.benchmarkHistory(benchmarkFrom) }
                 } else {
                     try {
                         val from = benchmarkFrom
-                            ?: todayIst().minusYears(NiftyBenchmark.HISTORY_YEARS)
+                            ?: today.minusYears(NiftyBenchmark.HISTORY_YEARS)
                         val history = gateway.benchmarkHistory(from)
-                        history.navs.forEach { nav ->
-                            if (nav.nav.signum() > 0 && !nav.date.isAfter(todayIst())) {
+                        history.navs.distinctBy { it.date }.forEach { nav ->
+                            if (nav.nav.signum() > 0 && !nav.date.isAfter(today)) {
                                 prices += PriceEntity(
                                     instrumentId = NiftyBenchmark.INSTRUMENT_ID,
                                     source = FeedSource.BENCHMARK_NIFTY50.name,
@@ -336,19 +437,36 @@ class PriceRefresher(
                             }
                         }
                         succeeded += FeedSource.BENCHMARK_NIFTY50
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         failed += FeedSource.BENCHMARK_NIFTY50
                     }
                 }
             }
 
+            // Final gate: consent revoked while fetching discards the
+            // unwritten prices/categories. The request log is still
+            // recorded — those requests really did leave the phone.
+            val revokedMidRefresh =
+                liveConsent().state != ConsentState.GRANTED &&
+                    consent.state == ConsentState.GRANTED
+            if (revokedMidRefresh) {
+                prices.clear()
+                amfiCategories.clear()
+                blockedNoConsent = true
+            }
             if (prices.isNotEmpty()) writePrices(prices)
+            if (amfiCategories.isNotEmpty()) writeAmfiCategories(amfiCategories)
             log.all().forEach { recordLog(it) }
 
             val updated = prices.map { it.instrumentId }
                 .filter { it != NiftyBenchmark.INSTRUMENT_ID }
                 .distinct().size
             val message = when {
+                revokedMidRefresh ->
+                    "Price feeds were turned off during the refresh, so " +
+                        "nothing new was saved. Showing last known prices."
                 blockedNoConsent && succeeded.isEmpty() ->
                     "Price feeds are off. Allow them in Privacy centre — bulk files send nothing about you."
                 succeeded.isNotEmpty() && failed.isEmpty() && updated > 0 ->
@@ -369,7 +487,8 @@ class PriceRefresher(
                 updatedInstruments = updated,
                 sourcesSucceeded = succeeded,
                 sourcesFailed = failed,
-                blockedNoConsent = blockedNoConsent && succeeded.isEmpty(),
+                blockedNoConsent = revokedMidRefresh ||
+                    (blockedNoConsent && succeeded.isEmpty()),
                 message = message,
             )
         }
@@ -383,20 +502,26 @@ class PriceRefresher(
 
 /** Room wiring shared by manual refresh and the WorkManager worker. */
 object PriceRefreshRunner {
-    suspend fun run(db: HomefolioDatabase): PriceRefreshResult {
+
+    /** Consent exactly as stored right now (revoke-aware re-reads). */
+    suspend fun readConsent(db: HomefolioDatabase): FeedConsent {
         val settings = db.settingsDao().get()
         val toggles = db.settingsDao().feedTogglesSnapshot()
             .mapNotNull { toggle ->
                 runCatching { FeedSource.valueOf(toggle.source) }.getOrNull()
                     ?.let { it to toggle.enabled }
             }.toMap()
-        val consent = FeedConsent(
+        return FeedConsent(
             state = settings?.feedConsentState
                 ?.let { runCatching { ConsentState.valueOf(it) }.getOrNull() }
                 ?: ConsentState.NOT_ASKED,
             decidedAt = settings?.feedConsentDecidedAt,
             toggles = toggles,
         )
+    }
+
+    suspend fun run(db: HomefolioDatabase): PriceRefreshResult {
+        val consent = readConsent(db)
         val instruments = db.instrumentDao().observeAllSnapshot()
             .filter { it.id != NiftyBenchmark.INSTRUMENT_ID }
             .map { entity ->
@@ -444,12 +569,26 @@ object PriceRefreshRunner {
                     prices.forEach { db.priceDao().upsert(it) }
                 }
             },
+            writeAmfiCategories = { categories ->
+                val at = Instant.now()
+                db.withTransaction {
+                    categories.forEach { (id, category) ->
+                        db.instrumentDao().updateAmfiCategory(id, category, at)
+                    }
+                }
+            },
             recordLog = { entry ->
                 db.requestLogDao().insert(entry.toLogEntity())
                 db.requestLogDao().pruneToNewest(500)
             },
             fetchBenchmark = true,
-            benchmarkFrom = latestBenchmarkDate?.minusDays(7),
+            // A future-dated cached row (legacy poison) must not push the
+            // incremental window past today, which would return empty
+            // history and fail every refresh from then on.
+            benchmarkFrom = latestBenchmarkDate
+                ?.takeIf { !it.isAfter(LocalDate.now(PriceRefresher.IST)) }
+                ?.minusDays(7),
+            consentNow = { readConsent(db) },
         )
         return refresher.refresh(instruments, consent)
     }
@@ -482,15 +621,31 @@ class PriceRefreshWorker(
         return try {
             db = DatabaseFactory.create(applicationContext)
             val result = PriceRefreshRunner.run(db)
-            if (result.sourcesFailed.isNotEmpty() && result.sourcesSucceeded.isEmpty() &&
-                !result.blockedNoConsent
+            if (result.sourcesFailed.isNotEmpty() &&
+                result.sourcesSucceeded.isEmpty() &&
+                !result.blockedNoConsent &&
+                runAttemptCount < MAX_RETRY_ATTEMPTS
             ) {
                 Result.retry()
             } else {
+                // Success, blocked-by-consent, or retries exhausted:
+                // the next periodic run is the retry. Retrying a
+                // permanent failure forever only burns battery and
+                // hammers sources that asked us to slow down.
                 Result.success()
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // WorkManager stopped us (revoke/constraint loss): never
+            // convert cancellation into a retry.
+            throw e
         } catch (e: Exception) {
-            Result.retry()
+            if (isTransientRefreshFailure(e) &&
+                runAttemptCount < MAX_RETRY_ATTEMPTS
+            ) {
+                Result.retry()
+            } else {
+                Result.failure()
+            }
         } finally {
             runCatching { db?.close() }
         }
@@ -498,9 +653,19 @@ class PriceRefreshWorker(
 
     companion object {
         private const val UNIQUE_NAME = "homefolio-price-refresh"
+        private const val MAX_RETRY_ATTEMPTS = 3
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<PriceRefreshWorker>(12, TimeUnit.HOURS)
+                // A total failure (incl. HTTP 429) retries after an hour,
+                // doubling — never WorkManager's 30s default against
+                // sources that just asked us to slow down. (KEEP policy:
+                // applies when work is first enqueued / after revoke.)
+                .setBackoffCriteria(
+                    androidx.work.BackoffPolicy.EXPONENTIAL,
+                    1,
+                    TimeUnit.HOURS,
+                )
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -522,3 +687,13 @@ class PriceRefreshWorker(
         }
     }
 }
+
+/**
+ * Worker retry classification: only I/O-shaped failures are transient.
+ * Anything else (key unavailable, schema/programming errors) would fail
+ * identically on every retry, so the worker reports failure and waits
+ * for the next periodic run instead of looping.
+ */
+internal fun isTransientRefreshFailure(error: Throwable): Boolean =
+    error is IOException ||
+        error.cause?.let { it is IOException } == true

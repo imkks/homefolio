@@ -7,6 +7,7 @@ import com.homefolio.ledger.PriceQuote
 import com.homefolio.ledger.SeriesPoint
 import com.homefolio.ledger.Returns
 import com.homefolio.ledger.Xirr
+import com.homefolio.ledger.XirrResult
 import com.homefolio.model.Account
 import com.homefolio.model.AssetClass
 import com.homefolio.model.DataQuality
@@ -44,7 +45,7 @@ data class PortfolioData(
     val accounts: List<Account> = emptyList(),
     val instruments: List<Instrument> = emptyList(),
     val events: List<LedgerEvent> = emptyList(),
-    /** Latest usable price per instrument id (see FeedPriceCacheAdapter). */
+    /** Latest usable price per instrument id, from the Room prices table. */
     val prices: Map<UUID, PriceQuote> = emptyMap(),
     /**
      * All stored price observations (Room prices table), one per
@@ -57,6 +58,12 @@ data class PortfolioData(
      * NiftyBenchmark), ascending by date. Empty until fetched with consent.
      */
     val benchmarkHistory: List<SeriesPoint> = emptyList(),
+    /**
+     * AMFI category heading per instrument id, captured on price
+     * refresh and persisted on the instrument row. Feeds mutual-fund
+     * tax classification; absent = unknown, name heuristic applies.
+     */
+    val amfiCategories: Map<UUID, String> = emptyMap(),
     val isSample: Boolean = false,
 ) {
     val instrumentsById: Map<UUID, Instrument> get() = instruments.associateBy { it.id }
@@ -129,10 +136,16 @@ data class PortfolioSnapshot(
     val gain: BigDecimal?,
     /** Percent points; null when [gain] is null or invested is zero. */
     val gainPercent: BigDecimal?,
-    /** Annualised fraction (0.148 = 14.8%); null when unsolvable, never 0. */
+    /**
+     * Return fraction (0.148 = 14.8%); null when unsolvable, never 0.
+     * Annualised only when [xirrAnnualised] — under a year of history
+     * this is the simple return and must not be labelled "p.a.".
+     */
     val xirr: Double?,
     /** Events skipped by XIRR because amount/date was unknown. */
     val xirrSkippedCount: Int,
+    /** False when [xirr] is a sub-year simple return, not annualised. */
+    val xirrAnnualised: Boolean = true,
     val assetMix: List<AssetMixSlice>,
     /** Market value descending; unpriced (incomplete) holdings last. */
     val holdings: List<HoldingRow>,
@@ -245,12 +258,37 @@ object PortfolioSnapshotBuilder {
         }
 
         val scopedEvents = data.events.filter { scope.includes(it.meta.personId) }
-        val extraction = Returns.cashFlows(
+        // Chavanni left-out rule: an instrument with a skipped flow
+        // (unknown cost/date) leaves XIRR entirely — its terminal
+        // value must not stay in while its cost never entered, or the
+        // return is inflated. First pass finds those instruments;
+        // second pass excludes their events and their market value.
+        val firstPass = Returns.cashFlows(
             events = scopedEvents,
-            terminalValue = netWorth.takeIf { it.signum() > 0 },
+            terminalValue = null,
             terminalDate = asOf,
         )
-        val xirr = Xirr.rateOrNull(extraction.flows)
+        val extraction = if (firstPass.skippedInstrumentIds.isEmpty()) {
+            Returns.cashFlows(
+                events = scopedEvents,
+                terminalValue = netWorth.takeIf { it.signum() > 0 },
+                terminalDate = asOf,
+            )
+        } else {
+            val countedValue = pricedRows
+                .filter { it.instrumentId !in firstPass.skippedInstrumentIds }
+                .mapNotNull { it.marketValue }
+                .fold(BigDecimal.ZERO, BigDecimal::add)
+            Returns.cashFlows(
+                events = scopedEvents.filter {
+                    it.meta.instrumentId !in firstPass.skippedInstrumentIds
+                },
+                terminalValue = countedValue.takeIf { it.signum() > 0 },
+                terminalDate = asOf,
+            )
+        }
+        val xirrResult = Xirr.calculate(extraction.flows) as? XirrResult.Success
+        val xirr = xirrResult?.rate
 
         val mixByLabel = pricedRows.groupBy { AssetMixGroups.labelFor(it.assetClass) }
         val assetMix = AssetMixGroups.groups.mapNotNull { (label, _) ->
@@ -295,29 +333,18 @@ object PortfolioSnapshotBuilder {
                 )
             }
 
-        // Day change over priced holdings only: core valuation returns
-        // null if ANY holding lacks a previous price, which would hide a
-        // known day change whenever an incomplete holding exists. The
-        // incomplete holding is already flagged via quality/counts.
-        val dayChangeAmount = if (pricedRows.isNotEmpty() &&
-            pricedRows.all { it.dayChangeAmount != null }
-        ) {
-            pricedRows.mapNotNull { it.dayChangeAmount }
-                .fold(BigDecimal.ZERO, BigDecimal::add)
-        } else {
-            null
-        }
-        val dayChangePercent = dayChangeAmount?.let { amount ->
-            val previous = netWorth - amount
-            if (previous.signum() == 0) null
-            else amount.divide(previous.abs(), 8, RoundingMode.HALF_UP)
-        }
+        // Day change over exactly the holdings with a previous price
+        // (core valuation, Chavanni day-change summary): holdings
+        // without one neither hide nor dilute the known change; they
+        // are flagged via quality/incompleteCount instead.
+        val dayChangeAmount = valuation.dayChange?.amount
+        val dayChangePercent = valuation.dayChange?.percent
 
         var quality = valuation.quality
         if (rows.any { it.invested == null }) {
             quality = quality.with(QualityReason.UNKNOWN_COST)
         }
-        if (extraction.skippedUnknownCount > 0) {
+        if (firstPass.skippedUnknownCount > 0) {
             quality = quality.with(QualityReason.UNKNOWN_DATE)
         }
 
@@ -328,7 +355,10 @@ object PortfolioSnapshotBuilder {
             gain = gain,
             gainPercent = gainPercent,
             xirr = xirr,
-            xirrSkippedCount = extraction.skippedUnknownCount,
+            // Report the first pass: the second pass has already
+            // excluded the skipped instruments, so it reports none.
+            xirrSkippedCount = firstPass.skippedUnknownCount,
+            xirrAnnualised = xirrResult?.annualised ?: true,
             assetMix = assetMix,
             holdings = rows,
             people = personSummaries,

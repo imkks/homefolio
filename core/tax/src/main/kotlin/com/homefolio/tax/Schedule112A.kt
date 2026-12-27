@@ -38,7 +38,7 @@ data class Schedule112AWorksheet(
     val rows: List<Schedule112ARow>,
     /** Lots that look like 112A lots but could not be rowed (unknown cost/FMV/STT/date). */
     val excludedLotIdsWithReasons: List<Pair<String, String>>,
-    /** Sum of known row balances; null if any row balance is unknown. */
+    /** Sum of row balances; null if any balance is unknown or any lot was excluded. */
     val totalBalanceGain: BigDecimal?,
     val disclaimer: String = TaxDisclaimer.ESTIMATE_ONLY,
     val rulesCheckedDate: LocalDate = TaxRulesCatalog.RULES_CHECKED_DATE,
@@ -72,7 +72,7 @@ data class Schedule112AWorksheet(
                     r.acquiredOnOrBefore31Jan2018.toString(),
                     r.transferredOnOrAfter23Jul2024.toString(),
                     csv(r.isin ?: ""), csv(r.name),
-                    num(r.quantity), num(r.salePricePerUnit), num(r.totalSaleValue),
+                    qty(r.quantity), num(r.salePricePerUnit), num(r.totalSaleValue),
                     num(r.costOfAcquisitionWithoutIndexation),
                     num(r.fmvPerUnit31Jan2018), num(r.totalFmv31Jan2018),
                     num(r.lowerOfSaleValueAndFmv), num(r.costToBeTaken),
@@ -88,6 +88,10 @@ data class Schedule112AWorksheet(
 
     private fun num(v: BigDecimal?): String =
         v?.setScale(2, RoundingMode.HALF_UP)?.toPlainString() ?: ""
+
+    /** Units keep full precision (MF units to 3+ decimals); never 2dp-rounded. */
+    private fun qty(v: BigDecimal?): String =
+        v?.stripTrailingZeros()?.toPlainString() ?: ""
 }
 
 object Schedule112A {
@@ -158,7 +162,7 @@ object Schedule112A {
             )
         }
 
-        val total = if (rows.all { it.balanceGain != null })
+        val total = if (excluded.isEmpty() && rows.all { it.balanceGain != null })
             rows.fold(BigDecimal.ZERO) { acc, r -> acc + r.balanceGain!! } else null
 
         return Schedule112AWorksheet(fy, rows, excluded, total)

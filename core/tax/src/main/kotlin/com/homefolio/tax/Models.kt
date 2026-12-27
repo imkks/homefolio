@@ -101,6 +101,8 @@ data class OpenLot(
     val fundEquityPct: BigDecimal? = null,
     val fundDebtMoneyMarketPct: BigDecimal? = null,
     val fundOfFundsIntoSpecifiedPct: BigDecimal? = null,
+    val sgbHeldFromOriginalIssue: Boolean? = null,
+    val sgbRedeemedAtMaturity: Boolean? = null,
 )
 
 data class ClassifiedGain(

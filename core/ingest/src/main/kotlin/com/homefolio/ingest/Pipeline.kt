@@ -42,11 +42,21 @@ private fun BigDecimal?.equalsWithin(other: BigDecimal?, tolerance: BigDecimal):
  *  1. Same source + external id: identical material fields -> Duplicate,
  *     differing material fields -> Conflict.
  *  2. Identical content fingerprint -> Duplicate.
- *  3. Same instrument + date + type + quantity but price/amount differs
+ *  3. Same instrument + date + type + quantity and amount/price equal
+ *     within tolerance -> Duplicate, even across sources (the same
+ *     purchase in a Groww export and a CAS is one purchase). Identical
+ *     trades in different folios/accounts/PANs are not duplicates.
+ *  4. Same instrument + date + type + quantity but price/amount differs
  *     beyond tolerance -> Conflict (likely a corrected statement).
- *  4. Same instrument + date + type + amount but quantity differs -> Conflict.
- *  5. Otherwise New. Rows too incomplete to match anything are New with
+ *  5. Same instrument + date + type + amount but quantity differs -> Conflict.
+ *  6. Otherwise New. Rows too incomplete to match anything are New with
  *     their parse warnings; review decides.
+ *
+ * Occurrence-aware: a ledger row already matched as a duplicate is
+ * consumed, so a file carrying two copies against one ledger copy
+ * yields one Duplicate and one New (the extra copy), not two
+ * duplicates. Batch rows only join the pool when they will insert
+ * (New/Conflict), for the same reason.
  */
 fun buildPreview(
     result: ParseResult,
@@ -57,11 +67,20 @@ fun buildPreview(
     val classified = mutableListOf<ClassifiedTransaction>()
     // Earlier batch rows participate as pseudo-existing rows.
     val batchAsExisting = mutableListOf<ExistingTransaction>()
+    val consumedExistingIds = mutableSetOf<String>()
 
     for ((index, tx) in result.transactions.withIndex()) {
         val pool = existing + batchAsExisting
-        val classification = classify(tx, pool, config)
+        val classification = classify(tx, pool, config, consumedExistingIds)
         classified += ClassifiedTransaction(index, tx, classification)
+        if (classification is Classification.Duplicate) {
+            // The matched row is used up, and this duplicate row itself
+            // must not become a duplicate target for a later extra copy.
+            // Both remain visible for conflict detection (a corrected
+            // copy in the same file is still a conflict).
+            consumedExistingIds += classification.existingId
+            consumedExistingIds += "batch:$index"
+        }
         batchAsExisting += ExistingTransaction(
             id = "batch:$index",
             source = tx.source,
@@ -73,6 +92,8 @@ fun buildPreview(
             price = tx.price,
             amount = tx.amount,
             currency = tx.currency,
+            accountMasked = tx.accountMasked,
+            panMasked = tx.panMasked,
             fingerprint = tx.fingerprint(),
         )
     }
@@ -91,17 +112,46 @@ fun buildPreview(
     )
 }
 
+/**
+ * True when both sides name a folio/account/PAN and they differ.
+ * Masked forms vary by source ("XXXX5678", "Folio ••5678",
+ * "XXXXX1234F" vs "••••••1234"), so compare the last four digits
+ * (or alphanumerics) rather than the whole masked string.
+ */
+private fun differentHolder(tx: ParsedTransaction, candidate: ExistingTransaction): Boolean {
+    fun holderKey(value: String?): String? {
+        if (value.isNullOrBlank()) return null
+        val digits = value.filter { it.isDigit() }
+        if (digits.length >= 4) return "d:" + digits.takeLast(4)
+        val alnum = value.filter { it.isLetterOrDigit() }.uppercase()
+        return if (alnum.length >= 4) "a:" + alnum.takeLast(4) else null
+    }
+    fun differs(a: String?, b: String?): Boolean {
+        val keyA = holderKey(a)
+        val keyB = holderKey(b)
+        return keyA != null && keyB != null && keyA != keyB
+    }
+    return differs(tx.instrument.folioMasked, candidate.instrument.folioMasked) ||
+        differs(tx.accountMasked, candidate.accountMasked) ||
+        differs(tx.panMasked, candidate.panMasked)
+}
+
 private fun classify(
     tx: ParsedTransaction,
     pool: List<ExistingTransaction>,
     config: DedupConfig,
+    consumedIds: Set<String> = emptySet(),
 ): Classification {
     // 1. External id match (same source only: ids collide across brokers).
+    //    A consumed match can still conflict (corrected copy), but an
+    //    identical consumed match is an extra copy, not a duplicate.
     if (!tx.externalId.isNullOrBlank()) {
-        val match = pool.firstOrNull {
-            it.source == tx.source &&
+        val matches = pool.filter {
+            it.source == tx.source && !differentHolder(tx, it) &&
                 it.externalId?.trim()?.equals(tx.externalId.trim(), ignoreCase = true) == true
         }
+        val match = matches.firstOrNull { it.id !in consumedIds }
+            ?: matches.firstOrNull { differingFields(tx, it, config).isNotEmpty() }
         if (match != null) {
             val differing = differingFields(tx, match, config)
             return if (differing.isEmpty()) {
@@ -116,9 +166,13 @@ private fun classify(
         }
     }
 
-    // 2. Exact content fingerprint.
+    // 2. Exact content fingerprint (same holder only: two folios can
+    //    legitimately hold identical same-day SIPs).
     val fingerprint = tx.fingerprint()
-    pool.firstOrNull { it.effectiveFingerprint() == fingerprint }?.let {
+    pool.firstOrNull {
+        it.id !in consumedIds &&
+            it.effectiveFingerprint() == fingerprint && !differentHolder(tx, it)
+    }?.let {
         return Classification.Duplicate(it.id, "Identical instrument/date/type/quantity/price/amount")
     }
 
@@ -127,6 +181,7 @@ private fun classify(
     if (identity != null && tx.tradeDate != null && tx.type != null) {
         val canonicalType = tx.type.canonicalForMatch()
         for (candidate in pool) {
+            if (differentHolder(tx, candidate)) continue
             if (candidate.instrument.identityKey() != identity) continue
             if (candidate.tradeDate != tx.tradeDate ||
                 candidate.type?.canonicalForMatch() != canonicalType
@@ -136,7 +191,20 @@ private fun classify(
             val priceDiffers = tx.price.differsFrom(candidate.price, config.moneyTolerance)
             val amountDiffers = tx.amount.differsFrom(candidate.amount, config.moneyTolerance)
             val quantityDiffers = tx.quantity.differsFrom(candidate.quantity, config.quantityTolerance)
+            val samePrice = tx.price.equalsWithin(candidate.price, config.moneyTolerance)
             when {
+                // Identical material fields, possibly from another
+                // source (Groww vs CAS, broker vs generic CSV): one
+                // transaction, not two. Cash rows have no quantity, so
+                // amount equality alone decides there.
+                candidate.id !in consumedIds &&
+                    ((sameQuantity && (sameAmount || samePrice) && !priceDiffers && !amountDiffers) ||
+                        (tx.quantity == null && candidate.quantity == null && sameAmount &&
+                            !priceDiffers)) ->
+                    return Classification.Duplicate(
+                        candidate.id,
+                        "Same instrument/date/type/quantity/amount as an existing row",
+                    )
                 sameQuantity && (priceDiffers || amountDiffers) -> return Classification.Conflict(
                     candidate.id,
                     differingFields(tx, candidate, config),
@@ -154,8 +222,9 @@ private fun classify(
 }
 
 private fun TxType.canonicalForMatch(): TxType = when (this) {
-    TxType.PURCHASE -> TxType.BUY
-    TxType.REDEMPTION -> TxType.SELL
+    // A switch leg lands in the ledger as a buy/sell; match it as one.
+    TxType.PURCHASE, TxType.SWITCH_IN -> TxType.BUY
+    TxType.REDEMPTION, TxType.SWITCH_OUT -> TxType.SELL
     else -> this
 }
 

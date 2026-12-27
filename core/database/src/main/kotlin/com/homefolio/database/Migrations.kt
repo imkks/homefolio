@@ -33,37 +33,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  */
 
 /**
- * PLACEHOLDER for the first schema change. The database is still at
- * version 1, so this migration never runs today. Before bumping
- * [HomefolioDatabase.VERSION] to 2:
- *
- * 1. Replace the body with the real DDL (CREATE TABLE / ALTER TABLE /
- *    CREATE INDEX) matching the new entities exactly — Room validates
- *    the post-migration schema against the entities and fails on drift.
- * 2. Check in the exported v1 and v2 schema JSON (room.schemaLocation).
- * 3. Add a MigrationTestHelper test: create v1, insert golden-fixture
- *    rows (including NULL cost/date, a reversal, a dedup pair), migrate,
- *    assert rows and replayed figures are unchanged.
- * 4. Keep this object in [ALL_MIGRATIONS]; never edit it after v2 ships.
- *
- * It throws rather than no-ops so that bumping the version without
- * writing the migration fails immediately in development instead of
- * corrupting the identity hash / silently losing data.
+ * v1 -> v2: `instruments.amfi_category` (nullable TEXT) — the AMFI
+ * category heading captured on price refresh for mutual-fund tax
+ * classification. Additive only; existing rows get NULL (unknown,
+ * never guessed) until the next consent-gated NAV refresh fills it.
  */
 val MIGRATION_1_2: Migration = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
-        throw IllegalStateException(
-            "MIGRATION_1_2 is a placeholder: write the real migration and its " +
-                "MigrationTestHelper test before bumping HomefolioDatabase.VERSION to 2. " +
-                "fallbackToDestructiveMigration is forbidden (see Migrations.kt).",
-        )
+        db.execSQL("ALTER TABLE instruments ADD COLUMN amfi_category TEXT")
     }
 }
 
 /** Every migration, in order. Passed to Room.databaseBuilder.addMigrations. */
 val ALL_MIGRATIONS: Array<Migration> = arrayOf(
-    // MIGRATION_1_2 is registered now so the wiring is exercised from day
-    // one; Room only invokes it when opening a v1 database with code whose
-    // VERSION is 2, which must not ship until the placeholder is replaced.
     MIGRATION_1_2,
 )

@@ -183,4 +183,31 @@ class StatementImportTest {
         )
         assertEquals(TxType.BUY, existing.single().type)
     }
+
+    @Test
+    fun `identity resolver does not merge different isins sharing a symbol`() {
+        val existing = Instrument(
+            assetClass = AssetClass.EQUITY,
+            name = "Reliance Industries",
+            isin = "INE002A01018",
+            symbol = "RELIANCE",
+        )
+        val resolver = StatementIdentityResolver(
+            PortfolioData(instruments = listOf(existing)),
+            SourceKind.ZERODHA_TRADEBOOK,
+        )
+        val context = resolver.resolve(
+            ParsedTransaction(
+                source = SourceKind.ZERODHA_TRADEBOOK,
+                instrument = InstrumentRef(isin = "INE999A01099", symbol = "RELIANCE"),
+                type = TxType.BUY,
+                tradeDate = LocalDate.of(2026, 12, 1),
+                quantity = BigDecimal("10"),
+                amount = BigDecimal("25000"),
+            ),
+        )
+        assertTrue(context?.instrumentId != existing.id)
+        assertEquals(1, resolver.plannedInstruments.size)
+        assertEquals("INE999A01099", resolver.plannedInstruments.values.single().isin)
+    }
 }

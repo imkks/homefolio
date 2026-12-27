@@ -168,20 +168,33 @@ private class MutableLot(
     val key: HoldingKey,
     val acquiredDate: LocalDate?,
     var quantity: BigDecimal,
-    val originalQuantity: BigDecimal,
+    var originalQuantity: BigDecimal,
     var totalCost: BigDecimal?,
     val quality: DataQuality,
 ) {
+    /** Cost when the lot opened; paisa allocations across partial disposals
+     *  must sum back to this (rounded), with the residual on the last slice. */
+    /** FIFO queue position key (acquisition date; see addLot). */
+    var fifoDate: LocalDate = LocalDate.MAX
+    val initialTotalCost: BigDecimal? = totalCost
+    var allocatedCostBasis: BigDecimal = BigDecimal.ZERO
+
     fun snapshot(): Lot = Lot(
         sourceEventId, key, acquiredDate, quantity.norm(), originalQuantity,
         totalCost?.roundToPaisa(), quality,
     )
 }
 
+private data class Slice(
+    val lot: MutableLot?,
+    val quantity: BigDecimal,
+    val cost: BigDecimal?,
+    val isFinalTake: Boolean,
+)
+
 private fun BigDecimal.norm(): BigDecimal =
     if (signum() == 0) BigDecimal.ZERO else stripTrailingZeros()
 
-private fun BigDecimal.qtyScale(): BigDecimal = setScale(8, RoundingMode.HALF_UP).norm()
 
 /**
  * FIFO projection: events → holdings + realised gains. Pure and deterministic;
@@ -220,9 +233,19 @@ object HoldingsProjector {
                 issues += ProjectionIssue(e.id, QualityReason.UNKNOWN_DATE,
                     "lot from ${e::class.simpleName} has unknown acquisition date")
             }
-            lotsByKey.getOrPut(key) { ArrayDeque() }.addLast(
-                MutableLot(e.id, key, acquired, qty, qty, totalCost, quality),
-            )
+            // FIFO is by acquisition date, not arrival: a TransferIn /
+            // OpeningLot carrying an earlier acquiredDate (gift, demat
+            // transfer, snapshot of an old holding) must be consumed
+            // before a younger buy already in the queue. Undated opening
+            // lots are pre-existing (first); other undated lots keep
+            // arrival order at the back — unknown is not guessed oldest.
+            val queue = lotsByKey.getOrPut(key) { ArrayDeque() }
+            val sortDate = acquired
+                ?: if (e is OpeningLot) LocalDate.MIN else LocalDate.MAX
+            val insertAt = queue.indexOfFirst { it.fifoDate > sortDate }
+            val lot = MutableLot(e.id, key, acquired, qty, qty, totalCost, quality)
+                .also { it.fifoDate = sortDate }
+            if (insertAt < 0) queue.addLast(lot) else queue.add(insertAt, lot)
         }
 
         /**
@@ -237,7 +260,8 @@ object HoldingsProjector {
             proceeds: BigDecimal?,
         ): List<LotConsumption> {
             val queue = lotsByKey[key] ?: ArrayDeque()
-            val slices = mutableListOf<Triple<MutableLot?, BigDecimal, BigDecimal?>>() // lot, qty, cost
+            // lot, qty, cost, isFinalTakeOfLot
+            val slices = mutableListOf<Slice>()
             var remaining = quantity
             while (remaining.signum() > 0 && queue.isNotEmpty()) {
                 val lot = queue.first()
@@ -248,23 +272,35 @@ object HoldingsProjector {
                 }
                 if (lot.totalCost != null && cost != null) lot.totalCost = lot.totalCost!! - cost
                 lot.quantity -= take
-                if (lot.quantity.signum() == 0) queue.removeFirst()
-                slices += Triple(lot, take, cost)
+                val isFinalTake = lot.quantity.signum() == 0
+                if (isFinalTake) queue.removeFirst()
+                slices += Slice(lot, take, cost, isFinalTake)
                 remaining -= take
             }
             if (remaining.signum() > 0) {
                 issues += ProjectionIssue(e.id, QualityReason.OVERSOLD,
                     "disposal of $quantity exceeds open lots by $remaining; excess treated as unknown cost")
-                slices += Triple(null, remaining, null)
+                slices += Slice(null, remaining, null, isFinalTake = false)
             }
             var allocated = BigDecimal.ZERO
-            return slices.mapIndexed { index, (lot, qty, cost) ->
+            return slices.mapIndexed { index, slice ->
+                val (lot, qty, cost) = slice
                 val proceedsSlice = proceeds?.let { total ->
                     if (index == slices.lastIndex) (total - allocated).roundToPaisa()
                     else total.multiply(qty).divide(quantity, 2, RoundingMode.HALF_UP)
                         .also { allocated += it }
                 }
-                val costBasis = cost?.roundToPaisa()
+                // Paisa-exact allocation: intermediate slices round to
+                // paisa; the slice that exhausts a lot takes the residual
+                // so allocations sum to the lot's rounded total cost
+                // (e.g. cost 100 over 3 units sold singly is
+                // 33.33 + 33.33 + 33.34, never 99.99 in total).
+                val costBasis = when {
+                    cost == null || lot == null -> null
+                    slice.isFinalTake && lot.initialTotalCost != null ->
+                        lot.initialTotalCost.roundToPaisa() - lot.allocatedCostBasis
+                    else -> cost.roundToPaisa()
+                }?.also { lot?.allocatedCostBasis = (lot?.allocatedCostBasis ?: BigDecimal.ZERO) + it }
                 LotConsumption(
                     lotSourceEventId = lot?.sourceEventId,
                     quantity = qty.norm(),
@@ -281,18 +317,56 @@ object HoldingsProjector {
             }
         }
 
-        fun applyCorporateAction(e: LedgerEvent, factor: BigDecimal) {
+        /**
+         * Split/bonus: quantity scales by numerator/denominator, total
+         * cost is untouched. A corporate action is instrument-level: it
+         * applies to every lot of the instrument in the account,
+         * whatever person attribution the lots or the action carry
+         * (a manual action recorded under the account owner must still
+         * scale unattributed imported lots in that account).
+         *
+         * Quantities are cut to 12 decimals with the residual on the
+         * last uneven lot of each queue, so lot quantities sum exactly
+         * to the scaled total (10 + 20 shares at 1:3 are exactly 10,
+         * and selling 10 leaves no 1e-7 oversell sliver).
+         */
+        fun applyCorporateAction(e: LedgerEvent, numerator: Int, denominator: Int) {
             val matched = lotsByKey.entries.filter { (key, queue) ->
-                key.accountId == e.meta.accountId && key.instrumentId == e.meta.instrumentId &&
-                    (e.meta.personId == null || key.personId == e.meta.personId) && queue.isNotEmpty()
+                key.accountId == e.meta.accountId &&
+                    key.instrumentId == e.meta.instrumentId && queue.isNotEmpty()
             }
             if (matched.isEmpty()) {
                 issues += ProjectionIssue(e.id, QualityReason.CORPORATE_ACTION_UNAPPLIED,
                     "${e::class.simpleName} matched no open lots")
                 return
             }
-            // Total cost is unchanged; only quantity (hence derived unit cost) moves.
-            matched.forEach { (_, queue) -> queue.forEach { it.quantity = (it.quantity * factor).qtyScale() } }
+            val num = BigDecimal(numerator)
+            val den = BigDecimal(denominator)
+            for ((_, queue) in matched) {
+                val totalQty = queue.fold(BigDecimal.ZERO) { acc, l -> acc + l.quantity }
+                val target = totalQty.multiply(num)
+                    .divide(den, 12, RoundingMode.HALF_UP)
+                var allocated = BigDecimal.ZERO
+                var lastUneven: MutableLot? = null
+                for (lot in queue) {
+                    val exactNumerator = lot.quantity.multiply(num)
+                    val floored = exactNumerator.divide(den, 12, RoundingMode.FLOOR)
+                    if (floored.multiply(den).compareTo(exactNumerator) != 0) {
+                        lastUneven = lot
+                    }
+                    lot.quantity = floored
+                    lot.originalQuantity = lot.originalQuantity.multiply(num)
+                        .divide(den, 12, RoundingMode.HALF_UP).norm()
+                    allocated += floored
+                }
+                val residual = target - allocated
+                if (residual.signum() != 0) {
+                    val rest = lastUneven ?: queue.last()
+                    val adjusted = rest.quantity + residual
+                    if (adjusted.signum() >= 0) rest.quantity = adjusted.norm()
+                }
+                queue.forEach { it.quantity = it.quantity.norm() }
+            }
         }
 
         for (event in effective) {
@@ -335,8 +409,14 @@ object HoldingsProjector {
                         event.id, key, event.meta.businessDate, event.quantity, consumptions,
                     )
                 }
-                is Split -> applyCorporateAction(event, event.factor)
-                is Bonus -> applyCorporateAction(event, event.factor)
+                is Split -> applyCorporateAction(
+                    event, event.ratioNumerator, event.ratioDenominator,
+                )
+                is Bonus -> applyCorporateAction(
+                    event,
+                    event.ratioDenominator + event.ratioNumerator,
+                    event.ratioDenominator,
+                )
                 is Dividend -> {
                     income = income.copy(dividends = income.dividends + event.amount.amount)
                     val cur = incomeByKey.getOrDefault(key, IncomeSummary())

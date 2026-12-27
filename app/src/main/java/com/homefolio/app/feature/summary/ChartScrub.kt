@@ -62,17 +62,6 @@ fun dateAtFraction(dates: List<LocalDate>, fraction: Float): LocalDate {
 }
 
 /**
- * Horizontal fraction (0..1) of [date] within the span [minDate]..[maxDate],
- * for placing the crosshair. A zero-length span puts everything at 0.
- */
-fun fractionForDate(date: LocalDate, minDate: LocalDate, maxDate: LocalDate): Float {
-    val span = maxDate.toEpochDay() - minDate.toEpochDay()
-    if (span <= 0L) return 0f
-    val offset = date.toEpochDay() - minDate.toEpochDay()
-    return (offset.toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
-}
-
-/**
  * The benchmark point nearest [date], for the scrub readout. Null when
  * there is no benchmark series. Nearest, not interpolated: the readout
  * shows a stored observation, never a value invented between two.

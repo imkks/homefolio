@@ -63,6 +63,7 @@ import com.homefolio.ledger.PortfolioAnalytics
 import com.homefolio.ledger.Returns
 import com.homefolio.ledger.ValuePoint
 import com.homefolio.ledger.Xirr
+import com.homefolio.ledger.XirrResult
 import com.homefolio.model.Account
 import com.homefolio.model.AccountType
 import com.homefolio.model.AssetClass
@@ -167,6 +168,45 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * Launch a mutation whose failure must not escape a root launch
+     * (which crashes the process, bypassing the startup error screen).
+     * DB/DataStore failures on a tap land on that screen instead.
+     * Cancellation is never swallowed.
+     */
+    private fun safeLaunch(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                reportStartupError(error)
+            }
+        }
+    }
+
+    /**
+     * Relaunch the app in a fresh process (delete-all completion).
+     * Checkpoint is reset to FIRST_SCREEN first so the new process
+     * does not mistake the deliberate exit for a crash.
+     */
+    private fun restartProcess() {
+        val app = getApplication<android.app.Application>()
+        com.homefolio.app.StartupCheckpoint.write(
+            app, com.homefolio.app.StartupCheckpoint.FIRST_SCREEN,
+        )
+        val intent = app.packageManager.getLaunchIntentForPackage(app.packageName)
+            ?.apply {
+                addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK,
+                )
+            }
+        if (intent != null) app.startActivity(intent)
+        Runtime.getRuntime().exit(0)
+    }
+
     private val preferences = AppPreferences(application, onError = ::reportStartupError)
     private val database = DatabaseFactory.createVerified(application) { step ->
         com.homefolio.app.StartupCheckpoint.write(application, step)
@@ -191,14 +231,23 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             val categories = plan.categories.toSet()
             source.wipe(categories)
             if (categories.containsAll(DataCategory.entries)) {
-                // Delete-all: prefs cleared too, so the app returns to
-                // first-run. IMPORTED_FILES: no statement files are kept
-                // on disk yet, so there is nothing extra to remove.
+                // Delete-all: tables wiped above, prefs cleared so the
+                // app returns to first-run. IMPORTED_FILES: no
+                // statement files are kept on disk, nothing extra.
                 PriceRefreshWorker.cancel(getApplication())
                 preferences.clearAll()
                 taxOverrideStore.clearAll()
                 casPasswordStore.delete()
                 _hasSavedCasPassword.value = false
+                // Destroy the database file + wrapped key, not just
+                // its rows: mark a pending wipe and restart the
+                // process; DatabaseFactory.create() consumes the
+                // marker before opening anything, so the next launch
+                // mints a fresh key over a fresh file. Deleting the
+                // file under this process's live Room instance would
+                // break every collector instead.
+                DatabaseFactory.requestPendingWipe(getApplication())
+                restartProcess()
             } else {
                 if (DataCategory.CONSENT_AND_SETTINGS in categories) {
                     PriceRefreshWorker.cancel(getApplication())
@@ -285,7 +334,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             runCatching { PanScope.PersonScope(UUID.fromString(id)) }
                 .getOrDefault(PanScope.Family)
         }
-        viewModelScope.launch { preferences.setScopeId(id) }
+        // Persist the normalised scope, not the raw input: an invalid
+        // id previously stayed in prefs forever, resetting to Family
+        // on every launch while claiming a person scope was saved.
+        val normalized = when (val scope = _scope.value) {
+            PanScope.Family -> FAMILY_SCOPE_ID
+            is PanScope.PersonScope -> scope.personId.toString()
+        }
+        safeLaunch { preferences.setScopeId(normalized) }
     }
 
     /** Family chip + one chip per person, with masked identifiers only. */
@@ -340,9 +396,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 PortfolioSnapshotBuilder.build(source.current, asOf),
             )
 
+    /** Guards first-run actions against double taps racing replaceAll. */
+    private val firstRunInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /** First-run: seed sample data once (explicit choice only). */
     fun exploreSampleData() {
-        viewModelScope.launch {
+        if (!firstRunInFlight.compareAndSet(false, true)) return
+        safeLaunch {
+            try {
             val current = awaitCurrent()
             if (current.isSample || current.events.isEmpty()) {
                 source.replaceAll(SampleData.portfolioData(SampleData.DEFAULT_AS_OF))
@@ -353,6 +414,9 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             _scope.value = PanScope.Family
             preferences.setScopeId(FAMILY_SCOPE_ID)
             resetImport()
+            } finally {
+                firstRunInFlight.set(false)
+            }
         }
     }
 
@@ -365,7 +429,9 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     fun startImport() = startEmpty()
 
     private fun startEmpty() {
-        viewModelScope.launch {
+        if (!firstRunInFlight.compareAndSet(false, true)) return
+        safeLaunch {
+            try {
             val current = awaitCurrent()
             if (current.isSample || current.events.isEmpty()) {
                 source.replaceAll(PortfolioData())
@@ -376,6 +442,9 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             _scope.value = PanScope.Family
             preferences.setScopeId(FAMILY_SCOPE_ID)
             resetImport()
+            } finally {
+                firstRunInFlight.set(false)
+            }
         }
     }
 
@@ -407,14 +476,20 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             panMasked = masked,
             relationship = relationship?.trim()?.ifBlank { null },
         )
-        viewModelScope.launch { source.upsertPerson(person) }
+        safeLaunch { source.upsertPerson(person) }
         return true
     }
 
-    /** Archive a person only when they have no accounts (history safety). */
+    /**
+     * Archive a person only when they have no accounts and no ledger
+     * events: archived people leave the scope options, so archiving a
+     * person with events would strand those holdings in a scope the
+     * user can no longer select.
+     */
     fun archivePerson(personId: UUID): Boolean {
         if (data.value.accounts.any { it.personId == personId }) return false
-        viewModelScope.launch {
+        if (data.value.events.any { it.meta.personId == personId }) return false
+        safeLaunch {
             source.archivePerson(personId)
             if (scopeId.value == personId.toString()) selectScopeId(FAMILY_SCOPE_ID)
         }
@@ -447,14 +522,25 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             institution = institution?.trim()?.ifBlank { null },
             identifierMasked = masked,
         )
-        viewModelScope.launch { source.upsertAccount(account) }
+        safeLaunch { source.upsertAccount(account) }
         return true
     }
 
-    /** Archive an account only when no ledger events reference it. */
+    /**
+     * Archive an account only when no ledger events reference it —
+     * including as a transfer source/destination, which the accountId
+     * check alone missed.
+     */
     fun archiveAccount(accountId: UUID): Boolean {
-        if (data.value.events.any { it.meta.accountId == accountId }) return false
-        viewModelScope.launch { source.archiveAccount(accountId) }
+        if (data.value.events.any { event ->
+                event.meta.accountId == accountId ||
+                    (event as? TransferIn)?.fromAccountId == accountId ||
+                    (event as? TransferOut)?.toAccountId == accountId
+            }
+        ) {
+            return false
+        }
+        safeLaunch { source.archiveAccount(accountId) }
         return true
     }
 
@@ -480,7 +566,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         priceAsOf: LocalDate?,
     ) {
         if (name.isBlank() || quantity.signum() <= 0) return
-        viewModelScope.launch {
+        safeLaunch {
             val current = awaitCurrent()
             val person = personId?.let { current.peopleById[it] }
                 ?: Person(
@@ -598,7 +684,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     ): Boolean {
         if (quantity.signum() <= 0) return false
         if (type == ManualTxType.SELL && quantity > row.quantity) return false
-        viewModelScope.launch {
+        safeLaunch {
             source.appendEvents(
                 listOf(manualEvent(row, type, quantity, amount, date)),
             )
@@ -641,7 +727,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             CorporateActionKind.BONUS -> Bonus(meta, ratioNumerator, ratioDenominator)
             CorporateActionKind.SPLIT -> Split(meta, ratioNumerator, ratioDenominator)
         }
-        viewModelScope.launch { source.appendEvents(listOf(event)) }
+        safeLaunch { source.appendEvents(listOf(event)) }
         return true
     }
 
@@ -684,7 +770,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
      * (append-only); projections exclude reversed events.
      */
     fun reverseEvent(event: LedgerEvent, reason: String = "Removed manually") {
-        viewModelScope.launch {
+        if (event is Reversal) return
+        if (data.value.events.any {
+                it is Reversal && it.reversesEventId == event.id
+            }
+        ) {
+            return
+        }
+        safeLaunch {
             source.appendEvents(
                 listOf(
                     Reversal(
@@ -717,7 +810,16 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         date: LocalDate?,
     ): Boolean {
         if (quantity.signum() <= 0) return false
-        viewModelScope.launch {
+        if (original is Reversal) return false
+        if (data.value.events.any {
+                it is Reversal && it.reversesEventId == original.id
+            }
+        ) {
+            // Already reversed: appending the corrected event alone
+            // would duplicate the holding quantity.
+            return false
+        }
+        safeLaunch {
             val reversal = Reversal(
                 meta = EventMeta(
                     accountId = original.meta.accountId,
@@ -730,9 +832,18 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 reversesEventId = original.id,
                 reason = "Corrected manually",
             )
-            source.appendEvents(
-                listOf(reversal, manualEvent(row, type, quantity, amount, date)),
-            )
+            // Sequential, checking the reversal actually landed: in one
+            // batch an ignored/rejected reversal still let the
+            // corrected event append, duplicating quantity. A crash
+            // between the two leaves the original reversed and the
+            // correction missing — visible and re-enterable, never a
+            // silent double-count.
+            val reversalResult = source.appendEvents(listOf(reversal)).firstOrNull()
+            if (reversalResult is com.homefolio.ledger.AppendResult.Appended) {
+                source.appendEvents(
+                    listOf(manualEvent(row, type, quantity, amount, date)),
+                )
+            }
         }
         return true
     }
@@ -758,27 +869,47 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     fun setHideAmountsOnOpen(value: Boolean) {
         _hideAmountsOnOpen.value = value
-        viewModelScope.launch { preferences.setHideAmountsOnOpen(value) }
+        safeLaunch { preferences.setHideAmountsOnOpen(value) }
     }
 
     /**
-     * Turning a feed on is the consent moment: consent is granted first,
-     * then the per-source toggle is set. Turning one off never revokes
-     * consent for the others. Switches display `canFetch`, so nothing
-     * looks "on" before consent exists.
+     * Turning a feed on is the consent moment — for that feed only.
+     * Granting via one switch must not silently enable every
+     * default-on source: from NOT_ASKED/DENIED the grant writes an
+     * explicit toggle for every source (this one on, the rest off) in
+     * the same ordered operation as the consent state. The "Allow
+     * price feeds" button is the only path that grants the defaults.
+     * Turning one off never revokes consent for the others. Switches
+     * display `canFetch`, so nothing looks "on" before consent exists.
      */
     fun setFeedEnabled(feed: FeedSource, enabled: Boolean) {
-        if (enabled && privacy.value.feedConsent.state != ConsentState.GRANTED) {
-            privacyRepository.grantFeedConsent()
-        }
-        privacyRepository.setFeedSourceEnabled(feed, enabled)
-        if (enabled) PriceRefreshWorker.schedule(getApplication())
+        setFeedsEnabled(mapOf(feed to enabled))
     }
 
     /** Per-holding lookups = scheme-code history + symbol fallback prices. */
     fun setPerHoldingLookups(enabled: Boolean) {
-        setFeedEnabled(FeedSource.MFAPI_HISTORY, enabled)
-        setFeedEnabled(FeedSource.YAHOO_CHART, enabled)
+        setFeedsEnabled(
+            mapOf(
+                FeedSource.MFAPI_HISTORY to enabled,
+                FeedSource.YAHOO_CHART to enabled,
+            ),
+        )
+    }
+
+    private fun setFeedsEnabled(toggles: Map<FeedSource, Boolean>) {
+        val turningOn = toggles.values.any { it }
+        if (turningOn &&
+            privacy.value.feedConsent.state != ConsentState.GRANTED
+        ) {
+            // Single-switch grant: only the named sources come on.
+            val explicit = FeedSource.entries.associateWith { source ->
+                toggles[source] ?: false
+            }
+            privacyRepository.grantFeedConsentWithToggles(explicit)
+        } else {
+            privacyRepository.setFeedSourcesEnabled(toggles)
+        }
+        if (turningOn) PriceRefreshWorker.schedule(getApplication())
     }
 
     fun grantFeedConsent() {
@@ -787,6 +918,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     fun revokeFeedConsent() {
+        // Stop an in-flight manual refresh too: revoking must not
+        // leave a running pass fetching/writing under the old consent.
+        // (The refresher also re-reads consent before each source and
+        // before writing, covering the background worker.)
+        priceRefreshJob?.cancel()
         privacyRepository.revokeFeedConsent()
         PriceRefreshWorker.cancel(getApplication())
     }
@@ -806,12 +942,17 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
      * no consent this makes zero network requests and says so. Bulk
      * files by default; per-scheme lookups only if explicitly enabled.
      */
+    private var priceRefreshJob: kotlinx.coroutines.Job? = null
+
     fun refreshPrices() {
         if (_priceRefresh.value.running) return
         _priceRefresh.value = PriceRefreshUi(running = true)
-        viewModelScope.launch {
+        priceRefreshJob = viewModelScope.launch {
             val result: PriceRefreshResult = try {
                 PriceRefreshRunner.run(database)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _priceRefresh.value = PriceRefreshUi(running = false)
+                throw e
             } catch (e: Exception) {
                 PriceRefreshResult(
                     message = "Price refresh failed. Showing last known prices.",
@@ -872,7 +1013,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         onResult: (Boolean) -> Unit,
     ) {
         viewModelScope.launch {
-            val deleted = privacyRepository.executeDelete(plan, typedConfirmation)
+            val deleted = try {
+                privacyRepository.executeDelete(plan, typedConfirmation)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                reportStartupError(error)
+                false
+            }
             if (deleted && DataCategory.HOLDINGS_AND_TRANSACTIONS in plan.categories) {
                 _scope.value = PanScope.Family
                 resetImport()
@@ -921,8 +1069,29 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     private val _financialYear = MutableStateFlow(FiscalYear.of(asOf))
     val financialYear: StateFlow<FiscalYear> = _financialYear.asStateFlow()
+    private var financialYearUserSelected = false
+
+    init {
+        // The initial value above is computed before Room/DataStore
+        // load, when isSample is still unknown (empty data reads as
+        // real, so sample portfolios got the live FY instead of the
+        // pinned sample FY). Follow the effective FY until the user
+        // explicitly picks one. Declared after _financialYear/data so
+        // the init-order crash class cannot return.
+        viewModelScope.launch {
+            data.map { it.isSample }
+                .catchStartupError(::reportStartupError)
+                .collect { isSample ->
+                    if (!financialYearUserSelected) {
+                        _financialYear.value =
+                            FiscalYear.of(effectiveAsOf(isSample))
+                    }
+                }
+        }
+    }
 
     fun selectFinancialYear(fy: FiscalYear) {
+        financialYearUserSelected = true
         _financialYear.value = fy
     }
 
@@ -946,7 +1115,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     /** Persist a per-holding tax override on viewModelScope (survives dialog close). */
     fun saveTaxOverride(override: TaxOverride) {
-        viewModelScope.launch { taxOverrideStore.save(override) }
+        safeLaunch { taxOverrideStore.save(override) }
     }
 
     /**
@@ -970,6 +1139,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 data.instrumentsById[instrumentId]?.let { instrument ->
                     TaxInstrumentInfo.from(
                         instrument,
+                        amfiCategory = data.amfiCategories[instrumentId],
                         override = overrides[TaxOverride.keyFor(instrument)],
                     )
                 }
@@ -1018,7 +1188,9 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                             AssetClass.SGB -> IncomeKind.SGB_INTEREST
                             AssetClass.FIXED_DEPOSIT -> IncomeKind.FD_INTEREST
                             AssetClass.CASH -> IncomeKind.SAVINGS_INTEREST
-                            AssetClass.NPS -> IncomeKind.NPS_ANNUITY
+                            // Interest credited inside NPS is not an
+                            // annuity payout; taxed on withdrawal.
+                            AssetClass.NPS -> IncomeKind.NPS_INTEREST
                             else -> IncomeKind.BOND_INTEREST
                         },
                         amount = event.amount.amount,
@@ -1029,7 +1201,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             }
             val incomeSummary = IncomeSummariser.summarise(incomeEvents, fy)
             val dividendsAndInterest = incomeSummary.slabTaxableTotal +
-                incomeSummary.exemptTotal + incomeSummary.conditionalTotal
+                incomeSummary.exemptTotal + incomeSummary.conditionalTotal +
+                incomeSummary.specialRateTaxableTotal
             PersonTaxState(
                 personId = person.id,
                 personName = person.displayName,
@@ -1037,6 +1210,9 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     .firstOrNull { it.personId == person.id && it.identifierMasked != null }
                     ?.identifierMasked,
                 estimate = estimate,
+                // Tax-free booking room after loss set-off; can differ
+                // from the pure unused exemption in the estimate.
+                effectiveHeadroom = TaxEstimator.exemptionHeadroom(mapped.lots, fy),
                 harvesting = harvesting,
                 dividendsAndInterest = dividendsAndInterest,
                 incomeSummary = incomeSummary,
@@ -1250,15 +1426,28 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 compareByDescending<LedgerEvent> { it.meta.businessDate }
                     .thenByDescending { it.meta.recordedAt },
             )
-        val xirrPercent = row.marketValue?.let { terminal ->
-            val extraction = Returns.cashFlows(events, terminalValue = terminal, terminalDate = asOf)
-            Xirr.rateOrNull(extraction.flows)?.times(100.0)
+        // Skipped-flow suppression: if any flow for this holding has
+        // unknown amount/date, the terminal value includes value whose
+        // cost never entered the series — showing that XIRR would
+        // inflate the return, so it is suppressed entirely (the
+        // summary left-out rule, per holding).
+        val xirrResult = row.marketValue?.let { terminal ->
+            val extraction = Returns.cashFlows(
+                events, terminalValue = terminal, terminalDate = asOf,
+            )
+            if (extraction.skippedUnknownCount > 0) {
+                null
+            } else {
+                Xirr.calculate(extraction.flows)
+                    as? XirrResult.Success
+            }
         }
         return HoldingDetailState(
             row = row,
             lots = lots,
             events = events,
-            xirrPercent = xirrPercent,
+            xirrPercent = xirrResult?.rate?.times(100.0),
+            xirrAnnualised = xirrResult?.annualised ?: true,
             account = data.accountsById[row.accountId],
             instrument = data.instrumentsById[row.instrumentId],
             closed = closed,
@@ -1416,6 +1605,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 val picked = withContext(Dispatchers.IO) { readPickedFile(uri) }
                 pendingFile = picked
                 tryParsePending(password = null, useSavedPassword = true)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Exception) {
                 _importState.value = ImportUiState(
                     message = "That file could not be read. " +
@@ -1449,7 +1640,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     fun deleteSavedCasPassword() {
-        viewModelScope.launch {
+        safeLaunch {
             withContext(Dispatchers.IO) { casPasswordStore.delete() }
             _hasSavedCasPassword.value = false
         }
@@ -1552,6 +1743,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 },
             )
             return true
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
         } catch (error: WrongPdfPasswordException) {
             _importState.update { it.copy(busy = false) }
             _passwordPrompt.value = PasswordPromptState(
@@ -1656,6 +1849,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         else -> null
                     },
                 )
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Exception) {
                 _importState.update {
                     it.copy(busy = false, message = "Import could not be committed: ${error.message}")
@@ -1692,6 +1887,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         )
                     }
                 }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Exception) {
                 _importState.update {
                     it.copy(busy = false, message = "Undo failed: ${error.message}")
@@ -1724,8 +1921,12 @@ data class HoldingDetailState(
     val row: HoldingRow,
     val lots: List<Lot>,
     val events: List<LedgerEvent>,
-    /** Percent points; null when unsolvable or value unknown. */
+    /** Percent points; null when unsolvable, value unknown, or a flow
+     *  was skipped (unknown amount/date). */
     val xirrPercent: Double?,
+    /** False when [xirrPercent] is a sub-year simple return: the UI
+     *  must not label it "p.a.". */
+    val xirrAnnualised: Boolean = true,
     val account: Account?,
     val instrument: Instrument?,
     /** Non-null when this is a sold-to-zero position; [row] is then a
@@ -1738,6 +1939,8 @@ data class PersonTaxState(
     val personName: String,
     val maskedIdentifier: String?,
     val estimate: TaxEstimate,
+    /** New 112A gain bookable without more tax (exemption + unused losses). */
+    val effectiveHeadroom: BigDecimal = estimate.exemptionHeadroom,
     /** Null outside the current FY (harvesting is a today decision). */
     val harvesting: HarvestingReport?,
     val dividendsAndInterest: BigDecimal,

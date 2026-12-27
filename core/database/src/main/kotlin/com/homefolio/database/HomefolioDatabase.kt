@@ -49,7 +49,7 @@ abstract class HomefolioDatabase : RoomDatabase() {
     abstract fun settingsDao(): SettingsDao
 
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
 
         /**
          * Neutral filename: no PAN, name, or account detail ever appears

@@ -110,11 +110,13 @@ object TaxRulesCatalog {
             equityLtcgExemptionPerFy = BigDecimal("100000"),
             otherLtcgRate = BigDecimal("0.20"),
             otherLtcgIndexationAvailable = true,
-            // 12m: listed equity/equity MF/listed securities; 24m: unlisted
-            // shares & property; 36m: most other assets incl. debt MF units,
-            // gold and business-trust units.
+            // 12m: listed equity/equity MF/listed bonds; 24m: unlisted
+            // shares & property; 36m: most other assets incl. debt MF
+            // units, gold, and listed non-equity units (gold ETFs,
+            // business-trust units) — those became 12m only from
+            // 23 Jul 2024.
             longTermThresholdMonths = thresholds(
-                businessTrust = 36, listedBond = 12, listedOther = 12,
+                businessTrust = 36, listedBond = 12, listedOther = 36,
                 residualMf = 36, other = 36,
             ),
             specifiedMfDefinition = SpecifiedMfDefinition.EQUITY_NOT_MORE_THAN_35_PCT,

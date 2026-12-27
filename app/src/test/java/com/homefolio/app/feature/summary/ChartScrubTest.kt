@@ -105,13 +105,9 @@ class ChartScrubTest {
     }
 
     @Test
-    fun `fraction for date round-trips the span`() {
+    fun `date at fraction round-trips the span`() {
         val min = LocalDate.parse("2026-01-01")
         val max = LocalDate.parse("2026-01-31")
-        assertEquals(0f, fractionForDate(min, min, max))
-        assertEquals(1f, fractionForDate(max, min, max))
-        assertEquals(0.5f, fractionForDate(LocalDate.parse("2026-01-16"), min, max), 0.001f)
-        assertEquals(0f, fractionForDate(min, min, min))
         assertEquals(
             LocalDate.parse("2026-01-16"),
             dateAtFraction(listOf(min, max), 0.5f),

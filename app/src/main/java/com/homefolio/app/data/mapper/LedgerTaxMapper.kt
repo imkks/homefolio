@@ -55,6 +55,7 @@ data class TaxInstrumentInfo(
     val modelAssetClass: ModelAssetClass,
     val symbol: String? = null,
     val schemeCode: String? = null,
+    val currency: String = "INR",
     /** AMFI category heading when known, e.g. "Equity Scheme - Large Cap Fund". */
     val amfiCategory: String? = null,
     /** The user's stored tax facts for this instrument; wins over automatic. */
@@ -82,6 +83,7 @@ data class TaxInstrumentInfo(
             modelAssetClass = instrument.assetClass,
             symbol = instrument.symbol,
             schemeCode = instrument.schemeCode,
+            currency = instrument.currency,
             amfiCategory = amfiCategory,
             override = override,
         )
@@ -165,6 +167,16 @@ object LedgerTaxMapper {
                 classSource = TaxClassSource.USER
                 info.taxAssetClassOverride
             }
+            info.modelAssetClass == ModelAssetClass.EQUITY &&
+                (info.currency.uppercase() != "INR" ||
+                    (info.isin != null && !info.isin.uppercase().startsWith("IN"))) -> {
+                // 111A/112A need an Indian STT-paid sale; a foreign share
+                // is an other capital asset (24 months, slab short-term).
+                classSource = TaxClassSource.INSTRUMENT_TYPE
+                classNote = "Foreign share: taxed as an other capital asset, " +
+                    "not under the Indian equity special rates."
+                TaxAssetClass.OTHER_CAPITAL_ASSET
+            }
             info.modelAssetClass == ModelAssetClass.MUTUAL_FUND -> {
                 val classified = MfTaxClassifier.classify(info.name, info.amfiCategory, saleDate)
                 classSource = when (classified.source) {
@@ -181,7 +193,18 @@ object LedgerTaxMapper {
             }
         }
 
-        val tableFmv = Fmv2018.lookup(info.isin)
+        // The bundled table is listed shares/equity units only; never
+        // attach its value to a debt/gold/other instrument by ISIN.
+        val tableFmv = if (taxClass in setOf(
+                TaxAssetClass.LISTED_EQUITY,
+                TaxAssetClass.EQUITY_MF,
+                TaxAssetClass.BUSINESS_TRUST_LISTED,
+            )
+        ) {
+            Fmv2018.lookup(info.isin)
+        } else {
+            null
+        }
         val fmv = override?.fmv31Jan2018PerUnit ?: info.fmv31Jan2018PerUnit
             ?: tableFmv?.valuePerUnit
         val fmvSource = when {
@@ -285,9 +308,20 @@ object LedgerTaxMapper {
                     fmv31Jan2018PerUnit = resolved.fmv31Jan2018PerUnit,
                     sttPaidOnAcquisition = resolved.sttPaidOnAcquisition,
                     sttPaidOnTransfer = resolved.sttPaidOnTransfer,
-                    fundEquityPct = info.fundEquityPct,
-                    fundDebtMoneyMarketPct = info.fundDebtMoneyMarketPct,
-                    fundOfFundsIntoSpecifiedPct = info.fundOfFundsIntoSpecifiedPct,
+                    // A user/explicit class wins: allocation percentages
+                    // must not re-derive a different class in core:tax.
+                    fundEquityPct = info.fundEquityPct.takeIf {
+                        info.override?.taxAssetClass == null &&
+                            info.taxAssetClassOverride == null
+                    },
+                    fundDebtMoneyMarketPct = info.fundDebtMoneyMarketPct.takeIf {
+                        info.override?.taxAssetClass == null &&
+                            info.taxAssetClassOverride == null
+                    },
+                    fundOfFundsIntoSpecifiedPct = info.fundOfFundsIntoSpecifiedPct.takeIf {
+                        info.override?.taxAssetClass == null &&
+                            info.taxAssetClassOverride == null
+                    },
                     sgbHeldFromOriginalIssue = resolved.sgbHeldFromOriginalIssue,
                     sgbRedeemedAtMaturity = resolved.sgbRedeemedAtMaturity,
                 )
@@ -338,9 +372,20 @@ object LedgerTaxMapper {
                     // Hypothetical sale: STT would be paid on an exchange /
                     // AMC redemption for equity classes; override wins.
                     sttPaidOnTransfer = resolved.sttPaidOnTransfer,
-                    fundEquityPct = info.fundEquityPct,
-                    fundDebtMoneyMarketPct = info.fundDebtMoneyMarketPct,
-                    fundOfFundsIntoSpecifiedPct = info.fundOfFundsIntoSpecifiedPct,
+                    fundEquityPct = info.fundEquityPct.takeIf {
+                        info.override?.taxAssetClass == null &&
+                            info.taxAssetClassOverride == null
+                    },
+                    fundDebtMoneyMarketPct = info.fundDebtMoneyMarketPct.takeIf {
+                        info.override?.taxAssetClass == null &&
+                            info.taxAssetClassOverride == null
+                    },
+                    fundOfFundsIntoSpecifiedPct = info.fundOfFundsIntoSpecifiedPct.takeIf {
+                        info.override?.taxAssetClass == null &&
+                            info.taxAssetClassOverride == null
+                    },
+                    sgbHeldFromOriginalIssue = resolved.sgbHeldFromOriginalIssue,
+                    sgbRedeemedAtMaturity = resolved.sgbRedeemedAtMaturity,
                 )
             }
         }

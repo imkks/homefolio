@@ -93,7 +93,16 @@ object TabularParsers {
         val known = all.flatMap { (it as? KnownHeaders)?.knownHeaders ?: emptySet() }.toSet()
         val data = TabularData.withDetectedHeader(document, known)
         val parser = forced ?: detect(data.headers)
-        return parser.parse(data)
+        val result = parser.parse(data)
+        val confidence = parser.headerConfidence(data.headers)
+        return if (forced == null && confidence < 0.4) {
+            result.copy(
+                warnings = result.warnings +
+                    "CSV headers only weakly match ${parser.source}; verify the format in review",
+            )
+        } else {
+            result
+        }
     }
 }
 
@@ -131,8 +140,66 @@ internal fun finishRow(tx: ParsedTransaction): ParsedTransaction {
     if (tx.tradeDate == null) warnings += "Trade date missing or unparseable"
     if (tx.quantity == null && tx.amount == null) warnings += "Neither quantity nor amount present"
     if (tx.instrument.identityKey() == null) warnings += "Instrument not identified (no ISIN/symbol/name)"
+    if (tx.quantity?.signum() == 0 && tx.type in setOf(
+            TxType.BUY, TxType.SELL, TxType.PURCHASE, TxType.REDEMPTION,
+            TxType.SWITCH_IN, TxType.SWITCH_OUT, TxType.TRANSFER_IN, TxType.TRANSFER_OUT,
+        )
+    ) {
+        warnings += "Quantity is zero on a ${tx.type} row; verify this is not an administrative row"
+    }
+    // Free-text fields can embed a PAN (a narration, a name column, an
+    // exchange/notes cell). Mask here, centrally, so no parser can leak
+    // one into storage, review UI or logs via rawType/notes/instrument.
     return tx.copy(
+        instrument = tx.instrument.copy(
+            symbol = tx.instrument.symbol?.let(::maskPansInText),
+            name = tx.instrument.name?.let(::maskPansInText),
+        ),
+        rawType = tx.rawType?.let(::maskPansInText),
+        notes = tx.notes?.let(::maskPansInText),
         confidence = minOf(tx.confidence, rowConfidence(tx)),
         warnings = warnings.map(::maskPansInText).distinct(),
     )
+}
+
+/** Rows a broker parser should actually read, plus what was left out. */
+internal data class UsableRows(
+    val rows: List<TabularRow>,
+    val warnings: List<String>,
+    val skipped: Int,
+)
+
+/**
+ * Drop rows that are not transactions but that multi-section exports
+ * repeat inside the data: a repeated header row (Zerodha equity + F&O
+ * sections, page-break headers in XLSX) and a totals/footer row. Each
+ * is counted and warned, never silently swallowed, and never parsed as
+ * a low-confidence mystery transaction.
+ */
+internal fun usableRows(data: TabularData): UsableRows {
+    val headerKey = data.headers.map(::normalizeHeader)
+    val rows = mutableListOf<TabularRow>()
+    val warnings = mutableListOf<String>()
+    var skipped = 0
+    for (row in data.rows) {
+        val cells = row.fields.map { it.trim() }
+        val isHeaderRepeat = cells.size >= headerKey.size &&
+            cells.take(headerKey.size).map(::normalizeHeader) == headerKey &&
+            headerKey.any { it.isNotEmpty() }
+        val firstCell = cells.firstOrNull { it.isNotEmpty() }?.let(::normalizeHeader)
+        val isTotalRow = firstCell in setOf("total", "grandtotal", "subtotal", "nettotal") &&
+            cells.drop(1).all { it.isEmpty() || parseDecimal(it) != null }
+        when {
+            isHeaderRepeat -> {
+                skipped++
+                warnings += "Line ${row.lineNumber}: repeated header row skipped"
+            }
+            isTotalRow -> {
+                skipped++
+                warnings += "Line ${row.lineNumber}: totals/footer row skipped"
+            }
+            else -> rows += row
+        }
+    }
+    return UsableRows(rows, warnings, skipped)
 }

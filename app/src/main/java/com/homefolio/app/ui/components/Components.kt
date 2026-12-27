@@ -70,12 +70,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 
@@ -842,6 +844,80 @@ fun HideAmountsButton(hidden: Boolean, onToggle: () -> Unit, modifier: Modifier 
                 maxLines = 1,
             )
         }
+    }
+}
+
+/**
+ * Icon-only hide/show-amounts toggle for screen headers where even the
+ * label-less [HideAmountsButton] row is too wide beside other actions
+ * (Summary, Holdings): a 48dp eye target keeps the title on one line at
+ * 320dp / font_scale 1.3. The spoken label matches [HideAmountsButton].
+ */
+@Composable
+fun HideAmountsIconButton(hidden: Boolean, onToggle: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(HfShape.MinTouchTarget)
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .clickable(role = Role.Button) { onToggle() }
+            .semantics {
+                contentDescription = if (hidden) "Show amounts" else "Hide amounts"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        HfIcon(
+            icon = if (hidden) HfIcons.eye else HfIcons.eyeOff,
+            contentDescription = null,
+            tint = HfColors.Secondary,
+        )
+    }
+}
+
+/**
+ * Hero figure that never wraps mid-number and never leaves its card:
+ * measured at the token size, scaled down only when the figure itself
+ * (e.g. ₹12,34,56,789 at 320dp / font_scale 1.3) is wider than the
+ * card's inner width. Normal figures render at the exact token size.
+ */
+@Composable
+fun FitFigure(
+    text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val measurer = rememberTextMeasurer()
+        val maxWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        val measuredWidth = remember(text, style, maxWidthPx) {
+            measurer.measure(
+                text = AnnotatedString(text),
+                style = style,
+                softWrap = false,
+                maxLines = 1,
+            ).size.width
+        }
+        val scale = if (measuredWidth > maxWidthPx && measuredWidth > 0) {
+            maxWidthPx / measuredWidth
+        } else {
+            1f
+        }
+        Text(
+            text = text,
+            style = if (scale < 1f) {
+                style.copy(
+                    fontSize = style.fontSize * scale,
+                    lineHeight = if (style.lineHeight.isSpecified) {
+                        style.lineHeight * scale
+                    } else {
+                        style.lineHeight
+                    },
+                )
+            } else {
+                style
+            },
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

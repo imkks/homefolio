@@ -1,23 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Midnight Champagne palette. Values mirror HfColors in
-  ui/components/Tokens.kt exactly; keep the two in sync.
-  Flat colour only, no gradients, no green anywhere.
+  Only the colours XML itself needs (launcher, splash, window chrome).
+  The Midnight Champagne palette lives in HfColors
+  (ui/components/Tokens.kt); do not mirror it here — the mirrored
+  hf_* copies were unreferenced and only drifted.
+  hf_background mirrors HfColors.Background (#0B1020 ink-navy) and is
+  the single XML-side source for that hex.
 -->
 <resources>
-    <color name="hf_background">#0B1020</color>        <!-- ink-navy -->
-    <color name="hf_raised">#141A2E</color>
-    <color name="hf_higher">#1A2138</color>
-    <color name="hf_ivory">#F4EFE6</color>
-    <color name="hf_secondary">#A8A29A</color>
-    <color name="hf_muted_slate">#7E8698</color>
-    <color name="hf_champagne">#C9A86A</color>
-    <color name="hf_champagne_tint">#2A2438</color>
-    <color name="hf_hairline">#262E47</color>
-    <color name="hf_loss_rose">#C47A7A</color>
-    <color name="hf_on_champagne">#14100A</color>
-
-    <!-- Launcher / splash (referenced by mipmap-anydpi-v26 and drawable/window_background) -->
-    <color name="ic_launcher_background">#0B1020</color>
-    <color name="splash_background">#0B1020</color>
+    <color name="hf_background">#0B1020</color>
+    <color name="ic_launcher_background">@color/hf_background</color>
+    <color name="splash_background">@color/hf_background</color>
 </resources>

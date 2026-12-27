@@ -247,19 +247,41 @@ object NseBhavcopyParser {
         return ParseResult(items, skipped)
     }
 
-    /** UDiFF ships as a zip containing one CSV; unzip in-memory, no temp files. */
-    fun parseZip(bytes: ByteArray): ParseResult<BhavcopyRow> {
+    /**
+     * UDiFF ships as a zip containing one CSV; unzip in-memory, no temp
+     * files. Decompressed size is capped: the transport caps the
+     * compressed body, but a zip bomb expands far past that (the live
+     * CSV is well under 1 MB; 32 MB is generous headroom).
+     */
+    fun parseZip(
+        bytes: ByteArray,
+        maxUncompressedBytes: Long = MAX_UNCOMPRESSED_BYTES,
+    ): ParseResult<BhavcopyRow> {
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory && entry.name.endsWith(".csv", ignoreCase = true)) {
-                    return parseCsv(zip.readBytes().toString(Charsets.UTF_8))
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = zip.read(buf)
+                        if (read < 0) break
+                        total += read
+                        require(total <= maxUncompressedBytes) {
+                            "Bhavcopy CSV exceeds $maxUncompressedBytes uncompressed bytes"
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    return parseCsv(out.toByteArray().toString(Charsets.UTF_8))
                 }
                 entry = zip.nextEntry
             }
         }
         throw IllegalArgumentException("No .csv entry in bhavcopy zip")
     }
+
+    const val MAX_UNCOMPRESSED_BYTES: Long = 32L * 1024 * 1024
 
     /**
      * Normal equity rows only. Live file (24-Dec-2026) carries the same

@@ -49,6 +49,13 @@ object DatabaseFactory {
         checkpoint: (String) -> Unit = {},
     ): HomefolioDatabase {
         val appContext = context.applicationContext
+        // Delete-all pending wipe: the previous process wiped the
+        // tables, wrote this marker and restarted; destroy the
+        // database files + wrapped key BEFORE anything opens them, so
+        // deleted rows are not recoverable from freed SQLCipher pages
+        // and the old key cannot decrypt a leftover file. Every entry
+        // point (UI holder, price worker) funnels through create().
+        consumePendingWipe(appContext)
         checkpoint("before_loadlibrary")
         System.loadLibrary("sqlcipher")
         checkpoint("after_loadlibrary")
@@ -70,11 +77,16 @@ object DatabaseFactory {
                 HomefolioDatabase.DATABASE_NAME,
             )
                 .openHelperFactory(factory)
+                // The WorkManager price-refresh worker opens its own
+                // instance in the same process; without multi-instance
+                // invalidation its writes never re-emit the UI's Flows.
+                .enableMultiInstanceInvalidation()
                 .addMigrations(*ALL_MIGRATIONS)
                 // WAL: import/refresh writes don't block UI Flow reads.
                 // The -wal/-shm sidecars are SQLCipher-encrypted too.
                 .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .addCallback(SeedSettingsCallback)
+                .addCallback(SecureDeleteCallback)
                 // FORBIDDEN: .fallbackToDestructiveMigration(...)
                 // FORBIDDEN: .allowMainThreadQueries()
                 .build()
@@ -103,8 +115,10 @@ object DatabaseFactory {
         val appContext = context.applicationContext
         val dbExisted = appContext.getDatabasePath(HomefolioDatabase.DATABASE_NAME).exists()
         val keyExisted = DatabaseKeyManager(appContext).hasWrappedPassphrase()
+        var failed: HomefolioDatabase? = null
         try {
             val db = create(appContext, checkpoint)
+            failed = db
             checkpoint("before_first_query")
             // Force open: creates schema + seed row on first run, verifies
             // the passphrase against an existing database otherwise.
@@ -113,8 +127,11 @@ object DatabaseFactory {
             checkpoint("after_first_query")
             return db
         } catch (t: Throwable) {
-            if (dbExisted || keyExisted) throw t
-            deleteDatabaseAndKey(appContext, null)
+            if (!shouldRetryFreshInstall(dbExisted, keyExisted)) throw t
+            // Close the failed instance first: deleting the files under
+            // an open SQLCipher connection leaks the handle and can
+            // leave WAL sidecars that the retry then reopens.
+            deleteDatabaseAndKey(appContext, failed)
             val db = create(appContext, checkpoint)
             checkpoint("before_first_query")
             db.openHelper.writableDatabase
@@ -135,6 +152,42 @@ object DatabaseFactory {
      * [HomefolioDatabase] reference afterwards; a later [create] starts a
      * genuinely fresh, empty database with a fresh key.
      */
+    private const val PENDING_WIPE_FILE = "pending-full-wipe"
+
+    /**
+     * Mark that the next [create] must destroy database + key first.
+     * Written by delete-all just before it restarts the process; if
+     * the restart never happens, the next cold start still honours it.
+     */
+    fun requestPendingWipe(context: Context) {
+        val marker = java.io.File(
+            context.applicationContext.noBackupFilesDir, PENDING_WIPE_FILE,
+        )
+        runCatching { marker.writeText("wipe") }
+    }
+
+    /** True when a delete-all wipe is waiting for the next [create]. */
+    fun hasPendingWipe(context: Context): Boolean =
+        java.io.File(
+            context.applicationContext.noBackupFilesDir, PENDING_WIPE_FILE,
+        ).isFile
+
+    private fun consumePendingWipe(context: Context) {
+        // Serialised: UI and worker creates racing on cold start must
+        // not delete files under each other's open instance. The
+        // first caller wipes; later callers see no marker.
+        synchronized(PENDING_WIPE_LOCK) {
+            val marker = java.io.File(
+                context.noBackupFilesDir, PENDING_WIPE_FILE,
+            )
+            if (!marker.isFile) return
+            marker.delete()
+            deleteDatabaseAndKey(context, null)
+        }
+    }
+
+    private val PENDING_WIPE_LOCK = Any()
+
     fun deleteDatabaseAndKey(context: Context, database: HomefolioDatabase?) {
         val appContext = context.applicationContext
         database?.close()
@@ -147,6 +200,19 @@ object DatabaseFactory {
             if (file.exists()) file.delete()
         }
         DatabaseKeyManager(appContext).destroyKeyMaterial()
+    }
+
+    /**
+     * PRAGMA secure_delete=ON: freed pages are zeroed instead of
+     * lingering in the encrypted file, so wiped holdings/prices are
+     * not recoverable by anyone who later obtains the key. Per-
+     * connection pragma, so it is set on every open.
+     */
+    private object SecureDeleteCallback : RoomDatabase.Callback() {
+        override fun onOpen(db: SupportSQLiteDatabase) {
+            super.onOpen(db)
+            runCatching { db.execSQL("PRAGMA secure_delete = ON") }
+        }
     }
 
     /**
@@ -173,3 +239,13 @@ object DatabaseFactory {
         }
     }
 }
+
+/**
+ * Fresh-install retry is only safe when neither a database nor a wrapped
+ * key existed before this launch — then a failed first open cannot lose
+ * user data. If either existed, the failure must surface untouched.
+ */
+internal fun shouldRetryFreshInstall(
+    databaseExisted: Boolean,
+    wrappedKeyExisted: Boolean,
+): Boolean = !databaseExisted && !wrappedKeyExisted

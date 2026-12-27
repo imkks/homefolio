@@ -292,13 +292,25 @@ fun HomefolioApp(state: HomefolioStateHolder) {
             if (locked == null || !decision) locked = decision
         }
         val lifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(lifecycleOwner, policy, onboarded) {
+        // Keyed ONLY on the lifecycle owner: re-registering the
+        // observer on every policy change replays ON_START immediately
+        // (lifecycle already STARTED) with backgroundedAt == null,
+        // which shouldLock reads as cold start — changing the timeout
+        // or hide-in-recents in Privacy centre relocked the app under
+        // the user. Latest policy/onboarded are read via
+        // rememberUpdatedState, and ON_START only locks after a real
+        // ON_STOP (cold start is initialLockState's job).
+        val currentPolicy by androidx.compose.runtime.rememberUpdatedState(policy)
+        val currentOnboarded by
+            androidx.compose.runtime.rememberUpdatedState(onboarded)
+        DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_STOP -> backgroundedAt = Instant.now()
                     Lifecycle.Event.ON_START -> {
-                        if (onboarded == true &&
-                            policy.shouldLock(backgroundedAt, Instant.now())
+                        val stoppedAt = backgroundedAt
+                        if (currentOnboarded == true && stoppedAt != null &&
+                            currentPolicy.shouldLock(stoppedAt, Instant.now())
                         ) {
                             locked = true
                         }
@@ -325,6 +337,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
             val act = activity ?: return
             authenticate(
                 activity = act,
+                method = policy.method,
                 onSuccess = { locked = false; lockError = null },
                 onError = { lockError = it },
                 onUnavailable = { message ->
@@ -450,7 +463,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                             state = state,
                             onReviewReady = { route = Route.ImportReview },
                         )
-                        Tab.More -> MorePlaceholder(
+                        Tab.More -> MoreScreen(
                             state = state,
                             onDataHealth = { route = Route.DataHealth },
                             onSettings = { route = Route.Settings },
@@ -545,7 +558,7 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
 }
 
 @Composable
-private fun MorePlaceholder(
+private fun MoreScreen(
     state: HomefolioStateHolder,
     onDataHealth: () -> Unit,
     onSettings: () -> Unit,

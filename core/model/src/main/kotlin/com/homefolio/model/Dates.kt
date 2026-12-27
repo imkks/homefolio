@@ -23,6 +23,6 @@ object BusinessDates {
     /** e.g. "FY 2026-27" for a date in Apr 2026..Mar 2027. */
     fun financialYearLabel(date: LocalDate): String {
         val start = financialYearStart(date)
-        return "FY ${start.year}-${(start.year + 1) % 100}"
+        return "FY ${start.year}-${((start.year + 1) % 100).toString().padStart(2, '0')}"
     }
 }

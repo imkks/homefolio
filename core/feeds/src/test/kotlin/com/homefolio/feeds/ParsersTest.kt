@@ -136,4 +136,28 @@ class ParsersTest {
         assertEquals(BigDecimal("1234.5678"), parsed["a"])
         assertEquals("x\"y\\z", parsed["b"])
     }
+
+    @Test
+    fun `bhavcopy zip decompressed size is capped`() {
+        val csv = "TradDt,TckrSymb,SctySrs,ClsPric\n" + "x".repeat(4096)
+        val bytes = ByteArrayOutputStream().also { bos ->
+            ZipOutputStream(bos).use { zip ->
+                zip.putNextEntry(ZipEntry("BhavCopy.csv"))
+                zip.write(csv.toByteArray())
+                zip.closeEntry()
+            }
+        }.toByteArray()
+        assertThrows<IllegalArgumentException> {
+            NseBhavcopyParser.parseZip(bytes, maxUncompressedBytes = 1024)
+        }
+    }
+
+    @Test
+    fun `mini json rejects deep nesting and giant exponents`() {
+        assertThrows<IllegalArgumentException> {
+            MiniJson.parse("[".repeat(500) + "]".repeat(500))
+        }
+        assertThrows<IllegalArgumentException> { MiniJson.parse("1e999999") }
+        assertThrows<IllegalArgumentException> { MiniJson.parse("1E+999999") }
+    }
 }

@@ -112,4 +112,20 @@ class ConsentLogCacheTest {
         assertFalse(policy.shouldRetry(1, 404))
         assertFalse(policy.shouldRetry(3, 503))
     }
+
+    @Test
+    fun `cache rejects future-dated points so real prices can still land`() {
+        val cache = PriceCache(today = { LocalDate.of(2026, 12, 25) })
+        val future = PricePoint(
+            "125497", BigDecimal("99.00"), LocalDate.of(2027, 1, 10), now,
+            FeedSource.AMFI_NAV,
+        )
+        assertFalse(cache.put(future))
+        val real = PricePoint(
+            "125497", BigDecimal("45.12"), LocalDate.of(2026, 12, 24), now,
+            FeedSource.AMFI_NAV,
+        )
+        assertTrue(cache.put(real))
+        assertEquals(BigDecimal("45.12"), cache.get(FeedSource.AMFI_NAV, "125497")!!.price)
+    }
 }

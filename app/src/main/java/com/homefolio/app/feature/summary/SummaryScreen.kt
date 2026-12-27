@@ -3,7 +3,6 @@ package com.homefolio.app.feature.summary
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -43,6 +41,7 @@ import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
+import com.homefolio.app.ui.components.HideAmountsIconButton
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfIcon
@@ -547,9 +546,20 @@ fun SummaryScreen(
                         Hairline()
                         KeyValueRow(
                             label = "Your money (XIRR)",
+                            supporting = if (!snapshot.xirrAnnualised &&
+                                snapshot.xirrPercent != null
+                            ) {
+                                "Return so far — under a year, not annualised"
+                            } else {
+                                null
+                            },
                             value = snapshot.xirrPercent.percentText(
                                 hidden = amountsHidden,
-                                suffix = " p.a.",
+                                suffix = if (snapshot.xirrAnnualised) {
+                                    " p.a."
+                                } else {
+                                    ""
+                                },
                             ),
                         )
                         Hairline()
@@ -878,35 +888,6 @@ fun SummaryScreen(
 internal fun String.toBigDecimalOrNull(): BigDecimal? =
     trim().replace(",", "").takeIf { it.isNotEmpty() }
         ?.let { runCatching { BigDecimal(it) }.getOrNull() }
-
-/**
- * Icon-only hide/show-amounts toggle for the screen header. The shared
- * labelled [com.homefolio.app.ui.components.HideAmountsButton] is
- * ~115dp wide; with the arch mark it left ~71dp for the "Holdings"
- * title at 320dp (98dp of serif), so the title wrapped mid-word, and
- * at font_scale 1.3 it wraps on a 360dp phone too. A 48dp eye target
- * keeps the title on one line; the spoken label is unchanged. Hoist
- * into Components.kt as a compact variant when the shared file opens.
- */
-@Composable
-private fun HideAmountsIconButton(hidden: Boolean, onToggle: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(HfShape.MinTouchTarget)
-            .clip(RoundedCornerShape(HfShape.ControlRadius))
-            .clickable(role = Role.Button) { onToggle() }
-            .semantics {
-                contentDescription = if (hidden) "Show amounts" else "Hide amounts"
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        HfIcon(
-            icon = if (hidden) HfIcons.eye else HfIcons.eyeOff,
-            contentDescription = null,
-            tint = HfColors.Secondary,
-        )
-    }
-}
 
 /**
  * The exact string DeltaText will render, for measuring/fitting its

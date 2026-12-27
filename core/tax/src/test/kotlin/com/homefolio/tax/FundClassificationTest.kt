@@ -151,6 +151,27 @@ class FundClassificationTest {
             cls("SBI Healthcare Opportunities Fund", "Equity Scheme - Sectoral/ Thematic").assetClass,
         )
     }
+
+    @Test fun `single etf domestic fof and legacy growth heading`() {
+        val etfFof = "ICICI Prudential Nifty 50 ETF Fund of Funds"
+        val cat = "Open Ended Schemes(Other Scheme - FoF Domestic)"
+        val beforeCls = cls(etfFof, cat, before)
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, beforeCls.assetClass)
+        assertTrue(beforeCls.isGuess)
+        val afterCls = cls(etfFof, cat, after)
+        assertEquals(AssetClass.EQUITY_MF, afterCls.assetClass)
+        assertEquals(MfClassificationSource.AMFI_CATEGORY, afterCls.source)
+
+        // Legacy closed-ended Growth heading settles nothing.
+        val growth = cls("Some Flexi Cap Fund", "Close Ended Schemes(Growth)", after)
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, growth.assetClass)
+        assertTrue(growth.isGuess)
+
+        // Passive FoF of several equity funds stays a guess.
+        val passive = cls("Some Passive Equity Fund of Funds", cat, after)
+        assertEquals(AssetClass.MF_OTHER, passive.assetClass)
+        assertTrue(passive.isGuess)
+    }
 }
 
 class Fmv2018Test {
@@ -208,4 +229,5 @@ class SgbTranchesTest {
         assertNull(SgbTranches.redeemedAtMaturity(tranche, null))
         assertNull(SgbTranches.redeemedAtMaturity(tranche, LocalDate.of(2027, 1, 1)))
     }
+
 }

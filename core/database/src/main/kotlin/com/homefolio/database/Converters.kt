@@ -36,10 +36,12 @@ class Converters {
     // --- BigDecimal <-> TEXT -------------------------------------------------
 
     @TypeConverter
-    fun bigDecimalToString(value: BigDecimal?): String? = value?.toPlainString()
+    fun bigDecimalToString(value: BigDecimal?): String? =
+        value?.also { requireSaneDecimal(it) }?.toPlainString()
 
     @TypeConverter
-    fun stringToBigDecimal(value: String?): BigDecimal? = value?.let(::BigDecimal)
+    fun stringToBigDecimal(value: String?): BigDecimal? =
+        value?.let(::BigDecimal)?.also { requireSaneDecimal(it) }
 
     // --- UUID <-> TEXT -------------------------------------------------------
 
@@ -114,9 +116,30 @@ class Converters {
 
     @TypeConverter
     fun stringToQualityReasons(value: String): Set<QualityReason> =
-        if (value.isEmpty()) {
-            emptySet()
-        } else {
-            value.split(',').mapTo(mutableSetOf()) { QualityReason.valueOf(it) }
-        }
+        // Blank tokens (trailing comma / whitespace from a hand-edited or
+        // partially migrated row) are dropped instead of crashing every
+        // ledger read; an unknown reason name still fails loudly.
+        value.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapTo(mutableSetOf()) { QualityReason.valueOf(it) }
 }
+
+/**
+ * Reject absurd magnitudes before [BigDecimal.toPlainString] expands
+ * them: a crafted backup/import value like `1E+999999999` has tiny
+ * precision but a plain-string form gigabytes long (OOM on insert or
+ * export). Real ledger values are far inside these bounds (crore-scale
+ * amounts, NAV/quantity scale <= ~8).
+ */
+internal fun requireSaneDecimal(value: BigDecimal) {
+    require(value.precision() <= MAX_DECIMAL_PRECISION) {
+        "decimal precision ${value.precision()} exceeds $MAX_DECIMAL_PRECISION"
+    }
+    require(value.scale() in -MAX_DECIMAL_SCALE..MAX_DECIMAL_SCALE) {
+        "decimal scale ${value.scale()} outside +/-$MAX_DECIMAL_SCALE"
+    }
+}
+
+internal const val MAX_DECIMAL_PRECISION = 40
+internal const val MAX_DECIMAL_SCALE = 20

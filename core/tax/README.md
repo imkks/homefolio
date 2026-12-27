@@ -23,7 +23,7 @@ Locked invariants:
 | `GainsClassifier.classify(RealisedLot)` | LT/ST/deemed-ST/exempt/unknown, section, rate kind, gain |
 | `Grandfathering.effectiveCost(...)` | higher-of formula (below) |
 | `TaxEstimator.estimate(lots, fy, bfStLoss, bfLtLoss, surchargeRate?)` | FY estimate, loss set-off, exemption used/headroom, carry-forward |
-| `TaxEstimator.exemptionHeadroom(lots, fy)` | remaining ₹1.25L headroom |
+| `TaxEstimator.exemptionHeadroom(lots, fy)` | new 112A gain bookable without more tax (exemption + unused losses, after set-off) |
 | `Schedule112A.worksheet(lots, fy)` + `worksheet.toCsv()` | Schedule 112A rows + CSV string |
 | `Harvesting.analyse(openLots, realisedThisFy, asOf)` | LT gain candidates within headroom, loss candidates, becoming-LT-soon |
 | `IncomeSummariser.summarise(events, fy)` | dividends/interest FY summary by tax treatment |
@@ -100,7 +100,12 @@ layer's job — lots arriving here must already be matched.
 ### Loss set-off
 
 Short-term capital loss offsets ST or LT gains; long-term loss offsets LT
-gains only; capital losses never offset other heads. Unused losses carry
+gains only; capital losses never offset other heads. The Act does not
+prescribe an order across rate buckets, so losses go against the
+lowest-taxed eligible gains first (112A first, slab last; both loss
+orders tried, higher tax kept) and the exemption shelters the
+lowest-rate 112A gain first — the estimate never understates either
+reading. Unused losses carry
 forward up to 8 years (return must be filed by the due date — not
 modelled). Brought-forward losses can be passed into `TaxEstimator`.
 
@@ -112,12 +117,17 @@ a rate; it is then capped at 15% on special-rate capital-gains tax.
 
 ### SGB / FD / EPF / PPF / NPS / dividends (basics only)
 
-- SGB: interest at slab. Redemption at maturity by an individual is not
-  treated as a transfer (exempt) — this module requires both
-  "redeemed at maturity" and "held from original issue" to be explicitly
-  true (see uncertainties). Secondary sale: listed-security holding
+- SGB: interest at slab. Redemption exemption: before 1 Apr 2026 only
+  the 2015-I series is confirmed exempt (no holding condition);
+  later/unknown series are taxable, not verified. From 1 Apr 2026 both
+  "redeemed at maturity" and "held from original issue" must be
+  explicitly true. Secondary/exchange sale: listed-security holding
   period, LT 12.5%, ST slab.
-- FD/savings/bond interest and dividends/IDCW: slab in recipient's hands.
+- FD/savings/bond interest: slab. Dividends/IDCW received on/after
+  1 Apr 2020: slab; before that domestic dividends/MF income exempt,
+  with domestic dividends above ₹10 lakh/yr taxed at 10% on the excess
+  (s.115BBDA). Payer domicile is not modelled (foreign dividends were
+  never exempt).
 - PPF: EEE — interest and maturity exempt (still report exempt income).
 - EPF: exempt **conditionally** (5 years' continuous service; interest
   attributable to employee contribution above ₹2.5 lakh/yr — ₹5 lakh if
@@ -132,8 +142,9 @@ a rate; it is then capped at 15% on special-rate capital-gains tax.
 
 1. **FY 2024-25 exemption allocation:** one ₹1,25,000 exemption across
    10% and 12.5% buckets; the statute does not specify which bucket it
-   shelters first. This module applies it (and LT losses) to the
-   higher-rate bucket first and warns. Verify before filing that year.
+   shelters first. This module applies it to the lower-rate bucket
+   first (and losses to the lowest-taxed gains first), so tax is never
+   understated, and warns. Verify before filing that year.
 2. **Equity-oriented boundary:** sources state both "65% or more" and
    "more than 65%"; measurement is an annual average of monthly/daily
    figures, not a snapshot. `>= 65` is used; the ledger/AMC classification
@@ -148,10 +159,12 @@ a rate; it is then capped at 15% on special-rate capital-gains tax.
    guides), and scrip-wise vs aggregate reporting for post-31-Jan-2018
    acquisitions has changed over years. The CSV is a worksheet with
    named fields, **not** a validated ITR portal upload file.
-5. **SGB exemption conditions:** official section text seen in research
-   includes "held by an individual from the date of original issue till
-   maturity" (later amendment); premature redemption and secondary
-   purchases need verification. Hence both flags must be explicitly true.
+5. **SGB exemption conditions:** before 1 Apr 2026 the old text names
+   only the 2015 Scheme, so only 2015-I redemptions are exempt here;
+   later series are taxable and flagged not verified. From 1 Apr 2026
+   "held from original issue till maturity" applies and both flags
+   must be explicitly true. Certificate-only (non-demat) listing
+   status is not modelled.
 6. **Indexation options not computed:** pre-23-Jul-2024 other-asset LTCG
    (20% with indexation) and immovable property acquired on/before
    22 Jul 2024 (resident individual/HUF option). Estimates containing

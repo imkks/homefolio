@@ -69,7 +69,8 @@ class RoomImportRepository(
         val resolver: ImportIdentityResolver,
     )
 
-    private val pending = mutableMapOf<UUID, PendingBatch>()
+    // LinkedHashMap: insertion order for oldest-first eviction.
+    private val pending = LinkedHashMap<UUID, PendingBatch>()
     private val mutex = Mutex()
 
     override fun observeBatches(): Flow<List<ImportBatch>> =
@@ -118,14 +119,31 @@ class RoomImportRepository(
             panMasked = displayMaskedPan(preview.panMasked),
         )
         pending[batch.id] = PendingBatch(batch, preview, resolver)
+        // Bound retained previews: each holds a full parsed statement
+        // in memory, and abandoned previews (cancel/reset/new pick)
+        // were never removed, leaking sensitive rows for the process
+        // lifetime. Keep only the newest few; commit uses the latest.
+        while (pending.size > MAX_PENDING_BATCHES) {
+            pending.remove(pending.keys.first())
+        }
         batch
     }
 
     override suspend fun commit(
         batchId: UUID,
         options: ImportCommitOptions,
+    ): ImportCommitResult =
+        // Serialise the whole commit: previously only the pending-map
+        // read was locked, so two concurrent commits of the same batch
+        // both passed the PREVIEW check and the second died on the
+        // import PK inside its transaction.
+        mutex.withLock { commitLocked(batchId, options) }
+
+    private suspend fun commitLocked(
+        batchId: UUID,
+        options: ImportCommitOptions,
     ): ImportCommitResult {
-        val entry = mutex.withLock { pending[batchId] }
+        val entry = pending[batchId]
             ?: throw NoSuchElementException("Unknown import batch $batchId")
         check(entry.batch.status == ImportBatchStatus.PREVIEW) {
             "Batch $batchId is ${entry.batch.status}, not PREVIEW"
@@ -220,8 +238,10 @@ class RoomImportRepository(
                     )
                 }
                 if (resolver.plannedInstruments.isNotEmpty()) {
-                    db.instrumentDao().insertAllIgnore(
+                    insertInstrumentsHealingBenchmarkCollision(
+                        db,
                         resolver.plannedInstruments.values.map { it.toEntity(now, now) },
+                        now,
                     )
                 }
             }
@@ -333,8 +353,11 @@ class RoomImportRepository(
                     )
                 }
             }
-            if (items.isNotEmpty()) db.importDao().insertItems(items)
+            val uniqueItems = withUniqueSourceRows(items)
+            if (uniqueItems.isNotEmpty()) db.importDao().insertItems(uniqueItems)
+            ensureBenchmarkInstrumentRow(db, now)
             if (anyInserted) {
+                ensureSettingsRow(db, now)
                 db.settingsDao().incrementLedgerVersion(now)
             }
             // Reconciliation from the post-commit ledger, still inside
@@ -360,7 +383,7 @@ class RoomImportRepository(
             )
         }
 
-        mutex.withLock { pending.remove(batchId) }
+        pending.remove(batchId)
         return ImportCommitResult(
             batch = committedBatch,
             inserted = insertedIds.size,
@@ -376,7 +399,10 @@ class RoomImportRepository(
         )
     }
 
-    override suspend fun undo(batchId: UUID): ImportBatch {
+    override suspend fun undo(batchId: UUID): ImportBatch =
+        mutex.withLock { undoLocked(batchId) }
+
+    private suspend fun undoLocked(batchId: UUID): ImportBatch {
         val now = clock()
         val updated = db.withTransaction {
             val entity = db.importDao().getById(batchId)
@@ -432,21 +458,28 @@ class RoomImportRepository(
             }
             val undoEvents = reversals + restored
             if (undoEvents.isNotEmpty()) {
-                db.ledgerEventDao().insertAll(undoEvents.map { it.toEntity() })
+                val rowIds = db.ledgerEventDao()
+                    .insertAll(undoEvents.map { it.toEntity() })
+                // An IGNORE here means the plan and DB disagree (e.g. a
+                // reversal landed concurrently); marking the batch
+                // UNDONE anyway would silently leave events live.
+                // Throwing rolls the whole undo back.
+                check(rowIds.none { it == -1L }) {
+                    "undo hit an unexpected duplicate; nothing was undone"
+                }
+                ensureSettingsRow(db, now)
                 db.settingsDao().incrementLedgerVersion(now)
             }
             db.importDao().markUndone(batchId, now)
             entity
         }
-        mutex.withLock {
-            pending[batchId]?.let { entry ->
-                pending[batchId] = entry.copy(
-                    batch = entry.batch.copy(
-                        status = ImportBatchStatus.UNDONE,
-                        undoneAt = now,
-                    ),
-                )
-            }
+        pending[batchId]?.let { entry ->
+            pending[batchId] = entry.copy(
+                batch = entry.batch.copy(
+                    status = ImportBatchStatus.UNDONE,
+                    undoneAt = now,
+                ),
+            )
         }
         return ImportBatch(
             id = updated.id,
@@ -464,5 +497,24 @@ class RoomImportRepository(
             fileHash = updated.fileHash,
             undoneAt = now,
         )
+    }
+}
+
+private const val MAX_PENDING_BATCHES = 4
+
+/**
+ * Make (import_id, source_row) unique before insert: a statement whose
+ * rows repeat a source row (parser quirk, edited rows) previously
+ * aborted the ENTIRE commit on the unique index. Later duplicates keep
+ * their provenance row with sourceRow cleared instead of losing the
+ * whole import.
+ */
+internal fun withUniqueSourceRows(
+    items: List<ImportItemEntity>,
+): List<ImportItemEntity> {
+    val seen = HashSet<Pair<UUID, Int>>()
+    return items.map { item ->
+        val row = item.sourceRow ?: return@map item
+        if (seen.add(item.importId to row)) item else item.copy(sourceRow = null)
     }
 }

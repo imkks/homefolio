@@ -117,6 +117,9 @@ object MfTaxClassifier {
                 indexLike(name, saleDate, defaultEquity = true, fromCategory = true)
             "etf" in c || "index" in c ->
                 indexLike(name, saleDate, defaultEquity = false, fromCategory = true)
+            c == "growth" ->
+                guess(SP, "An old closed-ended Growth heading outside SEBI's asset " +
+                    "limits: provisionally specified, the class with more tax.")
             c == "income" -> when {
                 hasAny(name, LEGACY_HYBRID) ->
                     guess(SP, "A legacy mixed scheme with no stated share of equity: provisionally specified.")
@@ -223,6 +226,27 @@ object MfTaxClassifier {
                         "specified before 1 Apr 2025, not specified from then on.",
                 )
             hasAny(name, DEBT_WORDS) -> MfClassification(SP, src, DEBT_NOTE)
+            // A fund of funds holding one domestic equity ETF meets the
+            // 90%-in-an-ETF equity-oriented test, but before 1 Apr 2025
+            // the old specified test also literally caught it: guess
+            // specified then, equity-oriented from 1 Apr 2025.
+            hasAny(name, listOf("etf")) && hasAny(name, EQUITY_WORDS) ->
+                if (saleDate.isBefore(TaxRulesCatalog.SPECIFIED_MF_NEW_DEFINITION_FROM)) {
+                    guess(SP, "Holds one Indian equity ETF: provisionally specified " +
+                        "for a sale before 1 Apr 2025 (old specified test overlap).")
+                } else {
+                    MfClassification(EQ, src, "Holds one Indian equity ETF: " +
+                        "equity-oriented under the 90%-in-an-ETF test.")
+                }
+            hasAny(name, listOf("passive")) && hasAny(name, EQUITY_WORDS) ->
+                guess(
+                    if (saleDate.isBefore(TaxRulesCatalog.SPECIFIED_MF_NEW_DEFINITION_FROM)) SP else OT,
+                    "A passive fund of funds holding several domestic equity funds: " +
+                        "whether that is equity-oriented is not settled.",
+                )
+            hasAny(name, listOf("passive")) ->
+                guess(SP, "A passive fund of funds whose name does not say whether " +
+                    "it holds domestic equity or debt funds: provisionally specified.")
             hasAny(name, EQUITY_WORDS) -> MfClassification(
                 if (saleDate.isBefore(TaxRulesCatalog.SPECIFIED_MF_NEW_DEFINITION_FROM)) SP else OT,
                 src,

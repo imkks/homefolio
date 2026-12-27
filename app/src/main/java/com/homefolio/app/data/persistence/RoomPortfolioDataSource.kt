@@ -9,7 +9,13 @@ import com.homefolio.database.toDomain
 import com.homefolio.database.toEntity
 import com.homefolio.database.upsert
 import com.homefolio.feeds.NiftyBenchmark
+import com.homefolio.database.InstrumentEntity
+import com.homefolio.database.LedgerEventType
+import com.homefolio.database.SettingsEntity
 import com.homefolio.ledger.AppendResult
+import com.homefolio.ledger.RejectReason
+import com.homefolio.model.AssetClass
+import com.homefolio.model.Reversal
 import com.homefolio.ledger.DatedPrice
 import com.homefolio.ledger.PriceQuote
 import com.homefolio.ledger.SeriesPoint
@@ -30,6 +36,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 
 /**
@@ -103,9 +113,21 @@ class RoomPortfolioDataSource(
                     SeriesPoint(date, rows.maxByOrNull { it.fetchedAt }!!.price)
                 }
                 .sortedBy { it.date },
+            amfiCategories = instruments
+                .mapNotNull { entity ->
+                    entity.amfiCategory?.takeIf { it.isNotBlank() }
+                        ?.let { entity.id to it }
+                }
+                .toMap(),
             isSample = sample,
         )
     }.distinctUntilChanged()
+        // Mapping the whole ledger/prices must not run on the
+        // collector's (Main) dispatcher, and every observe() caller
+        // must share one set of DAO subscriptions instead of each
+        // re-querying and re-mapping all tables on every write.
+        .flowOn(Dispatchers.Default)
+        .shareIn(scope, SharingStarted.Eagerly, replay = 1)
 
     init {
         scope.launch {
@@ -116,6 +138,20 @@ class RoomPortfolioDataSource(
                 }
                 .collect { _current.value = it }
         }
+        // Pre-create the synthetic benchmark instrument row (without
+        // the proxy fund's real ISIN/scheme code — see
+        // benchmarkPlaceholder) so price refresh can always write
+        // benchmark observations, even when the user actually holds
+        // that fund under their own instrument id.
+        scope.launch {
+            try {
+                ensureBenchmarkInstrumentRow(db, Instant.now())
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                onError(error)
+            }
+        }
     }
 
     override fun observe(): Flow<PortfolioData> = observed
@@ -123,8 +159,48 @@ class RoomPortfolioDataSource(
     override suspend fun appendEvents(events: List<LedgerEvent>): List<AppendResult> {
         if (events.isEmpty()) return emptyList()
         return db.withTransaction {
-            val rowIds = db.ledgerEventDao().insertAll(events.map { it.toEntity() })
-            val results = events.zip(rowIds).map { (event, rowId) ->
+            // Mirror core:ledger AppendOnlyLedger reversal rules, which
+            // raw INSERT-IGNORE did not: reversal of a missing target
+            // crashed on the FK, reversal of a reversal was stored,
+            // and an already-reversed target was misreported as a
+            // duplicate of itself. Rejected reversals are not inserted;
+            // other events in the batch still append.
+            val batchById = events.associateBy { it.id }
+            val reversedInBatch = mutableSetOf<UUID>()
+            val rejections = HashMap<UUID, AppendResult.Rejected>()
+            for (event in events.filterIsInstance<Reversal>()) {
+                val targetId = event.reversesEventId
+                val targetType = batchById[targetId]?.let {
+                    if (it is Reversal) LedgerEventType.REVERSAL else null
+                } ?: db.ledgerEventDao().getById(targetId)?.type
+                val alreadyReversed = targetId in reversedInBatch ||
+                    (targetType != null && db.ledgerEventDao().isReversed(targetId))
+                val reason = reversalRejection(
+                    targetExists = targetType != null ||
+                        batchById.containsKey(targetId),
+                    targetIsReversal = targetType == LedgerEventType.REVERSAL,
+                    alreadyReversed = alreadyReversed,
+                )
+                if (reason != null) {
+                    rejections[event.id] = AppendResult.Rejected(
+                        reason,
+                        "reversal of $targetId rejected: $reason",
+                    )
+                } else {
+                    reversedInBatch += targetId
+                }
+            }
+            val insertable = events.filter { it.id !in rejections }
+            val rowIds = if (insertable.isEmpty()) {
+                emptyList()
+            } else {
+                db.ledgerEventDao().insertAll(insertable.map { it.toEntity() })
+            }
+            val rowIdByEventId = insertable.zip(rowIds)
+                .associate { (event, rowId) -> event.id to rowId }
+            val results = events.map { event ->
+                rejections[event.id]?.let { return@map it }
+                val rowId = rowIdByEventId[event.id] ?: -1L
                 if (rowId != -1L) {
                     AppendResult.Appended(event)
                 } else {
@@ -138,6 +214,7 @@ class RoomPortfolioDataSource(
                 }
             }
             if (results.any { it is AppendResult.Appended }) {
+                ensureSettingsRow(db, Instant.now())
                 db.settingsDao().incrementLedgerVersion(Instant.now())
             }
             results
@@ -158,8 +235,11 @@ class RoomPortfolioDataSource(
                 db.accountDao().insertAllIgnore(accounts.map { it.toEntity(now, now) })
             }
             if (instruments.isNotEmpty()) {
-                db.instrumentDao().insertAllIgnore(instruments.map { it.toEntity(now, now) })
+                insertInstrumentsHealingBenchmarkCollision(
+                    db, instruments.map { it.toEntity(now, now) }, now,
+                )
             }
+            ensureBenchmarkInstrumentRow(db, now)
         }
     }
 
@@ -246,8 +326,11 @@ class RoomPortfolioDataSource(
                 db.accountDao().insertAllIgnore(data.accounts.map { it.toEntity(now, now) })
             }
             if (data.instruments.isNotEmpty()) {
-                db.instrumentDao().insertAllIgnore(data.instruments.map { it.toEntity(now, now) })
+                insertInstrumentsHealingBenchmarkCollision(
+                    db, data.instruments.map { it.toEntity(now, now) }, now,
+                )
             }
+            ensureBenchmarkInstrumentRow(db, now)
             if (data.events.isNotEmpty()) {
                 db.ledgerEventDao().insertAll(data.events.map { it.toEntity() })
             }
@@ -280,6 +363,7 @@ class RoomPortfolioDataSource(
                     )
                 }
             }
+            ensureSettingsRow(db, now)
             db.settingsDao().incrementLedgerVersion(now)
         }
     }
@@ -291,6 +375,7 @@ class RoomPortfolioDataSource(
                 DataCategory.IDENTITY in categories
             ) {
                 wipePortfolioTables()
+                ensureBenchmarkInstrumentRow(db, Instant.now())
             } else if (DataCategory.PRICE_CACHE in categories) {
                 db.priceDao().wipeAllPrices()
             }
@@ -358,4 +443,83 @@ class RoomPortfolioDataSource(
         /** Prices seeded locally (sample/manual) before any feed fetch. */
         const val PRICE_SOURCE_LOCAL = "LOCAL"
     }
+}
+
+/** Pure reversal rule, mirroring core:ledger AppendOnlyLedger. */
+internal fun reversalRejection(
+    targetExists: Boolean,
+    targetIsReversal: Boolean,
+    alreadyReversed: Boolean,
+): RejectReason? = when {
+    !targetExists -> RejectReason.REVERSAL_TARGET_NOT_FOUND
+    targetIsReversal -> RejectReason.REVERSAL_OF_REVERSAL
+    alreadyReversed -> RejectReason.ALREADY_REVERSED
+    else -> null
+}
+
+/** Insert the singleton settings row if a wipe/restore removed it. */
+internal suspend fun ensureSettingsRow(db: HomefolioDatabase, now: Instant) {
+    db.settingsDao().insertIfAbsent(SettingsEntity(createdAt = now, updatedAt = now))
+}
+
+/**
+ * Synthetic benchmark instrument row. Deliberately carries NO ISIN and
+ * NO scheme code: the proxy is a real fund (UTI Nifty 50) that the user
+ * may actually hold, and stamping its real ISIN on this row made the
+ * unique ISIN index collide with the user's own instrument — imports
+ * of that fund then failed on FK, or benchmark price writes rolled
+ * back every holding price in the same transaction. Prices identify
+ * the proxy by [NiftyBenchmark.INSTRUMENT_ID] + feed key instead.
+ */
+internal fun benchmarkPlaceholder(now: Instant): InstrumentEntity = InstrumentEntity(
+    id = NiftyBenchmark.INSTRUMENT_ID,
+    assetClass = AssetClass.OTHER,
+    name = NiftyBenchmark.DISPLAY_NAME,
+    isin = null,
+    schemeCode = null,
+    symbol = null,
+    createdAt = now,
+    updatedAt = now,
+)
+
+internal suspend fun ensureBenchmarkInstrumentRow(db: HomefolioDatabase, now: Instant) {
+    db.instrumentDao().insertAllIgnore(listOf(benchmarkPlaceholder(now)))
+}
+
+/**
+ * If [existing] is the synthetic benchmark row squatting on
+ * [incomingIsin] (created by older builds with the proxy fund's real
+ * ISIN), return it with identifiers cleared so the user's real
+ * instrument can be inserted; benchmark prices keep their FK target.
+ * Null when no healing is needed.
+ */
+internal fun healedBenchmarkRow(
+    existing: InstrumentEntity?,
+    incomingIsin: String?,
+    now: Instant,
+): InstrumentEntity? {
+    if (existing == null || incomingIsin == null) return null
+    if (existing.id != NiftyBenchmark.INSTRUMENT_ID) return null
+    if (existing.isin != incomingIsin) return null
+    return existing.copy(isin = null, schemeCode = null, updatedAt = now)
+}
+
+/**
+ * Insert instruments (IGNORE on id), first healing a benchmark-row
+ * ISIN collision that would otherwise silently swallow the user's
+ * real instrument and fail their events on the instrument FK.
+ * Caller must hold a transaction.
+ */
+internal suspend fun insertInstrumentsHealingBenchmarkCollision(
+    db: HomefolioDatabase,
+    instruments: List<InstrumentEntity>,
+    now: Instant,
+) {
+    for (instrument in instruments) {
+        val isin = instrument.isin ?: continue
+        if (instrument.id == NiftyBenchmark.INSTRUMENT_ID) continue
+        val existing = db.instrumentDao().getByIsin(isin)
+        healedBenchmarkRow(existing, isin, now)?.let { db.instrumentDao().update(it) }
+    }
+    db.instrumentDao().insertAllIgnore(instruments)
 }

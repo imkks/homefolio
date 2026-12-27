@@ -80,10 +80,24 @@ class DatabaseKeyManager(context: Context) {
      * @throws DatabaseKeyUnavailableException if an existing passphrase
      *   cannot be unwrapped.
      */
-    fun getOrCreatePassphrase(databaseFileExists: Boolean): ByteArray {
+    fun getOrCreatePassphrase(databaseFileExists: Boolean): ByteArray =
+        // Process-wide lock: the UI holder and the WorkManager worker can
+        // both open the database on a fresh install. Without serialising
+        // check-then-mint, each could mint a different passphrase and the
+        // last wrapped-blob rename would orphan the database the other
+        // instance created (key mismatch on next launch = data loss).
+        synchronized(PROCESS_LOCK) { getOrCreatePassphraseLocked(databaseFileExists) }
+
+    private fun getOrCreatePassphraseLocked(databaseFileExists: Boolean): ByteArray {
         val wrapped = wrappedKeyFile
-        if (wrapped.isFile && databaseFileExists) {
-            return unwrap(wrapped.readBytes())
+        when (passphraseDecision(wrapped.isFile, databaseFileExists)) {
+            PassphraseDecision.UNWRAP_EXISTING -> return unwrap(wrapped.readBytes())
+            PassphraseDecision.DISCARD_ORPHAN_AND_MINT -> Unit // handled below
+            PassphraseDecision.REFUSE_MISSING_KEY -> throw DatabaseKeyUnavailableException(
+                "Database exists but its wrapped key is missing; refusing to " +
+                    "generate a new key over existing data.",
+            )
+            PassphraseDecision.MINT_FRESH -> Unit
         }
         if (wrapped.isFile && !databaseFileExists) {
             // Wrapped key but no database: a previous launch died before
@@ -91,12 +105,6 @@ class DatabaseKeyManager(context: Context) {
             // the orphaned key and mint a fresh hex passphrase (below)
             // instead of reusing a possibly raw-byte passphrase.
             destroyKeyMaterial()
-        }
-        if (databaseFileExists) {
-            throw DatabaseKeyUnavailableException(
-                "Database exists but its wrapped key is missing; refusing to " +
-                    "generate a new key over existing data.",
-            )
         }
         // Hex-encoded (64 ASCII chars), never raw random bytes: a raw
         // passphrase can contain 0x00 bytes, which native key handling
@@ -219,7 +227,13 @@ class DatabaseKeyManager(context: Context) {
     private fun writeAtomically(target: File, bytes: ByteArray) {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, target.name + ".tmp")
-        tmp.writeBytes(bytes)
+        // fsync before rename: a power loss after rename but before the
+        // bytes reach storage would leave a zero-length/corrupt wrapped
+        // key next to a real database — unrecoverable by design.
+        java.io.FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+            out.fd.sync()
+        }
         if (!tmp.renameTo(target)) {
             tmp.delete()
             throw DatabaseKeyUnavailableException("Could not store the wrapped database key.")
@@ -227,6 +241,7 @@ class DatabaseKeyManager(context: Context) {
     }
 
     companion object {
+        private val PROCESS_LOCK = Any()
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "homefolio_db_wrap_v1"
         private const val WRAPPED_KEY_FILE_NAME = "db_key_wrapped.bin"
@@ -235,4 +250,22 @@ class DatabaseKeyManager(context: Context) {
         private const val GCM_IV_BYTES = 12
         private const val GCM_TAG_BITS = 128
     }
+}
+
+/** What [DatabaseKeyManager.getOrCreatePassphrase] must do for each on-disk state. */
+internal enum class PassphraseDecision {
+    UNWRAP_EXISTING,
+    DISCARD_ORPHAN_AND_MINT,
+    REFUSE_MISSING_KEY,
+    MINT_FRESH,
+}
+
+internal fun passphraseDecision(
+    wrappedKeyExists: Boolean,
+    databaseFileExists: Boolean,
+): PassphraseDecision = when {
+    wrappedKeyExists && databaseFileExists -> PassphraseDecision.UNWRAP_EXISTING
+    wrappedKeyExists && !databaseFileExists -> PassphraseDecision.DISCARD_ORPHAN_AND_MINT
+    !wrappedKeyExists && databaseFileExists -> PassphraseDecision.REFUSE_MISSING_KEY
+    else -> PassphraseDecision.MINT_FRESH
 }

@@ -54,6 +54,9 @@ private val DATE_FORMATS: List<DateTimeFormatter> = listOf(
     "dd-MMM-uuuu",
     "dd MMM uuuu",
     "MMM dd, uuuu",
+    "dd-MMMM-uuuu",
+    "dd MMMM uuuu",
+    "MMMM dd, uuuu",
 ).map {
     DateTimeFormatter.ofPattern(it, Locale.ENGLISH)
         .withResolverStyle(ResolverStyle.STRICT)
@@ -106,9 +109,14 @@ class HeaderMap(headers: List<String>, aliases: Map<String, List<String>>) {
         val normalized = headers.map(::normalizeHeader)
         val found = mutableMapOf<String, Int>()
         for ((canonical, spellings) in aliases) {
-            val wanted = spellings.map(::normalizeHeader).toSet()
-            val index = normalized.indexOfFirst { it in wanted }
-            if (index >= 0) found[canonical] = index
+            // Alias order is priority order: "Amount" must win over an
+            // earlier "Value" column, "trade_date" over an earlier "date".
+            // (Sheet order previously decided, silently reading the wrong
+            // column when an export carried both spellings.)
+            val index = spellings.firstNotNullOfOrNull { spelling ->
+                normalized.indexOf(normalizeHeader(spelling)).takeIf { it >= 0 }
+            }
+            if (index != null) found[canonical] = index
         }
         indexByCanonical = found
     }
@@ -124,44 +132,94 @@ class HeaderMap(headers: List<String>, aliases: Map<String, List<String>>) {
 /**
  * Map free-text transaction wording to [TxType]; null when unknown.
  *
- * IDCW (Income Distribution cum Capital Withdrawal, the post-2021 name for
- * MF "dividend") needs care:
- *  - IDCW/dividend *payout* is cash income -> [TxType.DIVIDEND], no units.
- *  - IDCW/dividend *reinvestment* credits units bought at NAV with the
- *    payout as consideration -> [TxType.PURCHASE] (rawType keeps the
- *    original wording, so review/tax code can still tell it apart).
- *  - TDS deducted on an IDCW/dividend is a separate charge row, checked
- *    before the IDCW/dividend rules so "TDS on IDCW" is not income.
- * A bare "reversal" deliberately maps to null here: direction comes from
- * the signed quantity/amount in the broker parsers, not from the word.
+ * Ordering follows the narration shapes real CAS/broker statements use
+ * (cross-checked against the Chavanni MFCentral classifier):
+ *  - The trade verb beats the scheme option: "Redemption - IDCW Option"
+ *    is a redemption and "Purchase - SIP - IDCW" a purchase, not dividend
+ *    income. IDCW/dividend only decides when no trade verb is present.
+ *  - IDCW/dividend *reinvestment* credits units -> [TxType.PURCHASE],
+ *    including "IDCW Reinvestment (Net of TDS)"; a bare TDS row
+ *    ("TDS on IDCW") is a [TxType.CHARGE].
+ *  - Tax words inside a trade narration ("Purchase (Incl. Stamp Duty)",
+ *    "Redemption (Less STT)") do not turn the trade into a charge; a
+ *    standalone stamp-duty/STT/exit-load row is a charge.
+ *  - Scheme mergers/amalgamations are transfers, not taxable
+ *    switch-outs or fresh purchases; transmission/gift likewise.
+ *  - Administrative rows (SIP cancelled, nominee/KYC/mandate updates)
+ *    map to null so they surface in review instead of importing as a
+ *    purchase. A bare "reversal" also maps to null: direction comes
+ *    from the signed quantity/amount in the parsers, not the word.
  */
 fun mapTxType(raw: String?): TxType? {
-    val value = raw?.trim()?.lowercase()?.replace(Regex("""[\s_\-/]+"""), " ") ?: return null
+    val value = raw?.trim()?.lowercase()?.replace(Regex("""[\s_\-/()]+"""), " ")
+        ?.replace(Regex("""\s+"""), " ")?.trim() ?: return null
     if (value.isEmpty()) return null
     val isIncomeDistribution = value.contains("idcw") || value.contains("dividend") ||
         value.contains("income distribution")
+    val hasOutWord = Regex("""\bout\b""").containsMatchIn(value)
+    val administrative = listOf(
+        "sip cancelled", "sip canceled", "sipcancelled", "nominee", "kyc",
+        "mandate", "address updated", "change of address", "pledge",
+        "unpledge", "earmark",
+    ).any { it in value }
+    if (administrative && !isIncomeDistribution) return null
     return when {
-        value in setOf("buy", "b", "bought", "purchase of shares") -> TxType.BUY
-        value in setOf("sell", "s", "sold", "sale") -> TxType.SELL
-        value.contains("switch in") || value.contains("switchin") -> TxType.SWITCH_IN
-        value.contains("switch out") || value.contains("switchout") -> TxType.SWITCH_OUT
-        value.contains("transfer in") || value.contains("demat credit") || value == "credit" -> TxType.TRANSFER_IN
-        value.contains("transfer out") || value.contains("demat debit") || value == "debit" -> TxType.TRANSFER_OUT
-        value.contains("tds") -> TxType.CHARGE
+        value in setOf("buy", "b", "bought", "purchase of shares") ||
+            value.startsWith("buy ") -> TxType.BUY
+        value in setOf("sell", "s", "sold", "sale") ||
+            value.startsWith("sell ") -> TxType.SELL
+        // Merger legs are tax-exempt transfers in both directions, even
+        // when narrated "Merger Switch Out" / "Switch In - Merger".
+        value.contains("merger") || value.contains("amalgamation") ->
+            if (hasOutWord || value.contains("switch out") || value.contains("redemption")) {
+                TxType.TRANSFER_OUT
+            } else {
+                TxType.TRANSFER_IN
+            }
+        value.contains("switch in") || value.contains("switchin") ||
+            value.contains("stp in") || value.contains("lateral shift in") -> TxType.SWITCH_IN
+        value.contains("switch out") || value.contains("switchout") ||
+            value.contains("stp out") || value.contains("lateral shift out") -> TxType.SWITCH_OUT
+        value.contains("transmission") || Regex("""\bgift\b""").containsMatchIn(value) ->
+            if (hasOutWord) TxType.TRANSFER_OUT else TxType.TRANSFER_IN
+        value.contains("transfer in") || value.contains("demat credit") ||
+            value.contains("off market credit") || value == "credit" -> TxType.TRANSFER_IN
+        value.contains("transfer out") || value.contains("demat debit") ||
+            value.contains("off market debit") || value == "debit" -> TxType.TRANSFER_OUT
         isIncomeDistribution && (value.contains("reinvest") || value.contains("re investment")) ->
             TxType.PURCHASE
+        // Segregated-portfolio allotment is not a purchase at NAV; the
+        // corporate-action path sends it to review, payouts redeem.
+        value.contains("segregat") || value.contains("side pocket") ->
+            if (value.contains("redemption") || value.contains("payout")) {
+                TxType.REDEMPTION
+            } else {
+                TxType.CORPORATE_ACTION
+            }
+        value.contains("bonus") || value.contains("split") || value.contains("rights") ||
+            value.contains("sub division") || value.contains("subdivision") ||
+            value.contains("consolidation") ||
+            value.contains("corporate action") -> TxType.CORPORATE_ACTION
+        value.contains("redemption") || value.contains("redeem") ||
+            Regex("""\bswp\b""").containsMatchIn(value) ||
+            value.contains("systematic withdrawal") || value.contains("withdrawal") ||
+            value.contains("repurchase") -> TxType.REDEMPTION
+        value.contains("purchase") || Regex("""\bsip\b""").containsMatchIn(value) ||
+            value.contains("systematic investment") ||
+            value.contains("subscription") || value.contains("allotment") ||
+            Regex("""\bnfo\b""").containsMatchIn(value) -> TxType.PURCHASE
+        // Explicit payout is income even when narrated net of TDS.
+        isIncomeDistribution && (value.contains("payout") || value.contains("paid")) ->
+            TxType.DIVIDEND
+        // Standalone tax/charge rows (trade verbs already handled above).
+        Regex("""\btds\b""").containsMatchIn(value) ||
+            value.contains("tax deducted") || value.contains("withholding tax") ||
+            Regex("""\bstt\b""").containsMatchIn(value) ||
+            value.contains("securities transaction tax") ||
+            value.contains("stamp duty") || value.contains("exit load") ||
+            value.contains("charge") || value.contains("fee") -> TxType.CHARGE
         isIncomeDistribution -> TxType.DIVIDEND
         value.contains("interest") -> TxType.INTEREST
-        value.contains("charge") || value.contains("fee") || value.contains("stamp duty") ||
-            value.contains("exit load") -> TxType.CHARGE
-        value.contains("bonus") || value.contains("split") || value.contains("rights") ||
-            value.contains("sub division") || value.contains("consolidation") ||
-            value.contains("corporate action") -> TxType.CORPORATE_ACTION
-        value.contains("redemption") || value.contains("redeem") || value.contains("swp") ||
-            value.contains("systematic withdrawal") || value.contains("stp out") -> TxType.REDEMPTION
-        value.contains("purchase") || value.contains("sip") || value.contains("stp in") ||
-            value.contains("systematic investment") ||
-            value.contains("subscription") || value.contains("allotment") -> TxType.PURCHASE
         else -> null
     }
 }

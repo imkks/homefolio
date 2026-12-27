@@ -2,7 +2,6 @@ package com.homefolio.app.feature.detail
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,22 +25,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.isSpecified
 import com.homefolio.app.feature.manual.TransactionFormDialog
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.EmptyState
+import com.homefolio.app.ui.components.FitFigure
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HeroCard
@@ -155,11 +151,12 @@ fun HoldingDetailScreen(
                 accountId = row.accountId,
             )
         }
-        val resolvedTaxClass = remember(detail.instrument, taxOverrides, effectiveAsOf) {
+        val resolvedTaxClass = remember(detail.instrument, taxOverrides, effectiveAsOf, data) {
             detail.instrument?.let { inst ->
                 com.homefolio.app.data.mapper.LedgerTaxMapper.resolve(
                     com.homefolio.app.data.mapper.TaxInstrumentInfo.from(
                         inst,
+                        amfiCategory = data.amfiCategories[inst.id],
                         override = taxOverrides[com.homefolio.app.data.mapper.TaxOverride.keyFor(inst)],
                     ),
                     saleDate = effectiveAsOf,
@@ -389,13 +386,20 @@ fun HoldingDetailScreen(
                 }
                 Hairline()
                 val xirr = detail.xirrPercent
+                // Sub-year history: simple return, never labelled p.a.
+                val xirrSuffix = if (detail.xirrAnnualised) " p.a." else ""
                 KeyValueRow(
                     label = "Your money (XIRR)",
+                    supporting = if (!detail.xirrAnnualised && xirr != null) {
+                        "Return so far — under a year, not annualised"
+                    } else {
+                        null
+                    },
                     value = when {
                         amountsHidden || xirr == null ->
-                            xirr.percentText(hidden = amountsHidden, suffix = " p.a.")
-                        xirr >= 0 -> "▲ " + xirr.percentText(suffix = " p.a.")
-                        else -> "▼ " + xirr.percentText(suffix = " p.a.")
+                            xirr.percentText(hidden = amountsHidden, suffix = xirrSuffix)
+                        xirr >= 0 -> "▲ " + xirr.percentText(suffix = xirrSuffix)
+                        else -> "▼ " + xirr.percentText(suffix = xirrSuffix)
                     },
                     valueColor = when {
                         xirr == null -> HfColors.Ivory
@@ -407,6 +411,7 @@ fun HoldingDetailScreen(
 
             HoldingTaxSection(
                 instrument = detail.instrument,
+                amfiCategory = detail.instrument?.let { data.amfiCategories[it.id] },
                 lots = detail.lots,
                 asOf = effectiveAsOf,
                 amountsHidden = amountsHidden,
@@ -960,53 +965,4 @@ private fun sourceLabel(event: LedgerEvent): String = when (event.meta.source.na
     "MANUAL" -> "entered manually"
     "FEED" -> "price feed"
     else -> "sample / system"
-}
-
-/**
- * Hero figure that never wraps mid-number and never leaves the card:
- * measured at the token size, scaled down only when the figure itself
- * (e.g. ₹12,34,56,789 at 320dp / font_scale 1.3) is wider than the
- * card's inner width. Normal figures render at the exact token size.
- * TODO(coordinator): hoist to Components.kt; duplicated per stream file.
- */
-@Composable
-private fun FitFigure(
-    text: String,
-    style: androidx.compose.ui.text.TextStyle,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(modifier = modifier) {
-        val measurer = rememberTextMeasurer()
-        val maxWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-        val measuredWidth = remember(text, style, maxWidthPx) {
-            measurer.measure(
-                text = AnnotatedString(text),
-                style = style,
-                softWrap = false,
-                maxLines = 1,
-            ).size.width
-        }
-        val scale = if (measuredWidth > maxWidthPx && measuredWidth > 0) {
-            maxWidthPx / measuredWidth
-        } else {
-            1f
-        }
-        Text(
-            text = text,
-            style = if (scale < 1f) {
-                style.copy(
-                    fontSize = style.fontSize * scale,
-                    lineHeight = if (style.lineHeight.isSpecified) {
-                        style.lineHeight * scale
-                    } else {
-                        style.lineHeight
-                    },
-                )
-            } else {
-                style
-            },
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
 }

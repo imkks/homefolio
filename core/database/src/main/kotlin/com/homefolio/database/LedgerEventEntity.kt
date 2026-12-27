@@ -179,5 +179,12 @@ data class LedgerEventEntity(
         require(currency.length == 3 && currency.all { it.isUpperCase() }) {
             "currency must be an ISO-4217 alpha code"
         }
+        // Bound every decimal column so a crafted import/backup value
+        // (e.g. 1E+999999999) cannot OOM the plain-string converter or
+        // poison projections; see requireSaneDecimal.
+        listOf(
+            quantity, pricePerUnit, totalCost, totalProceeds, fees,
+            amount, quantityHeld, costPerUnit,
+        ).forEach { it?.let(::requireSaneDecimal) }
     }
 }

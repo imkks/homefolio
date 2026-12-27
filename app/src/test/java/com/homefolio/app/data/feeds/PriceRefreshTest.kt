@@ -18,6 +18,7 @@ import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 
 class PriceRefreshTest {
@@ -245,5 +246,174 @@ class PriceRefreshTest {
         ).refresh(listOf(fund), FeedConsent().grant(now))
         assertEquals(0, result.updatedInstruments)
         assertTrue(result.message.contains("No matching prices"), result.message)
+    }
+
+    @Test
+    fun `stale bulk NAV does not block opt-in mfapi fallback`() = runBlocking {
+        // NAVAll keeps defunct schemes: same scheme code, years-old date.
+        val staleAmfi = "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date\n" +
+            "135762;INF846K01WO1;-;Axis Children's Fund;Direct Plan;Growth Option;10.0000;24-Apr-2020\n"
+        val mfapiBody = """{"meta":{"scheme_code":135762,"scheme_name":"Axis"},
+            "data":[{"date":"24-12-2026","nav":"31.40890"}],"status":"SUCCESS"}"""
+        val written = mutableListOf<PriceEntity>()
+        val logged = mutableListOf<RequestLogEntry>()
+        val fetcher = Fetcher { url ->
+            when {
+                url.contains("amfiindia") -> FetchResponse(200, staleAmfi.toByteArray())
+                url.contains("mfapi") -> FetchResponse(200, mfapiBody.toByteArray())
+                else -> FetchResponse(404, ByteArray(0))
+            }
+        }
+        val consent = FeedConsent().grant(now).withToggle(FeedSource.MFAPI_HISTORY, true)
+        refresher(fetcher, written, logged).refresh(listOf(fund), consent)
+        assertTrue(
+            written.any {
+                it.source == FeedSource.MFAPI_HISTORY.name &&
+                    it.asOf == LocalDate.of(2026, 12, 24)
+            },
+            "mfapi fallback must run when bulk NAV is stale: $written",
+        )
+    }
+
+    @Test
+    fun `future-dated bhavcopy row is not written and yahoo fallback runs`() = runBlocking {
+        val csv = "TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric,PrvsClsgPric,TtlTradgVol,ISIN\n" +
+            "2027-01-15,RELIANCE,EQ,1500,1520,1490,9999.00,1495,100000,INE002A01018\n"
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("BhavCopy.csv"))
+            zip.write(csv.toByteArray())
+            zip.closeEntry()
+        }
+        val yahooBody = """{"chart":{"result":[{"meta":{"symbol":"RELIANCE.NS","currency":"INR","exchangeTimezoneName":"Asia/Kolkata"},"timestamp":[1798070400],"indicators":{"quote":[{"close":[1525.75]}]}}],"error":null}}"""
+        val written = mutableListOf<PriceEntity>()
+        val logged = mutableListOf<RequestLogEntry>()
+        val fetcher = Fetcher { url ->
+            when {
+                url.contains("nsearchives") -> FetchResponse(200, out.toByteArray())
+                url.contains("yahoo.com") -> FetchResponse(200, yahooBody.toByteArray())
+                else -> FetchResponse(404, ByteArray(0))
+            }
+        }
+        val consent = FeedConsent().grant(now).withToggle(FeedSource.YAHOO_CHART, true)
+        refresher(fetcher, written, logged).refresh(listOf(stock), consent)
+        assertTrue(written.none { it.asOf.isAfter(today) }, "no future prices: $written")
+        assertTrue(written.any { it.source == FeedSource.YAHOO_CHART.name })
+    }
+
+    @Test
+    fun `bhavcopy ISIN identity beats a reused ticker symbol`() = runBlocking {
+        val csv = "TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric,PrvsClsgPric,TtlTradgVol,ISIN\n" +
+            "2026-12-24,RELIANCE,EQ,1,1,1,111.00,1,1,INE999Z01019\n" +
+            "2026-12-24,NEWNAME,EQ,1,1,1,222.00,1,1,INE002A01018\n"
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("BhavCopy.csv"))
+            zip.write(csv.toByteArray())
+            zip.closeEntry()
+        }
+        val withIsin = stock.copy(isin = "INE002A01018")
+        val written = mutableListOf<PriceEntity>()
+        val logged = mutableListOf<RequestLogEntry>()
+        refresher(
+            Fetcher { FetchResponse(200, out.toByteArray()) }, written, logged,
+        ).refresh(listOf(withIsin), FeedConsent().grant(now))
+        assertEquals(BigDecimal("222.00"), written.single().price)
+    }
+
+    @Test
+    fun `nse gets browser headers, other feeds keep identifying UA`() {
+        val nse = feedHeadersFor(
+            "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_20261224_F_0000.csv.zip",
+        )
+        assertTrue(nse["User-Agent"]!!.contains("Mozilla/5.0"))
+        assertEquals("https://www.nseindia.com/", nse["Referer"])
+        val amfi = feedHeadersFor("https://portal.amfiindia.com/spages/NAVAll.txt")
+        assertTrue(amfi["User-Agent"]!!.startsWith("Homefolio/"))
+    }
+
+    @Test
+    fun `retry-after http-date form is honoured`() {
+        val nowInstant = Instant.parse("2026-12-27T18:00:00Z")
+        assertEquals(60L, parseRetryAfterSeconds("60", nowInstant))
+        assertEquals(
+            120L,
+            parseRetryAfterSeconds("Sun, 27 Dec 2026 18:02:00 GMT", nowInstant),
+        )
+        assertEquals(null, parseRetryAfterSeconds("soon", nowInstant))
+    }
+
+    @Test
+    fun `amfi category heading is captured for tax classification`() = runBlocking {
+        val written = mutableListOf<PriceEntity>()
+        val categories = mutableMapOf<java.util.UUID, String>()
+        val refresher = PriceRefresher(
+            fetcher = Fetcher { url ->
+                if (url.contains("amfiindia")) {
+                    FetchResponse(200, amfiBody.toByteArray())
+                } else {
+                    FetchResponse(500, ByteArray(0))
+                }
+            },
+            writePrices = { written += it },
+            writeAmfiCategories = { categories += it },
+            recordLog = {},
+            clock = { now },
+            todayIst = { today },
+        )
+        refresher.refresh(listOf(fund), FeedConsent().grant(now))
+        assertEquals(
+            "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+            categories[fund.id],
+        )
+    }
+
+    @Test
+    fun `revoke mid refresh stops later sources and discards writes`() = runBlocking {
+        val urls = mutableListOf<String>()
+        val written = mutableListOf<PriceEntity>()
+        val logged = mutableListOf<RequestLogEntry>()
+        var consentReads = 0
+        val granted = FeedConsent(
+            state = com.homefolio.feeds.ConsentState.GRANTED,
+            decidedAt = now,
+        )
+        val denied = FeedConsent(
+            state = com.homefolio.feeds.ConsentState.DENIED,
+            decidedAt = now,
+        )
+        val refresher = PriceRefresher(
+            fetcher = Fetcher { url ->
+                urls += url
+                FetchResponse(200, amfiBody.toByteArray())
+            },
+            writePrices = { written += it },
+            recordLog = { logged += it },
+            clock = { now },
+            todayIst = { today },
+            // Granted for the first source check, revoked after it.
+            consentNow = { if (++consentReads == 1) granted else denied },
+        )
+        val result = refresher.refresh(listOf(fund, stock), granted)
+        // Only AMFI was fetched; NSE never left the phone.
+        assertEquals(1, urls.size)
+        assertTrue(urls.single().contains("amfi", ignoreCase = true))
+        // Prices fetched under the old consent are discarded, but the
+        // request that did happen is still logged honestly.
+        assertTrue(written.isEmpty())
+        assertTrue(result.blockedNoConsent)
+        assertTrue(logged.isNotEmpty())
+    }
+
+    @Test
+    fun `worker retries only transient io failures`() {
+        assertTrue(isTransientRefreshFailure(java.io.IOException("down")))
+        assertTrue(
+            isTransientRefreshFailure(
+                RuntimeException("wrap", java.io.IOException("down")),
+            ),
+        )
+        assertFalse(isTransientRefreshFailure(IllegalStateException("key gone")))
+        assertFalse(isTransientRefreshFailure(RuntimeException("bug")))
     }
 }

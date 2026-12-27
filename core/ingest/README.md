@@ -30,9 +30,14 @@ against earlier rows in the same file:
 1. Same source + external id: identical → Duplicate, differing → Conflict.
 2. Identical content fingerprint (SHA-256, BigDecimal-scale-insensitive)
    → Duplicate.
-3. Same instrument + date + type + quantity, price/amount differs beyond
+3. Same instrument + date + type + quantity with amount/price equal
+   within tolerance → Duplicate, even across sources (same purchase in
+   a broker export and a CAS). Different folio/account/PAN → not a
+   duplicate. Matching is occurrence-aware: an extra copy beyond the
+   ledger count is New.
+4. Same instrument + date + type + quantity, price/amount differs beyond
    tolerance (default ₹0.01 / 0.000001 units) → Conflict.
-4. Same instrument + date + type + amount, quantity differs → Conflict.
+5. Same instrument + date + type + amount, quantity differs → Conflict.
 
 Conflicts are never auto-imported. `CommitOptions` carries per-row
 resolutions (`SKIP` default, `IMPORT_AS_NEW`, `REPLACE_EXISTING`),
@@ -74,22 +79,27 @@ exports before release** — no real user files were used here.
   Charges/taxes are absent → `null`. P&L and holdings exports are *not*
   this format and are not parsed yet.
 - **Groww** (`GrowwParser`): two shapes, chosen by headers.
-  Stocks: `Stock Name, Symbol, ISIN, Order Type, Quantity, Price, Amount,
-  Date, Order Id, Status, Exchange`. Mutual funds: `Scheme Name, Folio
+  Stocks order history (real columns, cross-checked against the
+  Chavanni recipe): `Stock name, Symbol, ISIN, Type, Quantity, Value,
+  Exchange, Exchange Order Id, Execution date and time, Order status`
+  (no Price column; amount = Value). Mutual funds: `Scheme Name, Folio
   Number, ISIN, Transaction Type, Amount, NAV, Units, Date, Status`.
-  Cancelled/rejected/failed/pending rows are skipped and counted.
-  *Uncertainty: Groww export column names vary by app version/section.*
-- **Kuvera** (`KuveraParser`): `Date, Scheme Name, Folio Number, ISIN,
-  Transaction Type, Amount, Units, NAV, Status` (+ optional AMC, order id).
-  *Uncertainty: exact Kuvera report headers were assumed, not verified.*
-- **Upstox** (`UpstoxParser`): `Symbol, Scrip Name, ISIN, Trade Date,
-  Trade Type, Quantity, Price, Trade ID, Order ID, Exchange, Segment,
-  Status` (+ optional amount/charges). Non-executed rows skipped.
-  *Uncertainty: Upstox tradebook vs order-history headers differ.*
+  Cancelled/rejected/failed/pending/open rows are skipped and counted;
+  partially-executed rows import.
+  *Uncertainty: Groww MF export column names vary by app version/section.*
+- **Kuvera** (`KuveraParser`): real MF trades columns `Date, Folio
+  Number, Name of the Fund, ISIN, Order, Units, NAV, Amount (INR)`
+  (buy/sell wording in `Order`), plus tolerant aliases.
+- **Upstox** (`UpstoxParser`): real equity tradebook columns
+  `Trade Date, Trade Time, Scrip Name, ISIN, Exchange, Segment, Side,
+  Quantity, Price, Trade Value, Trade Num`, plus tolerant aliases for
+  order-history variants. Non-executed rows skipped.
 - **Generic Homefolio/Chavanni CSV** (`GenericCsvParser`): canonical
   columns `date, type, symbol, isin, name, quantity, price, amount,
   charges, currency, folio, account, external_id, settlement_date, notes,
-  pan` with aliases (ticker, qty/units/shares, nav/rate, …). This is the
+  pan` with aliases (ticker, qty/units/shares, nav/rate, …), including
+  the Chavanni universal shape (`account,pan,kind,isin,ticker,name,
+  event_type,trade_date,quantity,price,amount,fees`). This is the
   interchange format Homefolio itself should export. A `pan` column is
   masked immediately. Currency is `null` unless stated (Indian broker
   formats above imply `INR`).

@@ -149,41 +149,88 @@ fun LockScreen(
  * against, so the caller must not lock the user out; it should surface
  * that honestly and let them turn app lock off in Privacy centre.
  */
+/**
+ * Guards against stacked prompts: the lock screen auto-prompts on
+ * composition and the Unlock button prompts on tap, so a fast double
+ * tap (or a relock while a prompt is up) must not create a second
+ * [BiometricPrompt]. Reset on every terminal callback.
+ */
+private val promptInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+/**
+ * Authenticators for a lock [LockMethod], or null when no prompt may
+ * be shown. DEVICE_CREDENTIAL means device credential ONLY — a
+ * restored policy choosing it must not silently accept biometrics.
+ */
+internal fun authenticatorsFor(
+    method: com.homefolio.privacy.LockMethod,
+): Int? = when (method) {
+    com.homefolio.privacy.LockMethod.NONE -> null
+    com.homefolio.privacy.LockMethod.DEVICE_CREDENTIAL -> DEVICE_CREDENTIAL
+    com.homefolio.privacy.LockMethod.BIOMETRIC_OR_DEVICE_CREDENTIAL ->
+        BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+}
+
 fun authenticate(
     activity: FragmentActivity,
+    method: com.homefolio.privacy.LockMethod =
+        com.homefolio.privacy.LockMethod.BIOMETRIC_OR_DEVICE_CREDENTIAL,
     onSuccess: () -> Unit,
     onError: (String) -> Unit,
     onUnavailable: (String) -> Unit,
 ) {
-    val authenticators = BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+    val authenticators = authenticatorsFor(method)
+    if (authenticators == null) {
+        // Lock disabled between composition and tap: nothing to verify.
+        onSuccess()
+        return
+    }
+    if (!promptInFlight.compareAndSet(false, true)) return
     // canAuthenticate can throw on some OEM builds; never let it crash
-    // the unlock path — report unavailable instead.
+    // the unlock path. A throw is a temporary/unknown failure, NOT
+    // "nothing enrolled" — stay locked (onError) rather than unlocking.
     val canAuthenticate = runCatching {
         BiometricManager.from(activity).canAuthenticate(authenticators)
     }.getOrElse { error ->
-        onUnavailable(
+        promptInFlight.set(false)
+        onError(
             "App lock could not check this phone's biometrics: " +
-                (error.message ?: error.javaClass.simpleName),
+                (error.message ?: error.javaClass.simpleName) +
+                ". Try again.",
         )
         return
     }
-    if (canAuthenticate != BiometricManager.BIOMETRIC_SUCCESS) {
-        onUnavailable(
-            "No fingerprint, face or device PIN is set up on this phone, " +
-                "so app lock cannot verify you. Set a device PIN in Android " +
-                "Settings, or turn app lock off in Privacy centre.",
-        )
-        return
+    when (authAvailability(canAuthenticate)) {
+        AuthAvailability.AVAILABLE -> Unit
+        AuthAvailability.UNAVAILABLE_UNLOCK -> {
+            promptInFlight.set(false)
+            onUnavailable(
+                "No fingerprint, face or device PIN is set up on this phone, " +
+                    "so app lock cannot verify you. Set a device PIN in Android " +
+                    "Settings, or turn app lock off in Privacy centre.",
+            )
+            return
+        }
+        AuthAvailability.UNAVAILABLE_STAY_LOCKED -> {
+            promptInFlight.set(false)
+            onError(
+                "Biometrics are temporarily unavailable on this phone. " +
+                    "Wait a moment and try Unlock again.",
+            )
+            return
+        }
     }
     val prompt = BiometricPrompt(
         activity,
         ContextCompat.getMainExecutor(activity),
         object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                promptInFlight.set(false)
                 onSuccess()
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                promptInFlight.set(false)
                 if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
                     errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
                 ) {
@@ -200,15 +247,22 @@ fun authenticate(
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         builder.setAllowedAuthenticators(authenticators)
     } else {
-        // Pre-API 30: device-credential fallback via the legacy flag.
+        // Pre-API 30 BiometricPrompt cannot restrict to device
+        // credential only; the legacy flag allows credential fallback
+        // alongside biometrics. Documented limitation on API 26-29:
+        // DEVICE_CREDENTIAL also accepts an enrolled biometric there.
         @Suppress("DEPRECATION")
         builder.setDeviceCredentialAllowed(true)
     }
     runCatching { prompt.authenticate(builder.build()) }
         .onFailure {
-            onUnavailable(
+            // Prompt failed to start (e.g. activity not resumed): stay
+            // locked and retryable, never unlock on a start failure.
+            promptInFlight.set(false)
+            onError(
                 "App lock could not start on this phone: " +
-                    (it.message ?: it.javaClass.simpleName),
+                    (it.message ?: it.javaClass.simpleName) +
+                    ". Try Unlock again.",
             )
         }
 }

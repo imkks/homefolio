@@ -15,10 +15,7 @@ import com.homefolio.privacy.AmountVisibility
 import com.homefolio.privacy.AppLockPolicy
 import com.homefolio.privacy.DataCategory
 import com.homefolio.privacy.DeleteDataPlan
-import com.homefolio.privacy.DisclosureBuilder
 import com.homefolio.privacy.LockMethod
-import com.homefolio.privacy.NetworkDisclosure
-import com.homefolio.privacy.SourceDisclosure
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -30,6 +27,9 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import androidx.room.withTransaction
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Room-backed [PrivacyRepository]: feed consent + per-source toggles +
@@ -47,6 +47,16 @@ class RoomPrivacyRepository(
     /** Wired by the app to wipe Room tables / prefs per delete plan. */
     private val onDeleteData: suspend (DeleteDataPlan) -> Unit = {},
 ) : PrivacyRepository {
+
+    /**
+     * Serialises every mutation. Settings updates are read-modify-write
+     * on the singleton row: without this, concurrent grant-consent /
+     * app-lock / ledger-version writes overwrite each other with stale
+     * copies (consent or lock policy silently reverting), and a feed
+     * toggle launched just before revoke could land after the toggle
+     * clear, resurrecting a per-holding lookup on the next grant.
+     */
+    private val mutationMutex = Mutex()
 
     private val mutableState = MutableStateFlow(PrivacyState())
     override val state: StateFlow<PrivacyState> = mutableState.asStateFlow()
@@ -81,7 +91,6 @@ class RoomPrivacyRepository(
                             ?: LockMethod.BIOMETRIC_OR_DEVICE_CREDENTIAL,
                         autoLockAfter = Duration.ofSeconds(settings?.autoLockSeconds ?: 60),
                         hideInRecents = settings?.hideInRecents ?: true,
-                        maskAmountsWhileLocked = settings?.maskAmountsWhileLocked ?: true,
                     ),
                     // DAO is newest-first; PrivacyState contract is newest last.
                     requestLog = log.asReversed().mapNotNull { it.toDomainOrNull() },
@@ -102,76 +111,101 @@ class RoomPrivacyRepository(
     }
 
     override fun setAmountVisibility(visibility: AmountVisibility) {
-        scope.launch {
+        launchMutation {
             preferences.setAmountsHidden(visibility == AmountVisibility.MASKED)
         }
     }
 
-    override fun grantFeedConsent() = updateSettings { settings ->
-        settings.copy(
-            feedConsentState = ConsentState.GRANTED.name,
-            feedConsentDecidedAt = clock(),
-        )
+    override fun grantFeedConsent() {
+        launchMutation {
+            val now = clock()
+            ensureSettingsRow(now)
+            db.settingsDao().updateFeedConsent(ConsentState.GRANTED.name, now, now)
+        }
     }
 
     override fun revokeFeedConsent() {
-        scope.launch {
-            db.settingsDao().clearFeedToggles()
-            updateSettingsNow { settings ->
-                settings.copy(
-                    feedConsentState = ConsentState.DENIED.name,
-                    feedConsentDecidedAt = clock(),
+        launchMutation {
+            // One transaction: a crash between clearing toggles and
+            // recording DENIED must not leave consent GRANTED with
+            // default toggles (per-holding lookups back on).
+            db.withTransaction {
+                val now = clock()
+                ensureSettingsRow(now)
+                db.settingsDao().clearFeedToggles()
+                db.settingsDao().updateFeedConsent(ConsentState.DENIED.name, now, now)
+            }
+        }
+    }
+
+    override fun grantFeedConsentWithToggles(
+        toggles: Map<FeedSource, Boolean>,
+    ) {
+        // One mutation, one transaction: consent and its toggles land
+        // together or not at all. Separate grant/toggle launches could
+        // be reordered by the dispatcher, briefly (or, on crash,
+        // permanently) leaving GRANTED with default-on sources the
+        // user never switched on.
+        launchMutation {
+            db.withTransaction {
+                val now = clock()
+                ensureSettingsRow(now)
+                toggles.forEach { (source, enabled) ->
+                    db.settingsDao().upsertFeedToggle(
+                        com.homefolio.database.FeedSourceToggleEntity(
+                            source = source.name,
+                            enabled = enabled,
+                            updatedAt = now,
+                        ),
+                    )
+                }
+                db.settingsDao().updateFeedConsent(
+                    ConsentState.GRANTED.name, now, now,
                 )
             }
         }
     }
 
-    override fun setFeedSourceEnabled(source: FeedSource, enabled: Boolean) {
-        scope.launch {
-            db.settingsDao().upsertFeedToggle(
-                com.homefolio.database.FeedSourceToggleEntity(
-                    source = source.name,
-                    enabled = enabled,
-                    updatedAt = clock(),
-                ),
+    override fun setFeedSourcesEnabled(toggles: Map<FeedSource, Boolean>) {
+        launchMutation {
+            db.withTransaction {
+                val now = clock()
+                toggles.forEach { (source, enabled) ->
+                    db.settingsDao().upsertFeedToggle(
+                        com.homefolio.database.FeedSourceToggleEntity(
+                            source = source.name,
+                            enabled = enabled,
+                            updatedAt = now,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun setAppLockPolicy(policy: AppLockPolicy) {
+        launchMutation {
+            val now = clock()
+            ensureSettingsRow(now)
+            db.settingsDao().updateAppLock(
+                method = policy.method.name,
+                autoLockSeconds = policy.autoLockAfter.seconds,
+                hideInRecents = policy.hideInRecents,
+                // Compatibility column; masking is unconditional (AppLock.kt).
+                maskAmountsWhileLocked = true,
+                at = now,
             )
         }
     }
 
-    override fun setAppLockPolicy(policy: AppLockPolicy) = updateSettings { settings ->
-        settings.copy(
-            appLockMethod = policy.method.name,
-            autoLockSeconds = policy.autoLockAfter.seconds,
-            hideInRecents = policy.hideInRecents,
-            maskAmountsWhileLocked = policy.maskAmountsWhileLocked,
-        )
-    }
-
     override fun recordRequest(entry: RequestLogEntry) {
-        scope.launch {
-            db.requestLogDao().insert(entry.toEntity())
-            db.requestLogDao().pruneToNewest(500)
+        launchMutation {
+            db.withTransaction {
+                db.requestLogDao().insert(entry.toEntity())
+                db.requestLogDao().pruneToNewest(500)
+            }
         }
     }
-
-    override fun networkDisclosure(): NetworkDisclosure =
-        DisclosureBuilder.build(
-            FeedSource.entries.map { source ->
-                SourceDisclosure(
-                    displayName = source.displayName,
-                    host = source.host,
-                    whatIsSent = source.identifiersSent,
-                    purpose = when (source) {
-                        FeedSource.AMFI_NAV -> "daily mutual fund NAVs"
-                        FeedSource.MFAPI_HISTORY -> "mutual fund NAV history"
-                        FeedSource.NSE_BHAVCOPY -> "daily stock closing prices"
-                        FeedSource.YAHOO_CHART -> "fallback stock prices"
-                        FeedSource.BENCHMARK_NIFTY50 -> "Nifty 50 benchmark history"
-                    },
-                    enabledByDefault = source.enabledByDefaultAfterConsent,
-                )
-            },
-        )
 
     override fun deletePlan(categories: Set<DataCategory>): DeleteDataPlan =
         DeleteDataPlan.planFor(categories)
@@ -185,20 +219,27 @@ class RoomPrivacyRepository(
         return true
     }
 
-    private fun updateSettings(
-        transform: (com.homefolio.database.SettingsEntity) -> com.homefolio.database.SettingsEntity,
-    ) {
-        scope.launch { updateSettingsNow(transform) }
+    /**
+     * Run a mutation serialised under [mutationMutex]; failures surface
+     * via [onError] instead of escaping a root launch and crashing the
+     * process on a settings tap. Cancellation is never swallowed.
+     */
+    private fun launchMutation(block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                mutationMutex.withLock { block() }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                onError(error)
+            }
+        }
     }
 
-    private suspend fun updateSettingsNow(
-        transform: (com.homefolio.database.SettingsEntity) -> com.homefolio.database.SettingsEntity,
-    ) {
-        val now = clock()
-        val existing = db.settingsDao().get()
-            ?: com.homefolio.database.SettingsEntity(createdAt = now, updatedAt = now)
-                .also { db.settingsDao().insertIfAbsent(it) }
-        db.settingsDao().update(transform(existing).copy(updatedAt = now))
+    private suspend fun ensureSettingsRow(now: Instant) {
+        db.settingsDao().insertIfAbsent(
+            com.homefolio.database.SettingsEntity(createdAt = now, updatedAt = now),
+        )
     }
 
     private fun RequestLogEntry.toEntity(): RequestLogEntity = RequestLogEntity(
@@ -206,13 +247,7 @@ class RoomPrivacyRepository(
         timestamp = timestamp,
         source = source.name,
         purpose = purpose.name,
-        identifiersSent = identifiersSent.joinToString(",") { identifier ->
-            when (identifier) {
-                SentIdentifier.NoneBulk -> RequestLogEntity.IDENTIFIERS_NONE_BULK
-                is SentIdentifier.SchemeCode -> "SCHEME:${identifier.code}"
-                is SentIdentifier.Symbol -> "SYMBOL:${identifier.symbol}"
-            }
-        },
+        identifiersSent = encodeIdentifiersSent(identifiersSent),
         responseBytes = responseBytes,
         outcome = outcome.name,
         httpStatus = httpStatus,
@@ -239,3 +274,21 @@ class RoomPrivacyRepository(
         )
     }.getOrNull()
 }
+
+/**
+ * Encode what left the phone for the request log. An empty set means a
+ * bulk download sent nothing user-derived; encoding it as "" violated
+ * the entity's non-blank invariant and crashed the recording launch.
+ */
+internal fun encodeIdentifiersSent(identifiers: Collection<SentIdentifier>): String =
+    if (identifiers.isEmpty()) {
+        RequestLogEntity.IDENTIFIERS_NONE_BULK
+    } else {
+        identifiers.joinToString(",") { identifier ->
+            when (identifier) {
+                SentIdentifier.NoneBulk -> RequestLogEntity.IDENTIFIERS_NONE_BULK
+                is SentIdentifier.SchemeCode -> "SCHEME:${identifier.code}"
+                is SentIdentifier.Symbol -> "SYMBOL:${identifier.symbol}"
+            }
+        }
+    }

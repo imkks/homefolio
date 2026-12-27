@@ -19,3 +19,8 @@ dependencies {
     ksp(libs.androidx.room.compiler)
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+dependencies {
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
+}
+tasks.withType<Test> { useJUnitPlatform() }

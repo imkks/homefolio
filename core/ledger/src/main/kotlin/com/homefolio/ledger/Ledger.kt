@@ -94,9 +94,21 @@ internal fun effectiveEventsOf(
         .filter { reached(it.meta.businessDate) }
         .map { it.reversesEventId }
         .toSet()
-    return LedgerOrdering.sorted(
+    val sorted = LedgerOrdering.sorted(
         events.filter { event ->
             event !is Reversal && event.id !in reversed && reached(event.meta.businessDate)
         },
     )
+    // Mirror AppendOnlyLedger identity in the projector: a repeated event
+    // id, or a repeated (dedupKey, occurrenceIndex), is the same source
+    // fact and must never double-count if duplicates reached storage
+    // (e.g. a backup merge). Earliest in projection order wins, matching
+    // first-appended-wins. Events without a dedup key are never merged.
+    val seenIds = mutableSetOf<UUID>()
+    val seenDedup = mutableSetOf<String>()
+    return sorted.filter { event ->
+        if (!seenIds.add(event.id)) return@filter false
+        val identity = event.meta.dedupIdentity
+        identity == null || seenDedup.add(identity)
+    }
 }

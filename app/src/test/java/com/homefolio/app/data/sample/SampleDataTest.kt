@@ -40,7 +40,10 @@ class SampleDataTest {
             abs(xirrPercent!! - SampleData.DESIGN_XIRR_PERCENT) < 0.15,
             "XIRR was $xirrPercent%, expected ~14.8%",
         )
-        assertEquals(0, snapshot.xirrSkippedCount)
+        // The sample's deliberately incomplete opening lot (unknown
+        // cost/date) is skipped by XIRR and its instrument excluded
+        // from the terminal value (left-out rule), never zero-filled.
+        assertEquals(1, snapshot.xirrSkippedCount)
     }
 
     @Test

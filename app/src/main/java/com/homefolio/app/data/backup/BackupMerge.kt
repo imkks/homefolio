@@ -153,11 +153,28 @@ object BackupMergePlanner {
         }
 
         // --- import items: only for newly inserted batches ---
+        // An item whose event already existed here (dedup/UUID match)
+        // is downgraded to DUPLICATE: keeping its NEW/CONFLICT
+        // classification would make undo of the merged batch reverse
+        // a pre-existing event this merge never inserted.
         val existingItemIds = existing.importItems.map { it.id }.toSet()
+        val insertedEventIds = eventsToInsert.map { it.id }.toSet()
         val importItemsToInsert = incoming.importItems
             .filter { it.importId in newImportIds && it.id !in existingItemIds }
             .map { item ->
-                item.copy(eventId = item.eventId?.let { eventMap[it] })
+                val mappedEventId = item.eventId?.let { eventMap[it] }
+                item.copy(
+                    eventId = mappedEventId,
+                    classification = if (
+                        mappedEventId != null &&
+                        mappedEventId !in insertedEventIds &&
+                        item.classification in setOf("NEW", "CONFLICT")
+                    ) {
+                        "DUPLICATE"
+                    } else {
+                        item.classification
+                    },
+                )
             }
 
         // --- prices: remap, keep newest fetch per key, drop rows the

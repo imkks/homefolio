@@ -15,9 +15,6 @@ import java.time.LocalDate
 fun isValidOptionalPan(raw: String): Boolean =
     raw.isBlank() || PanMasking.mask(raw) != null
 
-/** Masked PAN display for storage, or null when blank/invalid. */
-fun maskedPanOrNull(raw: String): String? = PanMasking.mask(raw)
-
 /**
  * Mask a folio/DP/account identifier for storage: keeps only the last
  * four characters, e.g. "1234567894821" -> "••••4821". Already-masked

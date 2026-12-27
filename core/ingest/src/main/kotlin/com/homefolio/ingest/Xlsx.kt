@@ -25,6 +25,7 @@ data class SpreadsheetSheet(
     val name: String,
     /** Row-major cell text; missing cells are "". Row 1 is index 0. */
     val rows: List<List<String>>,
+    val hidden: Boolean = false,
 )
 
 data class Spreadsheet(
@@ -42,6 +43,9 @@ object ZipXmlXlsxReader : SpreadsheetReader {
     private const val MAX_ENTRIES = 200
     private const val MAX_ENTRY_BYTES = 50 * 1024 * 1024
     private const val MAX_TOTAL_BYTES = 100 * 1024 * 1024
+    private const val MAX_ROWS = 200_000
+    private const val MAX_CELLS = 5_000_000
+    private const val MAX_COLUMN = 16_383 // XFD, Excel's last column
 
     override fun read(bytes: ByteArray): Spreadsheet {
         if (bytes.size < 4 || bytes[0] != 'P'.code.toByte() || bytes[1] != 'K'.code.toByte()) {
@@ -55,14 +59,19 @@ object ZipXmlXlsxReader : SpreadsheetReader {
 
         val workbook = entries["xl/workbook.xml"]
             ?: throw XlsxException("XLSX is missing xl/workbook.xml")
-        val sheetRefs = parseWorkbookSheets(workbook, entries["xl/_rels/workbook.xml.rels"])
+        val (sheetRefs, date1904) =
+            parseWorkbookSheets(workbook, entries["xl/_rels/workbook.xml.rels"])
         if (sheetRefs.isEmpty()) throw XlsxException("XLSX workbook declares no sheets")
 
-        val sheets = sheetRefs.map { (name, path) ->
-            val xml = entries[path] ?: entries.entries
-                .firstOrNull { it.key.endsWith(path.substringAfterLast('/')) }?.value
-                ?: throw XlsxException("XLSX sheet '$name' is missing ($path)")
-            SpreadsheetSheet(name, parseSheet(xml, sharedStrings, dateStyleIndexes, warnings))
+        val sheets = sheetRefs.map { ref ->
+            val xml = entries[ref.path] ?: entries.entries
+                .firstOrNull { it.key.endsWith(ref.path.substringAfterLast('/')) }?.value
+                ?: throw XlsxException("XLSX sheet '${ref.name}' is missing (${ref.path})")
+            SpreadsheetSheet(
+                maskPansInText(ref.name),
+                parseSheet(xml, sharedStrings, dateStyleIndexes, warnings, date1904),
+                hidden = ref.hidden,
+            )
         }
         return Spreadsheet(sheets, warnings)
     }
@@ -98,7 +107,11 @@ object ZipXmlXlsxReader : SpreadsheetReader {
                         out?.write(buffer, 0, n)
                     }
                     if (out != null) {
-                        entries[name] = out.toByteArray()
+                        // A duplicated part (two workbook.xml entries)
+                        // is ambiguous about which one is authoritative.
+                        if (entries.put(name, out.toByteArray()) != null) {
+                            throw XlsxException("XLSX contains a duplicate entry: $name")
+                        }
                     }
                 }
                 entry = zip.nextEntry
@@ -183,7 +196,12 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         return result
     }
 
-    private fun parseWorkbookSheets(workbookXml: ByteArray, relsXml: ByteArray?): List<Pair<String, String>> {
+    private data class SheetRef(val name: String, val path: String, val hidden: Boolean)
+
+    private fun parseWorkbookSheets(
+        workbookXml: ByteArray,
+        relsXml: ByteArray?,
+    ): Pair<List<SheetRef>, Boolean> {
         val relationships = mutableMapOf<String, String>()
         if (relsXml != null) {
             parseXml(relsXml).documentElement.children("Relationship").forEach { rel ->
@@ -191,7 +209,12 @@ object ZipXmlXlsxReader : SpreadsheetReader {
             }
         }
         val document = parseXml(workbookXml)
-        return document.documentElement.children("sheet").mapIndexed { index, sheet ->
+        // 1904 date system (old Mac Excel): serials are 1,462 days
+        // behind the 1900 system; ignoring it shifts every date ~4y.
+        val date1904 = document.documentElement.children("workbookPr")
+            .firstOrNull()?.getAttribute("date1904")
+            ?.lowercase() in setOf("1", "true")
+        val refs = document.documentElement.children("sheet").mapIndexed { index, sheet ->
             val name = sheet.getAttribute("name").ifEmpty { "Sheet${index + 1}" }
             val relId = sheet.getAttributeNS(
                 "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id",
@@ -202,8 +225,13 @@ object ZipXmlXlsxReader : SpreadsheetReader {
                 target.startsWith("xl/") -> target
                 else -> "xl/$target"
             }
-            name to path.replace("xl/xl/", "xl/")
+            SheetRef(
+                name = name,
+                path = path.replace("xl/xl/", "xl/"),
+                hidden = sheet.getAttribute("state").lowercase() in setOf("hidden", "veryhidden"),
+            )
         }
+        return refs to date1904
     }
 
     private fun parseSheet(
@@ -211,18 +239,32 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         sharedStrings: List<String>,
         dateStyleIndexes: Set<Int>,
         warnings: MutableList<String>,
+        date1904: Boolean = false,
     ): List<List<String>> {
         val document = parseXml(xml)
         val rows = mutableListOf<List<String>>()
+        var cellCount = 0
         for (rowElement in document.documentElement.children("row")) {
+            if (rows.size >= MAX_ROWS) {
+                throw XlsxException("XLSX sheet has too many rows (limit $MAX_ROWS)")
+            }
             val cells = mutableMapOf<Int, String>()
             var maxColumn = -1
             for (cell in rowElement.children("c")) {
+                cellCount++
+                if (cellCount > MAX_CELLS) {
+                    throw XlsxException("XLSX sheet has too many cells (limit $MAX_CELLS)")
+                }
                 val ref = cell.getAttribute("r")
                 val column = if (ref.isNullOrBlank()) maxColumn + 1 else columnIndex(ref)
                 if (column < 0) continue
+                // A crafted ref like ZZZZZZ1 must not allocate a
+                // hundred-million-cell row list.
+                if (column > MAX_COLUMN) {
+                    throw XlsxException("XLSX cell reference out of range: $ref")
+                }
                 maxColumn = maxOf(maxColumn, column)
-                cells[column] = cellValue(cell, sharedStrings, dateStyleIndexes, warnings)
+                cells[column] = cellValue(cell, sharedStrings, dateStyleIndexes, warnings, date1904)
             }
             rows += List(maxColumn + 1) { cells[it] ?: "" }
         }
@@ -234,6 +276,7 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         sharedStrings: List<String>,
         dateStyleIndexes: Set<Int>,
         warnings: MutableList<String>,
+        date1904: Boolean = false,
     ): String {
         val type = cell.getAttribute("t")
         if (type == "inlineStr") {
@@ -247,14 +290,21 @@ object ZipXmlXlsxReader : SpreadsheetReader {
             return ""
         }
         return when (type) {
-            "s" -> sharedStrings.getOrNull(raw.toIntOrNull() ?: -1) ?: ""
+            "s" -> sharedStrings.getOrNull(raw.toIntOrNull() ?: -1) ?: run {
+                warnings += "Shared-string index $raw out of range; cell treated as unknown"
+                ""
+            }
             "b" -> if (raw == "1" || raw.equals("true", ignoreCase = true)) "TRUE" else "FALSE"
-            "str", "e" -> if (type == "e") "" else raw
+            "str" -> raw
+            "e" -> {
+                warnings += "Error cell ${cell.getAttribute("r")} ($raw) treated as unknown"
+                ""
+            }
             else -> {
                 val styleIndex = cell.getAttribute("s").toIntOrNull()
                 val serial = raw.toDoubleOrNull()
                 if (styleIndex != null && styleIndex in dateStyleIndexes && serial != null) {
-                    excelSerialToDate(serial)?.toString() ?: raw
+                    excelSerialToDate(serial, date1904)?.toString() ?: raw
                 } else {
                     // Normalise 10.0 -> "10" so downstream parsing/fingerprints agree.
                     parseDecimal(raw)?.stripTrailingZeros()?.toPlainString() ?: raw
@@ -263,8 +313,15 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         }
     }
 
-    /** Excel serial (1900 system, incl. its fictitious 1900-02-29) to date. */
-    internal fun excelSerialToDate(serial: Double): LocalDate? {
+    /**
+     * Excel serial to date. 1900 system includes its fictitious
+     * 1900-02-29; 1904 system counts from 1904-01-01 (serial 0).
+     */
+    internal fun excelSerialToDate(serial: Double, date1904: Boolean = false): LocalDate? {
+        if (date1904) {
+            if (serial < 0 || serial > 2957003) return null
+            return LocalDate.of(1904, 1, 1).plusDays(serial.toLong())
+        }
         if (serial < 1 || serial > 2958465) return null
         val days = serial.toLong()
         // Serial 1 = 1900-01-01; serials after 59 are shifted by the fake
@@ -279,6 +336,9 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         for (ch in cellRef) {
             if (ch.isLetter()) {
                 seenLetter = true
+                // More than 3 letters is beyond XFD; bail out before
+                // the multiplication can overflow into a valid column.
+                if (index > MAX_COLUMN) return MAX_COLUMN + 1
                 index = index * 26 + (ch.uppercaseChar() - 'A' + 1)
             } else {
                 break
@@ -300,13 +360,19 @@ object XlsxImport {
     ): ParseResult {
         val spreadsheet = reader.read(bytes)
         var best: Triple<TabularData, TabularParser, Double>? = null
-        for (sheet in spreadsheet.sheets) {
+        var bestSheetName: String? = null
+        var bestPreambleRows = 0
+        val visibleSheets = spreadsheet.sheets.filter { !it.hidden }
+        val candidateSheets = visibleSheets.ifEmpty { spreadsheet.sheets }
+        for (sheet in candidateSheets) {
             val nonBlank = sheet.rows.withIndex().filter { (_, row) -> row.any { it.isNotBlank() } }
             // Header may not be row 1 (title lines); try the first 15 rows.
             for ((headerIndex, header) in nonBlank.take(15)) {
                 val parser = forced ?: TabularParsers.detect(header)
                 val confidence = parser.headerConfidence(header)
                 if (best == null || confidence > best.third) {
+                    bestSheetName = sheet.name
+                    bestPreambleRows = nonBlank.count { it.index < headerIndex }
                     val data = TabularData(
                         headers = header.map { it.trim() },
                         rows = nonBlank.dropWhile { it.index <= headerIndex }
@@ -321,13 +387,29 @@ object XlsxImport {
         val (data, parser, confidence) = best
             ?: throw XlsxException("XLSX contains no readable rows")
         val result = parser.parse(data)
-        return if (confidence < 0.4) {
-            result.copy(
-                warnings = result.warnings +
-                    "Spreadsheet headers only weakly match ${parser.source}; verify the format in review",
-            )
-        } else {
+        val extraWarnings = mutableListOf<String>()
+        if (confidence < 0.4) {
+            extraWarnings +=
+                "Spreadsheet headers only weakly match ${parser.source}; verify the format in review"
+        }
+        if (bestPreambleRows > 0) {
+            extraWarnings += "$bestPreambleRows row(s) above the header in sheet " +
+                "'${maskPansInText(bestSheetName.orEmpty())}' were not imported"
+        }
+        // Other sheets with content are not imported; say so instead of
+        // silently dropping a second data sheet (equity + F&O exports).
+        val otherSheets = spreadsheet.sheets.filter { sheet ->
+            sheet.name != bestSheetName && sheet.rows.any { row -> row.any { it.isNotBlank() } }
+        }
+        if (otherSheets.isNotEmpty()) {
+            extraWarnings += "Only sheet '${maskPansInText(bestSheetName.orEmpty())}' was imported; " +
+                "sheet(s) ${otherSheets.joinToString { "'${maskPansInText(it.name)}'" }} " +
+                "were not imported - import them separately if they hold transactions"
+        }
+        return if (extraWarnings.isEmpty()) {
             result
+        } else {
+            result.copy(warnings = result.warnings + extraWarnings)
         }
     }
 }
