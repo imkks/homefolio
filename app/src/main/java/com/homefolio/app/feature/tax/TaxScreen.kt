@@ -6,8 +6,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,13 +37,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
@@ -67,6 +75,7 @@ import com.homefolio.app.ui.state.TaxUiState
 import com.homefolio.app.ui.state.dateText
 import com.homefolio.app.ui.state.moneyText
 import com.homefolio.app.ui.state.shareText
+import com.homefolio.tax.FiscalYear
 import java.math.BigDecimal
 
 /**
@@ -133,114 +142,76 @@ fun TaxScreen(state: HomefolioStateHolder) {
                 modifier = Modifier.padding(horizontal = HfShape.PageMargin),
                 verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
             ) {
-                Row(
+                // Selector + prices side by side only when they fit:
+                // at 320dp / font_scale 1.3 "Prices as of 27 Dec 2026"
+                // was squeezed into ~118dp and wrapped over 3 ragged
+                // right-aligned lines beside the selector.
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .hfEntrance(),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box {
+                    val stacked = maxWidth < 340.dp ||
+                        LocalDensity.current.fontScale >= 1.25f
+                    val pricesText = state.pricesAsOf(data)?.let {
+                        "Prices as of ${it.dateText()}"
+                    } ?: "Prices as of " +
+                        state.effectiveAsOf(data.isSample).dateText()
+                    if (stacked) {
+                        Column {
+                            FySelector(
+                                financialYear = financialYear,
+                                years = state.availableFinancialYears(data),
+                                menuOpen = yearMenuOpen,
+                                onMenuOpenChange = { yearMenuOpen = it },
+                                onSelect = { year ->
+                                    haptics.performHapticFeedback(
+                                        HapticFeedbackType.TextHandleMove,
+                                    )
+                                    state.selectFinancialYear(year)
+                                },
+                            )
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            Text(
+                                text = pricesText,
+                                style = HfTextStyles.BodySmall.copy(
+                                    color = HfColors.MutedSlate,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
                         Row(
-                            modifier = Modifier
-                                .heightIn(min = HfShape.MinTouchTarget)
-                                .clip(RoundedCornerShape(HfShape.ControlRadius))
-                                .background(HfColors.Raised)
-                                .border(
-                                    1.dp,
-                                    HfColors.Hairline,
-                                    RoundedCornerShape(HfShape.ControlRadius),
-                                )
-                                .clickable(role = Role.Button) { yearMenuOpen = true }
-                                .semantics {
-                                    contentDescription =
-                                        "Financial year FY ${financialYear.label}, change"
-                                }
-                                .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            FySelector(
+                                financialYear = financialYear,
+                                years = state.availableFinancialYears(data),
+                                menuOpen = yearMenuOpen,
+                                onMenuOpenChange = { yearMenuOpen = it },
+                                onSelect = { year ->
+                                    haptics.performHapticFeedback(
+                                        HapticFeedbackType.TextHandleMove,
+                                    )
+                                    state.selectFinancialYear(year)
+                                },
+                            )
                             Text(
-                                text = "FY ${financialYear.label.replace("-", "–")}",
-                                style = HfTextStyles.FigureSmall.copy(
-                                    color = HfColors.Ivory,
+                                text = pricesText,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = HfSpace.Md),
+                                style = HfTextStyles.BodySmall.copy(
+                                    color = HfColors.MutedSlate,
                                 ),
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.width(HfSpace.Sm))
-                            HfIcon(
-                                icon = HfIcons.chevronDown,
-                                contentDescription = null,
-                                tint = HfColors.Secondary,
-                            )
-                        }
-                        val years = remember(data) { state.availableFinancialYears(data) }
-                        DropdownMenu(
-                            expanded = yearMenuOpen,
-                            onDismissRequest = { yearMenuOpen = false },
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(HfShape.CardRadius))
-                                .background(HfColors.Higher)
-                                .border(
-                                    1.dp,
-                                    HfColors.Hairline,
-                                    RoundedCornerShape(HfShape.CardRadius),
-                                ),
-                        ) {
-                            years.forEach { year ->
-                                val selected = year == financialYear
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "FY ${year.label.replace("-", "–")}",
-                                            style = HfTextStyles.FigureSmall.copy(
-                                                color = if (selected) {
-                                                    HfColors.Champagne
-                                                } else {
-                                                    HfColors.Ivory
-                                                },
-                                            ),
-                                        )
-                                    },
-                                    trailingIcon = if (selected) {
-                                        {
-                                            HfIcon(
-                                                icon = HfIcons.check,
-                                                contentDescription = null,
-                                                tint = HfColors.Champagne,
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        haptics.performHapticFeedback(
-                                            HapticFeedbackType.TextHandleMove,
-                                        )
-                                        state.selectFinancialYear(year)
-                                        yearMenuOpen = false
-                                    },
-                                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                                    contentPadding = PaddingValues(
-                                        horizontal = HfSpace.Lg,
-                                        vertical = HfSpace.Md,
-                                    ),
-                                )
-                            }
                         }
                     }
-                    val pricesAsOf = state.pricesAsOf(data)
-                    Text(
-                        text = if (pricesAsOf != null) {
-                            "Prices as of ${pricesAsOf.dateText()}"
-                        } else {
-                            "Prices as of ${state.effectiveAsOf(data.isSample).dateText()}"
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = HfSpace.Md),
-                        style = HfTextStyles.BodySmall.copy(
-                            color = HfColors.MutedSlate,
-                        ),
-                        textAlign = TextAlign.End,
-                    )
                 }
 
                 if (tax.people.isEmpty()) {
@@ -248,7 +219,22 @@ fun TaxScreen(state: HomefolioStateHolder) {
                         title = "No one in this scope yet",
                         body = "Add holdings, or explore the sample data, and tax " +
                             "figures will appear here — worked out per PAN.",
-                        modifier = Modifier.hfEntrance(delayMillis = 40),
+                        // EmptyState owns a PageMargin; this column already
+                        // pads by PageMargin, so expand back out or the
+                        // empty state sits at double margin (40dp).
+                        modifier = Modifier
+                            .hfEntrance(delayMillis = 40)
+                            .layout { measurable, constraints ->
+                                val extra = (HfShape.PageMargin * 2).roundToPx()
+                                val placeable = measurable.measure(
+                                    constraints.copy(
+                                        maxWidth = constraints.maxWidth + extra,
+                                    ),
+                                )
+                                layout(constraints.maxWidth, placeable.height) {
+                                    placeable.place(-extra / 2, 0)
+                                }
+                            },
                     )
                 } else {
                     RealisedLedger(
@@ -324,11 +310,15 @@ fun TaxScreen(state: HomefolioStateHolder) {
             Column(
                 modifier = Modifier
                     .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState()),
             ) {
+                // CSV columns only line up unwrapped; wrapping broke
+                // every row mid-figure. Scroll sideways instead.
                 Text(
                     text = csv,
                     style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
+                    softWrap = false,
                 )
             }
         }
@@ -354,9 +344,14 @@ private fun RealisedLedger(
 ) {
     SectionCard(
         modifier = modifier,
+        // Bottom Xs, not Xl: the last ledger row already carries 12dp
+        // below its figure, so Xl made 32dp of dead space under it
+        // (title sits 20dp from the top edge).
         contentPadding = PaddingValues(
-            horizontal = HfSpace.CardPadding,
-            vertical = HfSpace.Xl,
+            start = HfSpace.CardPadding,
+            end = HfSpace.CardPadding,
+            top = HfSpace.Xl,
+            bottom = HfSpace.Xs,
         ),
     ) {
         SectionTitle(
@@ -368,7 +363,7 @@ private fun RealisedLedger(
             style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
         )
         Spacer(Modifier.height(HfSpace.Md))
-        Text(
+        FitFigure(
             text = deltaText(tax.realisedTotal, amountsHidden),
             modifier = Modifier.semantics {
                 contentDescription = if (amountsHidden) {
@@ -399,7 +394,10 @@ private fun RealisedLedger(
                 Hairline()
                 KeyValueRow(
                     label = "Taxable at slab",
-                    modifier = Modifier.padding(start = HfSpace.Lg),
+                    // subRow owns the indent + smaller label; the old
+                    // manual padding kept the full-size label, so the
+                    // breakdown read at the same weight as its parent.
+                    subRow = true,
                     value = tax.slabTaxableIncome.moneyText(hidden = amountsHidden),
                     valueColor = HfColors.Secondary,
                 )
@@ -408,7 +406,10 @@ private fun RealisedLedger(
                 Hairline()
                 KeyValueRow(
                     label = "Exempt (PPF)",
-                    modifier = Modifier.padding(start = HfSpace.Lg),
+                    // subRow owns the indent + smaller label; the old
+                    // manual padding kept the full-size label, so the
+                    // breakdown read at the same weight as its parent.
+                    subRow = true,
                     value = tax.exemptIncome.moneyText(hidden = amountsHidden),
                     valueColor = HfColors.Champagne,
                 )
@@ -416,8 +417,12 @@ private fun RealisedLedger(
             if (tax.conditionalIncome.signum() > 0) {
                 Hairline()
                 KeyValueRow(
+                    // ai-design-check-ignore-next-line sentence-case -- EPF/NPS are correct acronyms
                     label = "Conditional (EPF / NPS)",
-                    modifier = Modifier.padding(start = HfSpace.Lg),
+                    // subRow owns the indent + smaller label; the old
+                    // manual padding kept the full-size label, so the
+                    // breakdown read at the same weight as its parent.
+                    subRow = true,
                     value = tax.conditionalIncome.moneyText(hidden = amountsHidden),
                     valueColor = HfColors.Secondary,
                 )
@@ -426,7 +431,8 @@ private fun RealisedLedger(
         if (tax.estimatedKnownTax.signum() > 0) {
             Hairline()
             KeyValueRow(
-                label = "Estimated special-rate tax",
+                label = "Estimated tax",
+                supporting = "special-rate gains only",
                 value = tax.estimatedKnownTax.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.Ivory,
             )
@@ -439,7 +445,8 @@ private fun RealisedLedger(
         if (tax.carryForwardShortTermLoss.signum() > 0) {
             Hairline()
             KeyValueRow(
-                label = "Carry-forward short-term loss",
+                label = "Carry-forward loss",
+                supporting = "short-term",
                 value = tax.carryForwardShortTermLoss.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.LossRose,
             )
@@ -447,7 +454,8 @@ private fun RealisedLedger(
         if (tax.carryForwardLongTermLoss.signum() > 0) {
             Hairline()
             KeyValueRow(
-                label = "Carry-forward long-term loss",
+                label = "Carry-forward loss",
+                supporting = "long-term",
                 value = tax.carryForwardLongTermLoss.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.LossRose,
             )
@@ -545,20 +553,26 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
                 text = person.personName,
                 modifier = Modifier
                     .weight(1f)
-                    .alignByBaseline(),
+                    .alignByBaseline()
+                    .semantics { contentDescription = person.personName },
                 style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             person.maskedIdentifier?.let { masked ->
+                Spacer(Modifier.width(HfSpace.Sm))
                 Text(
                     text = masked,
                     modifier = Modifier.alignByBaseline(),
                     style = HfTextStyles.MonoCaption.copy(color = HfColors.MutedSlate),
                     textAlign = TextAlign.End,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
         Spacer(Modifier.height(HfSpace.Sm))
-        Text(
+        FitFigure(
             text = estimate.exemptionHeadroom.moneyText(hidden = amountsHidden),
             modifier = Modifier.semantics {
                 contentDescription = if (amountsHidden) {
@@ -623,12 +637,17 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
                     .weight(1f)
                     .alignByBaseline(),
                 style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.width(HfSpace.Sm))
             Text(
                 text = "of ${estimate.exemptionLimit.moneyText(hidden = amountsHidden)}",
                 modifier = Modifier.alignByBaseline(),
                 style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                 textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -645,8 +664,10 @@ private fun HarvestingLedger(
     SectionCard(
         modifier = modifier,
         contentPadding = PaddingValues(
-            horizontal = HfSpace.CardPadding,
-            vertical = HfSpace.Xl,
+            start = HfSpace.CardPadding,
+            end = HfSpace.CardPadding,
+            top = HfSpace.Xl,
+            bottom = HfSpace.Xs,
         ),
     ) {
         SectionTitle("Harvesting candidates")
@@ -760,6 +781,10 @@ private fun CandidateRow(
                     .weight(1f)
                     .alignByBaseline(),
                 style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                // Two lines for a long scheme name, then ellipsis;
+                // the full name is in the merged spoken description.
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(HfSpace.Lg))
             Text(
@@ -767,6 +792,8 @@ private fun CandidateRow(
                 modifier = Modifier.alignByBaseline(),
                 style = HfTextStyles.Figure.copy(color = figureColor),
                 textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Spacer(Modifier.height(HfSpace.Xs))
@@ -790,6 +817,151 @@ private fun EmptyNote(title: String, body: String) {
         Text(
             text = body,
             style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+        )
+    }
+}
+
+/** FY pill + menu. The year never wraps or clips inside the pill. */
+@Composable
+private fun FySelector(
+    financialYear: FiscalYear,
+    years: List<FiscalYear>,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
+    onSelect: (FiscalYear) -> Unit,
+) {
+    Box {
+        Row(
+            modifier = Modifier
+                .heightIn(min = HfShape.MinTouchTarget)
+                .clip(RoundedCornerShape(HfShape.ControlRadius))
+                .background(HfColors.Raised)
+                .border(
+                    1.dp,
+                    HfColors.Hairline,
+                    RoundedCornerShape(HfShape.ControlRadius),
+                )
+                .clickable(role = Role.Button) { onMenuOpenChange(true) }
+                .semantics {
+                    contentDescription =
+                        "Financial year FY ${financialYear.label}, change"
+                }
+                .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "FY ${financialYear.label.replace("-", "–")}",
+                style = HfTextStyles.FigureSmall.copy(color = HfColors.Ivory),
+                maxLines = 1,
+                softWrap = false,
+            )
+            Spacer(Modifier.width(HfSpace.Sm))
+            HfIcon(
+                icon = HfIcons.chevronDown,
+                contentDescription = null,
+                tint = HfColors.Secondary,
+            )
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { onMenuOpenChange(false) },
+            modifier = Modifier
+                .clip(RoundedCornerShape(HfShape.CardRadius))
+                .background(HfColors.Higher)
+                .border(
+                    1.dp,
+                    HfColors.Hairline,
+                    RoundedCornerShape(HfShape.CardRadius),
+                ),
+        ) {
+            years.forEach { year ->
+                val selected = year == financialYear
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "FY ${year.label.replace("-", "–")}",
+                            style = HfTextStyles.FigureSmall.copy(
+                                color = if (selected) {
+                                    HfColors.Champagne
+                                } else {
+                                    HfColors.Ivory
+                                },
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
+                    trailingIcon = if (selected) {
+                        {
+                            HfIcon(
+                                icon = HfIcons.check,
+                                contentDescription = null,
+                                tint = HfColors.Champagne,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        onSelect(year)
+                        onMenuOpenChange(false)
+                    },
+                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
+                    contentPadding = PaddingValues(
+                        horizontal = HfSpace.Lg,
+                        vertical = HfSpace.Md,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Hero figure that never wraps mid-number and never leaves the card:
+ * measured at the token size, scaled down only when the figure itself
+ * (e.g. ₹12,34,56,789 at 320dp / font_scale 1.3) is wider than the
+ * card's inner width. Normal figures render at the exact token size.
+ * TODO(coordinator): hoist to Components.kt; duplicated per stream file.
+ */
+@Composable
+private fun FitFigure(
+    text: String,
+    style: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val measurer = rememberTextMeasurer()
+        val maxWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        val measuredWidth = remember(text, style, maxWidthPx) {
+            measurer.measure(
+                text = AnnotatedString(text),
+                style = style,
+                softWrap = false,
+                maxLines = 1,
+            ).size.width
+        }
+        val scale = if (measuredWidth > maxWidthPx && measuredWidth > 0) {
+            maxWidthPx / measuredWidth
+        } else {
+            1f
+        }
+        Text(
+            text = text,
+            style = if (scale < 1f) {
+                style.copy(
+                    fontSize = style.fontSize * scale,
+                    lineHeight = if (style.lineHeight.isSpecified) {
+                        style.lineHeight * scale
+                    } else {
+                        style.lineHeight
+                    },
+                )
+            } else {
+                style
+            },
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

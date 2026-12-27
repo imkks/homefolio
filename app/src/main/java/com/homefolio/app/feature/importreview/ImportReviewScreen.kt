@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.data.importing.NeedsReviewEdit
@@ -99,6 +102,7 @@ import com.homefolio.ingest.ExistingTransaction
  * single ledger card. New / duplicate / conflict read as quiet status
  * text on hairline rows, never as glowing pills or equal count cards.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImportReviewScreen(
     state: HomefolioStateHolder,
@@ -136,7 +140,7 @@ fun ImportReviewScreen(
             .fillMaxSize()
             .background(HfColors.Background),
     ) {
-        BackHeader(title = "Review import", onBack = onBack, trailingText = "Step 2 of 2")
+        BackHeader(title = "Review import", onBack = onBack, trailingText = "Step 2/2")
         Hairline()
 
         Column(
@@ -145,14 +149,15 @@ fun ImportReviewScreen(
                 .verticalScroll(rememberScrollState())
                 .hfEntrance()
                 .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
-            verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
+            // No spacedBy(SectionGap): SectionBlock owns its 28dp
+            // top gap; spacing here too made 56dp between sections.
         ) {
             when (importState.phase) {
                 ImportPhase.COMMITTED -> {
                     val result = importState.commitResult
                     val inserted = result?.inserted ?: 0
                     SectionCard {
-                        ArchMark(modifier = Modifier.size(36.dp))
+                        ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                         Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = "Import committed",
@@ -170,11 +175,14 @@ fun ImportReviewScreen(
                                 text = "$inserted",
                                 modifier = Modifier.alignBy(LastBaseline),
                                 style = HfTextStyles.FigureLarge.copy(color = HfColors.Champagne),
+                                softWrap = false,
                             )
                             Spacer(Modifier.width(HfSpace.Md))
                             Text(
                                 text = "transactions added\nto your ledger",
-                                modifier = Modifier.alignBy(LastBaseline),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .alignBy(LastBaseline),
                                 color = HfColors.Secondary,
                                 style = HfTextStyles.BodySmall,
                             )
@@ -228,11 +236,13 @@ fun ImportReviewScreen(
                         }
                     }
                     result?.reconciliation?.let { reconciliation ->
+                        Spacer(Modifier.height(HfSpace.SectionGap))
                         ReconciliationCard(
                             reconciliation = reconciliation,
                             amountsHidden = amountsHidden,
                         )
                     }
+                    Spacer(Modifier.height(HfSpace.SectionGap))
                     Column(
                         verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
                     ) {
@@ -251,7 +261,7 @@ fun ImportReviewScreen(
 
                 ImportPhase.UNDONE -> {
                     SectionCard {
-                        ArchMark(modifier = Modifier.size(36.dp))
+                        ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                         Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = "Import undone",
@@ -266,6 +276,7 @@ fun ImportReviewScreen(
                             style = HfTextStyles.BodySmall,
                         )
                     }
+                    Spacer(Modifier.height(HfSpace.SectionGap))
                     Column(
                         verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
                     ) {
@@ -287,7 +298,7 @@ fun ImportReviewScreen(
                     text = StatementIdentityResolver.sourceLabel(preview.source) +
                         " · Statement",
                     color = HfColors.Ivory,
-                    style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
+                    style = HfTextStyles.CardTitle,
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
@@ -295,6 +306,8 @@ fun ImportReviewScreen(
                     style = HfTextStyles.MonoCaption.copy(
                         color = HfColors.Secondary,
                     ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
@@ -339,9 +352,10 @@ fun ImportReviewScreen(
                         Text(
                             text = "${importState.commitCount}",
                             style = HfTextStyles.FigureLarge.copy(color = HfColors.Champagne),
+                            softWrap = false,
                         )
                     }
-                    ArchMark(modifier = Modifier.size(36.dp))
+                    ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                 }
                 Spacer(Modifier.height(HfSpace.Lg))
                 Hairline()
@@ -427,7 +441,9 @@ fun ImportReviewScreen(
                                     .weight(1f)
                                     .alignByBaseline(),
                                 color = HfColors.Ivory,
-                                style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
+                                style = HfTextStyles.CardTitle,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.width(HfSpace.Lg))
                             Text(
@@ -438,6 +454,7 @@ fun ImportReviewScreen(
                                     color = HfColors.Secondary,
                                 ),
                                 textAlign = TextAlign.End,
+                                softWrap = false,
                             )
                         }
                     }
@@ -498,9 +515,9 @@ fun ImportReviewScreen(
                                             .weight(1f)
                                             .alignByBaseline(),
                                         color = HfColors.Ivory,
-                                        style = HfTextStyles.CardTitle.copy(
-                                            fontWeight = FontWeight.Medium,
-                                        ),
+                                        style = HfTextStyles.CardTitle,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.width(HfSpace.Lg))
                                     Text(
@@ -509,6 +526,7 @@ fun ImportReviewScreen(
                                         modifier = Modifier.alignByBaseline(),
                                         style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                                         textAlign = TextAlign.End,
+                                        softWrap = false,
                                     )
                                 }
                                 Spacer(Modifier.height(HfSpace.Xs))
@@ -564,7 +582,9 @@ fun ImportReviewScreen(
                                     style = HfTextStyles.BodySmall,
                                 )
                                 Spacer(Modifier.height(HfSpace.Sm))
-                                Row(
+                                // FlowRow: three options overflow
+                                // 320dp at font scale 1.3 in a Row.
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
                                 ) {
                                     ApplyAllOption("Keep existing") {
@@ -691,6 +711,7 @@ fun ImportReviewScreen(
             }
 
             if (importState.message != null) {
+                Spacer(Modifier.height(HfSpace.SectionGap))
                 Text(
                     text = importState.message!!,
                     color = HfColors.LossRose,
@@ -783,7 +804,7 @@ private fun SummaryRow(
             Text(
                 text = label,
                 color = HfColors.Ivory,
-                style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
+                style = HfTextStyles.CardTitle,
             )
             Spacer(Modifier.height(HfSpace.Xs))
             Text(
@@ -798,6 +819,7 @@ private fun SummaryRow(
             modifier = Modifier.alignByBaseline(),
             style = HfTextStyles.SectionTitle.copy(color = countColor),
             textAlign = TextAlign.End,
+            softWrap = false,
         )
     }
 }
@@ -817,7 +839,9 @@ private fun DecisionOption(
             .background(if (selected) HfColors.Champagne else Color.Transparent)
             .selectable(selected = selected, role = Role.RadioButton) { onSelect() }
             .semantics { contentDescription = label }
-            .padding(horizontal = HfSpace.Md, vertical = HfSpace.Md),
+            // Xs horizontal: at 320dp/1.3 each segment is ~74dp;
+            // Md padding left "existing" breaking mid-word.
+            .padding(horizontal = HfSpace.Xs, vertical = HfSpace.Md),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -827,6 +851,8 @@ private fun DecisionOption(
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             ),
             textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -877,7 +903,9 @@ private fun TransactionRow(
                     .weight(1f)
                     .alignByBaseline(),
                 color = HfColors.Ivory,
-                style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
+                style = HfTextStyles.CardTitle,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(HfSpace.Lg))
             Text(
@@ -885,6 +913,7 @@ private fun TransactionRow(
                 modifier = Modifier.alignByBaseline(),
                 style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                 textAlign = TextAlign.End,
+                softWrap = false,
             )
         }
         Spacer(Modifier.height(HfSpace.Xs))
@@ -933,6 +962,7 @@ private fun ApplyAllOption(label: String, onClick: () -> Unit) {
             text = label,
             color = HfColors.Champagne,
             style = HfTextStyles.Label,
+            softWrap = false,
         )
     }
 }
@@ -968,7 +998,9 @@ private fun ConflictRowCard(
             text = tx.instrument.name ?: tx.instrument.symbol
                 ?: "Unknown instrument",
             color = HfColors.Ivory,
-            style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
+            style = HfTextStyles.CardTitle,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
@@ -1109,6 +1141,7 @@ private fun CompareRow(
             modifier = Modifier.alignByBaseline(),
             style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
             textAlign = TextAlign.End,
+            softWrap = false,
         )
     }
 }
@@ -1134,7 +1167,9 @@ private fun NeedsReviewCard(
                     text = tx.instrument.name ?: tx.instrument.symbol
                         ?: "Unknown instrument",
                     color = HfColors.Ivory,
-                    style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
+                    style = HfTextStyles.CardTitle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
@@ -1176,26 +1211,24 @@ private fun NeedsReviewCard(
                 keyboardType = KeyboardType.Number,
                 onValueChange = { onEdit(edit.copy(dateText = it)) },
             )
+            // Full-width stacked: half-width fields at 320dp/1.3
+            // show ~7 characters, hiding half of a large amount
+            // or quantity the person is meant to verify.
             Spacer(Modifier.height(HfSpace.Md))
-            Row(horizontalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
-                Box(modifier = Modifier.weight(1f)) {
-                    EditField(
-                        label = "Quantity",
-                        value = edit.quantityText,
-                        keyboardType = KeyboardType.Decimal,
-                        onValueChange = { onEdit(edit.copy(quantityText = it)) },
-                    )
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    EditField(
-                        label = "Amount (₹)",
-                        value = edit.amountText,
-                        keyboardType = KeyboardType.Decimal,
-                        masked = amountsHidden,
-                        onValueChange = { onEdit(edit.copy(amountText = it)) },
-                    )
-                }
-            }
+            EditField(
+                label = "Quantity",
+                value = edit.quantityText,
+                keyboardType = KeyboardType.Decimal,
+                onValueChange = { onEdit(edit.copy(quantityText = it)) },
+            )
+            Spacer(Modifier.height(HfSpace.Md))
+            EditField(
+                label = "Amount (₹)",
+                value = edit.amountText,
+                keyboardType = KeyboardType.Decimal,
+                masked = amountsHidden,
+                onValueChange = { onEdit(edit.copy(amountText = it)) },
+            )
             validation.errors.forEach { error ->
                 Spacer(Modifier.height(HfSpace.Sm))
                 Text(
@@ -1341,7 +1374,10 @@ private fun ReconciliationCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = HfSpace.Md)
+                    // End inset matches KeyValueRow's reserved chevron
+                    // slot (8 + 20) so this figure ends on the same
+                    // column as the totals above.
+                    .padding(top = HfSpace.Md, bottom = HfSpace.Md, end = 28.dp)
                     .semantics(mergeDescendants = true) {
                         contentDescription = "Difference, " +
                             if (amountsHidden) {
@@ -1357,7 +1393,8 @@ private fun ReconciliationCard(
                         .weight(1f)
                         .alignByBaseline(),
                     color = HfColors.Ivory,
-                    style = HfTextStyles.Label,
+                    // Body to match the KeyValueRow totals above.
+                    style = HfTextStyles.Body,
                 )
                 Spacer(Modifier.width(HfSpace.Lg))
                 Text(
@@ -1372,6 +1409,7 @@ private fun ReconciliationCard(
                             HfColors.Champagne
                         }),
                     textAlign = TextAlign.End,
+                    softWrap = false,
                 )
             }
             Text(
@@ -1396,7 +1434,8 @@ private fun ReconciliationCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = HfSpace.Md),
+                        // Same chevron-slot end inset as Difference.
+                        .padding(top = HfSpace.Md, bottom = HfSpace.Md, end = 28.dp),
                 ) {
                     Row {
                         Text(
@@ -1405,7 +1444,9 @@ private fun ReconciliationCard(
                                 .weight(1f)
                                 .alignByBaseline(),
                             color = HfColors.Ivory,
-                            style = HfTextStyles.Label,
+                            style = HfTextStyles.Body,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.width(HfSpace.Lg))
                         Text(
@@ -1414,6 +1455,7 @@ private fun ReconciliationCard(
                             modifier = Modifier.alignByBaseline(),
                             style = HfTextStyles.Figure.copy(color = HfColors.LossRose),
                             textAlign = TextAlign.End,
+                            softWrap = false,
                         )
                     }
                     Spacer(Modifier.height(HfSpace.Xs))

@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -478,7 +479,7 @@ private fun ExportDialog(
     HfDialog(
         onDismissRequest = onDismiss,
         title = "Backup password",
-        confirmText = if (busy) "Working…" else "Save file",
+        confirmText = if (busy) "Working…" else "Save",
         onConfirm = { validated(onSave) },
         confirmEnabled = !busy,
     ) {
@@ -521,7 +522,7 @@ private fun RestorePasswordDialog(
     HfDialog(
         onDismissRequest = onDismiss,
         title = "Open backup",
-        confirmText = if (busy) "Opening…" else "Open backup",
+        confirmText = if (busy) "Opening…" else "Open",
         onConfirm = {
             if (password.isEmpty()) {
                 error = "Enter the backup password."
@@ -576,8 +577,8 @@ private fun RestorePreviewDialog(
         title = "Restore this backup",
         confirmText = when {
             busy -> "Restoring…"
-            mode == RestoreMode.REPLACE -> "Replace everything"
-            else -> "Merge backup"
+            mode == RestoreMode.REPLACE -> "Replace"
+            else -> "Merge"
         },
         onConfirm = { onRestore(mode) },
         confirmEnabled = !busy,
@@ -644,15 +645,19 @@ private fun ModeRow(
         verticalAlignment = Alignment.Top,
     ) {
         // Slot is one Label line tall so the 20dp radio circle centres
-        // on the title's first line; the button's 48dp target overflows
-        // the slot, and the whole row is selectable regardless.
+        // on the title's first line at any font scale. The row itself is
+        // the selectable radio target, so the button takes no clicks of
+        // its own (one focus stop, not two).
+        val labelLineHeight = with(LocalDensity.current) {
+            HfTextStyles.Label.lineHeight.toDp()
+        }
         Box(
-            modifier = Modifier.size(width = 24.dp, height = 18.dp),
+            modifier = Modifier.size(width = 24.dp, height = labelLineHeight),
             contentAlignment = Alignment.Center,
         ) {
             RadioButton(
                 selected = selected,
-                onClick = onSelect,
+                onClick = null,
                 colors = RadioButtonDefaults.colors(
                     selectedColor = HfColors.Champagne,
                     unselectedColor = HfColors.MutedSlate,

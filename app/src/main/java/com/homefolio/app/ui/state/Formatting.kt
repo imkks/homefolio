@@ -53,14 +53,18 @@ fun BigDecimal?.percentPointsText(hidden: Boolean = false, decimals: Int = 1): S
         scaled.signum() < 0 -> "−"
         else -> ""
     }
+    // Bounded width like Money.formatSignedPercent: absurd magnitudes
+    // cap instead of pushing figure columns apart.
+    if (scaled.abs() > BigDecimal("9999.9")) return ">$sign" + "9,999.9%"
     return "$sign${scaled.abs().toPlainString()}%"
 }
 
 /** Percent points as Double (XIRR); null -> "—", never a fabricated 0%. */
 fun Double?.percentText(hidden: Boolean = false, suffix: String = ""): String {
     if (hidden) return "•••••"
-    if (this == null) return UNKNOWN_VALUE
+    if (this == null || !isFinite()) return UNKNOWN_VALUE
     val sign = if (this > 0) "+" else if (this < 0) "−" else ""
+    if (abs(this) > 9999.9) return ">$sign" + "9,999.9%$suffix"
     return "$sign${"%.1f".format(Locale.ENGLISH, abs(this))}%$suffix"
 }
 

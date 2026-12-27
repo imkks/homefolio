@@ -2,6 +2,7 @@ package com.homefolio.app.feature.detail
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,14 +26,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import com.homefolio.app.feature.manual.TransactionFormDialog
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.DeltaText
@@ -50,8 +55,8 @@ import com.homefolio.app.ui.components.LineChart
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.RangeSelector
 import com.homefolio.app.ui.components.SecondaryButton
-import com.homefolio.app.ui.components.SectionBlock
 import com.homefolio.app.ui.components.SectionCard
+import com.homefolio.app.ui.components.SectionTitle
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.dateShortText
 import com.homefolio.app.ui.state.dateText
@@ -164,38 +169,47 @@ fun HoldingDetailScreen(
 
         BackHeader(title = row.name, onBack = onBack)
         // Owner · masked identifier · type · account, codes in mono.
-        // Indent aligns with the title, past the back button.
+        // Indent aligns with the title, past the back button. Capped at
+        // two lines: a 60-char institution + long folio/symbol must not
+        // push the hero down the screen or break a code mid-token; the
+        // full line stays available to screen readers.
+        val subtitle = buildAnnotatedString {
+            append(row.personName ?: "Family")
+            if (row.maskedIdentifier != null) {
+                append(" · ")
+                withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
+                    append(row.maskedIdentifier)
+                }
+            }
+            append(" · ")
+            append(row.assetClass.label())
+            detail.account?.institution?.let { append(" · $it") }
+            detail.instrument?.symbol?.let { symbol ->
+                append(" · ")
+                withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
+                    append(symbol)
+                }
+            }
+            detail.instrument?.schemeCode?.let { schemeCode ->
+                append(" · Scheme ")
+                withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
+                    append(schemeCode)
+                }
+            }
+        }
         Text(
-            text = buildAnnotatedString {
-                append("${row.personName ?: "Family"} ")
-                if (row.maskedIdentifier != null) {
-                    withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
-                        append(row.maskedIdentifier)
-                    }
-                    append(" · ")
-                }
-                append(row.assetClass.label())
-                detail.account?.institution?.let { append(" · $it") }
-                detail.instrument?.symbol?.let { symbol ->
-                    append(" · ")
-                    withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
-                        append(symbol)
-                    }
-                }
-                detail.instrument?.schemeCode?.let { schemeCode ->
-                    append(" · Scheme ")
-                    withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
-                        append(schemeCode)
-                    }
-                }
-            },
-            modifier = Modifier.padding(
-                // Title edge: BackHeader's start pad + back-button target.
-                start = HfSpace.Sm + HfShape.MinTouchTarget,
-                end = HfShape.PageMargin,
-                bottom = HfSpace.Md,
-            ),
+            text = subtitle,
+            modifier = Modifier
+                .padding(
+                    // Title edge: BackHeader's start pad + back-button target.
+                    start = HfSpace.Sm + HfShape.MinTouchTarget,
+                    end = HfShape.PageMargin,
+                    bottom = HfSpace.Md,
+                )
+                .semantics { contentDescription = subtitle.text },
             style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         Hairline()
 
@@ -223,7 +237,7 @@ fun HoldingDetailScreen(
                     style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                 )
                 Spacer(Modifier.height(HfSpace.Sm))
-                Text(
+                FitFigure(
                     text = row.marketValue.moneyText(hidden = amountsHidden),
                     modifier = Modifier.semantics {
                         contentDescription = if (amountsHidden) {
@@ -308,13 +322,19 @@ fun HoldingDetailScreen(
                 )
                 Hairline()
                 KeyValueRow(
-                    label = buildString {
-                        append(if (row.assetClass == AssetClass.MUTUAL_FUND) "NAV" else "Price")
-                        if (row.currentPrice != null && !amountsHidden) {
-                            val priceDate = data.prices[row.instrumentId]?.asOfDate
-                                ?: familySnapshot.asOf
-                            append(" · as of ${priceDate.dateShortText()}")
-                        }
+                    label = if (row.assetClass == AssetClass.MUTUAL_FUND) {
+                        "NAV"
+                    } else {
+                        "Price"
+                    },
+                    // Date under the label, not in it: a long label is
+                    // crushed to a few dp beside a crore-scale figure.
+                    supporting = if (row.currentPrice != null && !amountsHidden) {
+                        val priceDate = data.prices[row.instrumentId]?.asOfDate
+                            ?: familySnapshot.asOf
+                        "as of ${priceDate.dateShortText()}"
+                    } else {
+                        null
                     },
                     value = row.currentPrice.moneyText(hidden = amountsHidden, decimals = 2),
                 )
@@ -332,10 +352,11 @@ fun HoldingDetailScreen(
                     )
                     Hairline()
                     KeyValueRow(
-                        label = if (realisedGain == null && !amountsHidden) {
-                            "Realised gain — unknown, cost or proceeds missing"
+                        label = "Realised gain",
+                        supporting = if (realisedGain == null && !amountsHidden) {
+                            "Unknown — cost or proceeds missing"
                         } else {
-                            "Realised gain"
+                            null
                         },
                         value = when {
                             amountsHidden || realisedGain == null ->
@@ -355,11 +376,9 @@ fun HoldingDetailScreen(
                     )
                     Hairline()
                     KeyValueRow(
-                        label = buildString {
-                            append("Quantity sold")
-                            closed.lastSellDate?.let {
-                                append(" · last sold ${it.dateShortText()}")
-                            }
+                        label = "Quantity sold",
+                        supporting = closed.lastSellDate?.let {
+                            "last sold ${it.dateShortText()}"
                         },
                         value = if (amountsHidden) {
                             "•••••"
@@ -396,26 +415,30 @@ fun HoldingDetailScreen(
             )
 
             if (detail.lots.isNotEmpty()) {
-                SectionBlock(title = "Lots, oldest first") {
+                // Not SectionBlock: the parent already spaces sections by
+                // SectionGap, and SectionBlock adds its own — that was
+                // 56dp above this title vs 28dp above every other section.
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+                    SectionTitle("Lots, oldest first")
                     SectionCard(
                         contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
                     ) {
-                        LotHeaderRow(
-                            quantityLabel = if (row.assetClass == AssetClass.MUTUAL_FUND) {
-                                "Units"
-                            } else {
-                                "Quantity"
-                            },
-                        )
-                        detail.lots.forEach { lot ->
+                        detail.lots.forEachIndexed { index, lot ->
                             val term = termLabel(lot.acquiredDate, effectiveAsOf, resolvedTaxClass)
-                            Hairline()
+                            if (index > 0) Hairline()
                             LotRow(
                                 acquiredText = lot.acquiredDate.dateText(),
                                 quantityText = if (amountsHidden) {
                                     "•••••"
                                 } else {
                                     lot.quantityRemaining.quantityText()
+                                },
+                                quantitySuffix = if (row.assetClass ==
+                                    AssetClass.MUTUAL_FUND
+                                ) {
+                                    " units"
+                                } else {
+                                    ""
                                 },
                                 costText = lot.totalCostRemaining.moneyText(
                                     hidden = amountsHidden,
@@ -436,62 +459,77 @@ fun HoldingDetailScreen(
             }
 
             if (detail.events.isNotEmpty()) {
-                SectionBlock(
-                    title = if (showAllEvents) "All events" else "Recent events",
-                ) {
-                SectionCard(
-                    contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Xs),
-                ) {
-                    val displayed = if (showAllEvents) detail.events else detail.events.take(10)
-                    displayed.forEachIndexed { index, event ->
-                        if (index > 0) Hairline()
-                        EventRow(
-                            label = eventLabel(event),
-                            dateText = event.meta.businessDate.dateText(),
-                            amountText = eventRatioText(event)
-                                ?: eventAmount(event)
-                                    .signedMoneyText(hidden = amountsHidden),
-                            amountColor = when {
-                                eventRatioText(event) != null -> HfColors.Ivory
-                                eventAmount(event) == null -> HfColors.MutedSlate
-                                eventAmount(event)!!.signum() < 0 -> HfColors.LossRose
-                                else -> HfColors.Champagne
-                            },
-                            amountSpoken = when {
-                                eventRatioText(event) != null ->
-                                    "${eventLabel(event)}, quantity adjusted, " +
-                                        "total cost unchanged"
-                                amountsHidden -> "amount hidden"
-                                else -> "${eventLabel(event)} " +
-                                    eventAmount(event).signedMoneyText()
-                            },
-                            canEdit = event is Buy || event is Sell ||
-                                event is OpeningLot,
-                            onEdit = { editingEvent = event },
-                            onRemove = { deletingEvent = event },
-                        )
-                    }
-                    if (detail.events.size > 10) {
-                        Hairline()
-                        TextButton(
-                            onClick = { showAllEvents = !showAllEvents },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = HfShape.MinTouchTarget),
-                        ) {
-                            Text(
-                                text = if (showAllEvents) {
-                                    "Show fewer events"
-                                } else {
-                                    "Show all ${detail.events.size} events"
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+                    SectionTitle(
+                        if (showAllEvents) "All events" else "Recent events",
+                    )
+                    SectionCard(
+                        contentPadding = PaddingValues(
+                            horizontal = HfSpace.Xl,
+                            vertical = HfSpace.Xs,
+                        ),
+                    ) {
+                        val displayed =
+                            if (showAllEvents) detail.events else detail.events.take(10)
+                        displayed.forEachIndexed { index, event ->
+                            if (index > 0) Hairline()
+                            EventRow(
+                                label = eventLabel(event),
+                                dateText = event.meta.businessDate.dateText(),
+                                amountText = eventRatioText(event)
+                                    ?: eventAmount(event)
+                                        .signedMoneyText(hidden = amountsHidden),
+                                amountColor = when {
+                                    eventRatioText(event) != null -> HfColors.Ivory
+                                    eventAmount(event) == null -> HfColors.MutedSlate
+                                    eventAmount(event)!!.signum() < 0 -> HfColors.LossRose
+                                    else -> HfColors.Champagne
                                 },
-                                style = HfTextStyles.Label.copy(
-                                    color = HfColors.Champagne,
-                                ),
+                                amountSpoken = when {
+                                    eventRatioText(event) != null ->
+                                        "${eventLabel(event)}, quantity adjusted, " +
+                                            "total cost unchanged"
+                                    amountsHidden -> "amount hidden"
+                                    else -> "${eventLabel(event)} " +
+                                        eventAmount(event).signedMoneyText()
+                                },
+                                canEdit = event is Buy || event is Sell ||
+                                    event is OpeningLot,
+                                onEdit = { editingEvent = event },
+                                onRemove = { deletingEvent = event },
                             )
                         }
+                        if (detail.events.size > 10) {
+                            Hairline()
+                            TextButton(
+                                onClick = { showAllEvents = !showAllEvents },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = HfShape.MinTouchTarget),
+                                // Ledger edge, not centred: the action
+                                // starts where every label starts.
+                                contentPadding = PaddingValues(
+                                    horizontal = 0.dp,
+                                    vertical = HfSpace.Sm,
+                                ),
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = if (showAllEvents) {
+                                            "Show fewer events"
+                                        } else {
+                                            "Show all ${detail.events.size} events"
+                                        },
+                                        style = HfTextStyles.Label.copy(
+                                            color = HfColors.Champagne,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
                 }
             }
 
@@ -667,29 +705,26 @@ fun HoldingDetailScreen(
                 } else {
                     detail.events.take(10).forEachIndexed { index, event ->
                         if (index > 0) Hairline()
-                        Row(
+                        // Source under the date, not in a right column:
+                        // "entered manually" beside the date crushed the
+                        // date column until it wrapped mid-date at 320dp.
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = HfSpace.Md),
-                            verticalAlignment = Alignment.Top,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = eventLabel(event),
-                                    style = HfTextStyles.Label.copy(color = HfColors.Ivory),
-                                )
-                                Text(
-                                    text = event.meta.businessDate.dateText(),
-                                    style = HfTextStyles.Caption.copy(
-                                        color = HfColors.MutedSlate,
-                                    ),
-                                )
-                            }
-                            Spacer(Modifier.width(HfSpace.Lg))
                             Text(
-                                text = sourceLabel(event),
-                                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                                textAlign = TextAlign.End,
+                                text = eventLabel(event),
+                                style = HfTextStyles.Label.copy(color = HfColors.Ivory),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${event.meta.businessDate.dateText()} · " +
+                                    sourceLabel(event),
+                                style = HfTextStyles.Caption.copy(
+                                    color = HfColors.MutedSlate,
+                                ),
                             )
                         }
                     }
@@ -705,28 +740,18 @@ fun HoldingDetailScreen(
     }
 }
 
-/** FIFO lot table header, sentence case, same columns as [LotRow]. */
-@Composable
-private fun LotHeaderRow(quantityLabel: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = HfSpace.Md),
-    ) {
-        LotCell(text = "Bought", weight = 1.2f, header = true)
-        Spacer(Modifier.width(HfSpace.Sm))
-        LotCell(text = quantityLabel, weight = 0.9f, header = true, end = true)
-        Spacer(Modifier.width(HfSpace.Sm))
-        LotCell(text = "Cost", weight = 1.1f, header = true, end = true)
-        Spacer(Modifier.width(HfSpace.Sm))
-        LotCell(text = "Term", weight = 0.9f, header = true, end = true)
-    }
-}
-
+/**
+ * One FIFO lot as a ledger row, not a 4-column table: at 320dp the old
+ * weighted columns gave Cost ~58dp, so ₹98,76,543 wrapped mid-number
+ * (and the date and quantity wrapped too) even at font_scale 1.0.
+ * Date leads, quantity · term sit under it, cost is the one figure on
+ * the right and never wraps.
+ */
 @Composable
 private fun LotRow(
     acquiredText: String,
     quantityText: String,
+    quantitySuffix: String,
     costText: String,
     termText: String,
     spoken: String,
@@ -736,52 +761,56 @@ private fun LotRow(
             .fillMaxWidth()
             .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) { contentDescription = spoken },
-        verticalAlignment = Alignment.Top,
     ) {
-        LotCell(text = acquiredText, weight = 1.2f)
-        Spacer(Modifier.width(HfSpace.Sm))
-        LotCell(text = quantityText, weight = 0.9f, end = true)
-        Spacer(Modifier.width(HfSpace.Sm))
-        LotCell(text = costText, weight = 1.1f, end = true, strong = true)
-        Spacer(Modifier.width(HfSpace.Sm))
-        LotCell(
-            text = termText,
-            weight = 0.9f,
-            end = true,
-            color = if (termText == "long-term") {
-                HfColors.Champagne
-            } else {
-                HfColors.Secondary
-            },
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .alignByBaseline(),
+        ) {
+            Text(
+                text = acquiredText,
+                style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(HfSpace.Xs))
+            Text(
+                text = buildAnnotatedString {
+                    append("$quantityText$quantitySuffix · ")
+                    withStyle(
+                        HfTextStyles.Caption.copy(
+                            color = if (termText == "long-term") {
+                                HfColors.Champagne
+                            } else {
+                                HfColors.Secondary
+                            },
+                        ).toSpanStyle(),
+                    ) {
+                        append(termText)
+                    }
+                },
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+            )
+        }
+        Spacer(Modifier.width(HfSpace.Lg))
+        Text(
+            text = costText,
+            modifier = Modifier.alignByBaseline(),
+            style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
 
-/** One table cell; figures tabular, text wraps at large font sizes. */
-@Composable
-private fun androidx.compose.foundation.layout.RowScope.LotCell(
-    text: String,
-    weight: Float,
-    header: Boolean = false,
-    end: Boolean = false,
-    strong: Boolean = false,
-    color: androidx.compose.ui.graphics.Color =
-        if (header) HfColors.MutedSlate else HfColors.Ivory,
-) {
-    Text(
-        text = text,
-        modifier = Modifier
-            .weight(weight)
-            .alignByBaseline(),
-        style = (if (header) HfTextStyles.Caption else HfTextStyles.BodySmall).copy(
-            color = color,
-            fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal,
-        ),
-        textAlign = if (end) TextAlign.End else TextAlign.Start,
-    )
-}
-
-/** One ledger event with its quiet edit/remove actions. */
+/**
+ * One ledger event with its quiet edit/remove actions. The date shares
+ * the actions row: it used to sit in the label column, so a crore-scale
+ * amount squeezed that column until the date wrapped mid-date, and the
+ * separate 48dp actions row made every event ~110dp tall with 16dp
+ * above the hairline and 4dp below it.
+ */
 @Composable
 private fun EventRow(
     label: String,
@@ -793,27 +822,21 @@ private fun EventRow(
     onEdit: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = HfSpace.Lg),
-        ) {
-            Column(
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = HfSpace.Md),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = label,
                 modifier = Modifier
                     .weight(1f)
                     .alignByBaseline(),
-            ) {
-                Text(
-                    text = label,
-                    style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
-                )
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = dateText,
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                )
-            }
+                style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.width(HfSpace.Lg))
             Text(
                 text = amountText,
@@ -822,22 +845,35 @@ private fun EventRow(
                     .semantics { contentDescription = amountSpoken },
                 style = HfTextStyles.Figure.copy(color = amountColor),
                 textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Text(
+                text = dateText,
+                modifier = Modifier.weight(1f),
+                style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (canEdit) {
                 TextButton(
                     onClick = onEdit,
                     modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                    contentPadding = PaddingValues(horizontal = HfSpace.Md, vertical = HfSpace.Sm),
+                    contentPadding = PaddingValues(
+                        horizontal = HfSpace.Md,
+                        vertical = HfSpace.Sm,
+                    ),
                 ) {
                     Text(
                         text = "Edit",
                         style = HfTextStyles.Label.copy(color = HfColors.Secondary),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -855,13 +891,13 @@ private fun EventRow(
                 Text(
                     text = "Remove",
                     style = HfTextStyles.Label.copy(color = HfColors.LossRose),
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
-        Spacer(Modifier.height(HfSpace.Xs))
     }
 }
-
 
 internal fun termLabel(
     acquiredDate: LocalDate?,
@@ -924,4 +960,53 @@ private fun sourceLabel(event: LedgerEvent): String = when (event.meta.source.na
     "MANUAL" -> "entered manually"
     "FEED" -> "price feed"
     else -> "sample / system"
+}
+
+/**
+ * Hero figure that never wraps mid-number and never leaves the card:
+ * measured at the token size, scaled down only when the figure itself
+ * (e.g. ₹12,34,56,789 at 320dp / font_scale 1.3) is wider than the
+ * card's inner width. Normal figures render at the exact token size.
+ * TODO(coordinator): hoist to Components.kt; duplicated per stream file.
+ */
+@Composable
+private fun FitFigure(
+    text: String,
+    style: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val measurer = rememberTextMeasurer()
+        val maxWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        val measuredWidth = remember(text, style, maxWidthPx) {
+            measurer.measure(
+                text = AnnotatedString(text),
+                style = style,
+                softWrap = false,
+                maxLines = 1,
+            ).size.width
+        }
+        val scale = if (measuredWidth > maxWidthPx && measuredWidth > 0) {
+            maxWidthPx / measuredWidth
+        } else {
+            1f
+        }
+        Text(
+            text = text,
+            style = if (scale < 1f) {
+                style.copy(
+                    fontSize = style.fontSize * scale,
+                    lineHeight = if (style.lineHeight.isSpecified) {
+                        style.lineHeight * scale
+                    } else {
+                        style.lineHeight
+                    },
+                )
+            } else {
+                style
+            },
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }

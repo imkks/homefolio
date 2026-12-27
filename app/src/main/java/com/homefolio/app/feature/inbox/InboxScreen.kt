@@ -36,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.data.importing.StatementIdentityResolver
@@ -111,7 +111,7 @@ fun StatementImportHost(
         HfDialog(
             onDismissRequest = { state.cancelPasswordPrompt() },
             title = "Statement password",
-            confirmText = if (current.busy) "Opening…" else "Open statement",
+            confirmText = if (current.busy) "Opening…" else "Open",
             onConfirm = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 state.submitImportPassword(
@@ -123,13 +123,25 @@ fun StatementImportHost(
             confirmEnabled = password.isNotEmpty() && !current.busy,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
-                Text(
-                    text = "${current.fileName} is password-protected. " +
-                        "The password is used on this phone only and " +
-                        "never leaves it.",
-                    color = HfColors.Secondary,
-                    style = HfTextStyles.BodySmall,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Xs)) {
+                    // A 60+ char statement filename gets its own line,
+                    // middle-ellipsised so the extension survives; it
+                    // must not break mid-token inside the sentence.
+                    Text(
+                        text = current.fileName,
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.MonoCaption,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "This statement is password-protected. " +
+                            "The password is used on this phone only and " +
+                            "never leaves it.",
+                        color = HfColors.Secondary,
+                        style = HfTextStyles.BodySmall,
+                    )
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
                     Text(
                         text = "PDF password",
@@ -246,10 +258,9 @@ fun InboxScreen(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
-                verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
             ) {
                 HeroCard(modifier = Modifier.hfEntrance()) {
-                    ArchMark(modifier = Modifier.size(36.dp))
+                    ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                     Spacer(Modifier.height(HfSpace.Lg))
                     Text(
                         text = "Import a statement",
@@ -280,6 +291,7 @@ fun InboxScreen(
                 if (importState.message != null &&
                     importState.phase != ImportPhase.PREVIEW
                 ) {
+                    Spacer(Modifier.height(HfSpace.SectionGap))
                     SectionCard(modifier = Modifier.hfEntrance(delayMillis = 40)) {
                         Text(
                             text = importState.message!!,
@@ -298,7 +310,7 @@ fun InboxScreen(
                                 .padding(vertical = HfSpace.Xxl),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            ArchMark(modifier = Modifier.size(44.dp))
+                            ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                             Spacer(Modifier.height(HfSpace.Lg))
                             Text(
                                 text = "No imports yet",
@@ -330,7 +342,10 @@ fun InboxScreen(
                             ),
                         ) {
                             // Summary figure: what imports have added so far.
-                            Row(
+                            // Caption under the figure, one left edge:
+                            // a side caption wraps against a large
+                            // count and drags the baseline with it.
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = HfSpace.Md)
@@ -340,30 +355,23 @@ fun InboxScreen(
                                             "${committed.size} committed imports"
                                     },
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .alignBy(LastBaseline),
-                                ) {
-                                    Text(
-                                        text = "Transactions added",
-                                        color = HfColors.MutedSlate,
-                                        style = HfTextStyles.BodySmall,
-                                    )
-                                    Spacer(Modifier.height(HfSpace.Xs))
-                                    Text(
-                                        text = "$addedTotal",
-                                        style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
-                                    )
-                                }
-                                Spacer(Modifier.width(HfSpace.Lg))
+                                Text(
+                                    text = "Transactions added",
+                                    color = HfColors.MutedSlate,
+                                    style = HfTextStyles.BodySmall,
+                                )
+                                Spacer(Modifier.height(HfSpace.Xs))
+                                Text(
+                                    text = "$addedTotal",
+                                    style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
+                                    softWrap = false,
+                                )
+                                Spacer(Modifier.height(HfSpace.Xs))
                                 Text(
                                     text = "from ${committed.size} committed " +
                                         if (committed.size == 1) "import" else "imports",
-                                    modifier = Modifier.alignBy(LastBaseline),
                                     color = HfColors.Secondary,
                                     style = HfTextStyles.BodySmall,
-                                    textAlign = TextAlign.End,
                                 )
                             }
                             batches.forEach { batch ->
@@ -422,7 +430,9 @@ private fun ImportHistoryRow(
             Text(
                 text = batch.fileName ?: "$sourceLabel statement",
                 color = HfColors.Ivory,
-                style = HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Medium),
+                style = HfTextStyles.CardTitle,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(HfSpace.Xs))
             Text(
@@ -467,6 +477,7 @@ private fun ImportHistoryRow(
             Text(
                 text = "Undo",
                 modifier = Modifier
+                    .width(56.dp)
                     .alignByBaseline()
                     .clip(RoundedCornerShape(HfShape.ControlRadius))
                     .clickable(role = Role.Button, enabled = !busy) { onUndo() }
@@ -482,11 +493,14 @@ private fun ImportHistoryRow(
                     ),
                 color = if (busy) HfColors.MutedSlate else HfColors.LossRose,
                 style = HfTextStyles.Label,
+                textAlign = TextAlign.End,
+                softWrap = false,
             )
         } else {
-            // Same slot Undo occupies, so the column wrap point is
-            // identical whatever the status.
-            Spacer(Modifier.width(48.dp))
+            // Same 56dp slot Undo occupies (its width is fixed
+            // above), so the column wrap point is identical
+            // whatever the status or font scale.
+            Spacer(Modifier.width(56.dp))
         }
     }
 }

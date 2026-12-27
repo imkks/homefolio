@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -106,27 +108,14 @@ fun HoldingTaxSection(
                 classSourceLabel(resolved.classSource),
                 resolved.classNote,
             ).joinToString(" ")
-            Column(
-                modifier = Modifier.semantics(mergeDescendants = true) {
-                    contentDescription = listOf(
-                        "Tax class",
-                        taxClassLabel(resolved.taxAssetClass),
-                        classNote,
-                    ).filter { it.isNotBlank() }.joinToString(". ")
-                },
-            ) {
-                KeyValueRow(
-                    label = "Tax class",
-                    value = taxClassLabel(resolved.taxAssetClass),
-                )
-                if (classNote.isNotBlank()) {
-                    Text(
-                        text = classNote,
-                        modifier = Modifier.padding(bottom = HfSpace.Md),
-                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                    )
-                }
-            }
+            // Stacked, not a ledger row: "Specified fund (mostly debt)"
+            // in the figure column wrapped right-aligned over 2-3 lines
+            // and crushed the label at 320dp / font_scale 1.3.
+            StackedFact(
+                label = "Tax class",
+                value = taxClassLabel(resolved.taxAssetClass),
+                note = classNote.ifBlank { null },
+            )
             if (instrument.assetClass == AssetClass.EQUITY ||
                 instrument.assetClass == AssetClass.MUTUAL_FUND
             ) {
@@ -171,18 +160,9 @@ fun HoldingTaxSection(
                 )
                 val sttNote = "111A/112A rates need STT paid. Change this if you bought " +
                     "off-market, by gift, or in an IPO allotment."
-                Column(
-                    modifier = Modifier.semantics(mergeDescendants = true) {
-                        contentDescription = "STT. $sttValue. $sttNote"
-                    },
-                ) {
-                    KeyValueRow(label = "STT", value = sttValue)
-                    Text(
-                        text = sttNote,
-                        modifier = Modifier.padding(bottom = HfSpace.Md),
-                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                    )
-                }
+                // Stacked for the same reason: "Buy paid · sell not
+                // paid (assumed)" is a sentence, not a figure.
+                StackedFact(label = "STT", value = sttValue, note = sttNote)
             }
             if (instrument.assetClass == AssetClass.SGB) {
                 Hairline()
@@ -229,6 +209,43 @@ fun HoldingTaxSection(
                 editing = false
             },
         )
+    }
+}
+
+/**
+ * A fact whose value is words, not a figure: label, value and note
+ * stacked on the one left edge at full card width, so the value wraps
+ * at spaces instead of being squeezed into the right figure column.
+ * Same 12dp vertical pitch as KeyValueRow.
+ */
+@Composable
+private fun StackedFact(label: String, value: String, note: String?) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = HfSpace.Md)
+            .semantics(mergeDescendants = true) {
+                contentDescription = listOfNotNull(label, value, note)
+                    .filter { it.isNotBlank() }
+                    .joinToString(". ")
+            },
+    ) {
+        Text(
+            text = label,
+            style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+        )
+        Spacer(Modifier.height(HfSpace.Xs))
+        Text(
+            text = value,
+            style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+        )
+        if (!note.isNullOrBlank()) {
+            Spacer(Modifier.height(HfSpace.Xs))
+            Text(
+                text = note,
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+            )
+        }
     }
 }
 
@@ -446,6 +463,9 @@ private fun <T> ChoiceGroup(
                 }
                 Text(
                     text = label,
+                    // Weight so a long option wraps inside the row
+                    // instead of squeezing the radio circle.
+                    modifier = Modifier.weight(1f),
                     style = HfTextStyles.BodySmall.copy(
                         color = if (isSelected) HfColors.Ivory else HfColors.Secondary,
                         fontWeight = if (isSelected) {

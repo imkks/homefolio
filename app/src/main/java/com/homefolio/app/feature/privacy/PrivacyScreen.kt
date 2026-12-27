@@ -3,6 +3,7 @@ package com.homefolio.app.feature.privacy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.feature.backup.BackupSection
 import com.homefolio.app.feature.manual.FormField
@@ -153,6 +155,8 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                             color = HfColors.MutedSlate,
                             style = HfTextStyles.MonoCaption,
                             textAlign = TextAlign.End,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -162,7 +166,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = HfSpace.Xxl),
+                            .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Xxl),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         DoubleArchMark(
@@ -406,7 +410,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 BackupSection(state)
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 200)) {
                 SectionTitle("Your data")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -463,17 +467,22 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
         HfDialog(
             onDismissRequest = { exportPreview = null },
             title = "Ledger export (CSV)",
-            confirmText = "Share CSV",
+            confirmText = "Share",
             onConfirm = {
                 shareText(context, "Homefolio ledger export", csv)
                 exportPreview = null
             },
             dismissText = "Close",
         ) {
+            // CSV rows are single tokens per field: wrapping would split
+            // amounts and identifiers mid-value, so lines stay whole and
+            // scroll sideways instead.
             Text(
                 text = csv,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 color = HfColors.Secondary,
                 style = HfTextStyles.MonoCaption,
+                softWrap = false,
             )
         }
     }
@@ -586,6 +595,10 @@ private fun LogRow(source: String, time: String, detail: String) {
                     .alignByBaseline(),
                 color = HfColors.Ivory,
                 style = HfTextStyles.CardTitle,
+                // Longest source name wraps to 3 lines at 320dp/1.3 and
+                // pushes the detail down; two lines identify it.
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(HfSpace.Md))
             Text(
@@ -594,14 +607,29 @@ private fun LogRow(source: String, time: String, detail: String) {
                 color = HfColors.MutedSlate,
                 style = HfTextStyles.MonoCaption,
                 textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Spacer(Modifier.height(HfSpace.Xs))
+        // detail is "<identifiers> · received <bytes> bytes · <outcome>":
+        // sent and received get their own lines so a long identifier list
+        // never buries the outcome mid-paragraph.
+        val sent = detail.substringBefore(" · received ")
+        val received = detail.substringAfter(" · received ", "")
         Text(
-            text = "Sent: $detail",
+            text = "Sent: $sent",
             color = HfColors.Secondary,
             style = HfTextStyles.MonoCaption,
         )
+        if (received.isNotEmpty()) {
+            Spacer(Modifier.height(HfSpace.Xs))
+            Text(
+                text = "Received $received",
+                color = HfColors.MutedSlate,
+                style = HfTextStyles.MonoCaption,
+            )
+        }
     }
 }
 
@@ -611,6 +639,7 @@ private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(HfShape.ControlRadius))
             .border(1.dp, HfColors.Hairline, RoundedCornerShape(HfShape.ControlRadius)),
     ) {
@@ -624,8 +653,7 @@ private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
                 Box(
                     modifier = Modifier
                         .width(1.dp)
-                        .height(48.dp)
-                        .align(Alignment.CenterVertically)
+                        .fillMaxHeight()
                         .background(HfColors.Hairline),
                 )
             }

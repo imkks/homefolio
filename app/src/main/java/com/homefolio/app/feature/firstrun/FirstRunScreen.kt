@@ -11,9 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
@@ -65,9 +66,16 @@ fun FirstRunScreen(
         ScreenHeader(
             title = "Homefolio",
             trailing = {
+                // Capped + ellipsised: uncapped, this trailing text
+                // is measured first and squeezes the weighted title
+                // into a mid-word wrap at 320dp / font scale 1.3.
                 Text(
                     text = "Private family ledger",
+                    modifier = Modifier.widthIn(max = 128.dp),
                     style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
                 )
             },
         )
@@ -131,9 +139,7 @@ fun FirstRunScreen(
             if (restoreStatus != null) {
                 Text(
                     text = restoreStatus,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = HfSpace.Xl),
+                    modifier = Modifier.fillMaxWidth(),
                     style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
                 )
             }
@@ -238,18 +244,22 @@ private fun FirstRunOption(
                 Text(
                     text = title,
                     style = HfTextStyles.CardTitle.copy(color = titleColor),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
-                // Subtitles wrap in full; never ellipsised like the Stitch mock.
+                // Subtitles wrap, capped at three lines so a card
+                // cannot grow unbounded at large font scales.
                 Text(
                     text = subtitle,
                     style = HfTextStyles.BodySmall.copy(color = subtitleColor),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(HfSpace.Md))
             HfIcon(
                 icon = HfIcons.chevron,
-                modifier = Modifier.offset(y = (-3).dp),
                 contentDescription = null,
                 tint = if (emphasized) HfColors.OnChampagne else HfColors.MutedSlate,
             )

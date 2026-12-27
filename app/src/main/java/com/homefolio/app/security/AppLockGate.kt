@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -85,22 +86,30 @@ fun LockScreen(
         Spacer(Modifier.height(HfSpace.Sm))
         Text(
             text = "Your family's wealth, kept at home",
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 400.dp)
+                .fillMaxWidth(),
             style = HfTextStyles.Body.copy(color = HfColors.Secondary),
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = "Unlock with fingerprint, face or your device PIN",
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 400.dp)
+                .fillMaxWidth(),
             style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(HfSpace.Xl))
         Text(
             text = errorMessage ?: " ",
+            // Reserved height: a multi-line biometric error must
+            // not shove the Unlock button down when it appears.
             modifier = Modifier
                 .widthIn(max = 400.dp)
+                .fillMaxWidth()
+                .heightIn(min = 40.dp)
                 .then(
                     if (errorMessage != null) {
                         Modifier.semantics { liveRegion = LiveRegionMode.Assertive }

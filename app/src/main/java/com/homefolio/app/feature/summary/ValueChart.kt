@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -32,13 +34,18 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
@@ -61,8 +68,10 @@ import java.time.LocalDate
  *
  * Press and drag horizontally to scrub: a champagne crosshair follows the
  * nearest point (gap points included — they read "no price stored"), the
- * mono readout above the plot shows date, value and the nearest stored
- * benchmark observation, and a haptic tick marks each point change.
+ * mono readout above the plot shows date and value on one line and the
+ * nearest stored benchmark observation on the line below (a single line
+ * ellipsised the benchmark, then the value itself, at large font
+ * scales), and a haptic tick marks each point change.
  * Vertical scrolling still wins over the scrub. When not scrubbing the
  * readout is the end-value callout: the latest known point. Min/max
  * labels sit inside the plot corners, first/last dates below it, all in
@@ -146,36 +155,67 @@ fun ValueChart(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = buildAnnotatedString {
-                if (scrubbed == null && displayPoint != null) {
-                    withStyle(SpanStyle(color = HfColors.MutedSlate)) { append("Latest · ") }
-                }
-                if (readoutDate != null) {
-                    withStyle(SpanStyle(color = HfColors.MutedSlate)) {
-                        append("$readoutDate · ")
-                    }
-                }
-                withStyle(
-                    SpanStyle(
-                        color = if (displayPoint?.knownValue != null) {
-                            HfColors.Ivory
-                        } else {
-                            HfColors.Secondary
-                        },
-                        fontWeight = FontWeight.Medium,
-                    ),
-                ) { append(readoutValue) }
+        // Readout is two lines whenever a benchmark exists: date + full
+        // value on line one, the benchmark on line two. The old single
+        // line ("Latest · 27 Dec 2026 · ₹12,34,56,789 · vs ₹12.35 Cr"
+        // is ~352dp of mono) ellipsised the benchmark on every phone
+        // and, at font_scale 1.3 on a 320dp screen, cut the value
+        // itself mid-number. Line one's style shrinks to fit instead
+        // of wrapping or truncating the figure; line two is always
+        // present with a benchmark, so scrubbing never shifts the plot.
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val lineOnePlain = buildString {
+                if (scrubbed == null && displayPoint != null) append("Latest · ")
+                if (readoutDate != null) append("$readoutDate · ")
+                append(readoutValue)
+            }
+            val lineOneStyle = rememberFittedTextStyle(
+                text = lineOnePlain,
+                style = HfTextStyles.MonoCaption,
+                maxWidth = maxWidth,
+            )
+            Column {
+                Text(
+                    text = buildAnnotatedString {
+                        if (scrubbed == null && displayPoint != null) {
+                            withStyle(SpanStyle(color = HfColors.MutedSlate)) {
+                                append("Latest · ")
+                            }
+                        }
+                        if (readoutDate != null) {
+                            withStyle(SpanStyle(color = HfColors.MutedSlate)) {
+                                append("$readoutDate · ")
+                            }
+                        }
+                        withStyle(
+                            SpanStyle(
+                                color = if (displayPoint?.knownValue != null) {
+                                    HfColors.Ivory
+                                } else {
+                                    HfColors.Secondary
+                                },
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        ) { append(readoutValue) }
+                    },
+                    style = lineOneStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (readoutBenchmark != null) {
-                    withStyle(SpanStyle(color = HfColors.Secondary)) {
-                        append(" · vs $readoutBenchmark")
-                    }
+                    Text(
+                        text = "vs $readoutBenchmark",
+                        style = HfTextStyles.MonoCaption.copy(
+                            color = HfColors.Secondary,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            },
-            style = HfTextStyles.MonoCaption,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+            }
+        }
         Spacer(Modifier.height(HfSpace.Xs))
         Box(modifier = Modifier.fillMaxWidth()) {
             Canvas(
@@ -201,7 +241,7 @@ fun ValueChart(
                         )
                     }
                     .pointerInput(points) {
-                        val sidePadPx = HfSpace.Xs.toPx()
+                        val sidePadPx = HfSpace.Sm.toPx()
                         fun indexAt(x: Float): Int? {
                             val usable = (size.width - sidePadPx * 2).coerceAtLeast(1f)
                             return nearestPointIndex(points, (x - sidePadPx) / usable)
@@ -217,7 +257,7 @@ fun ValueChart(
                         )
                     }
                     .pointerInput(points) {
-                        val sidePadPx = HfSpace.Xs.toPx()
+                        val sidePadPx = HfSpace.Sm.toPx()
                         fun indexAt(x: Float): Int? {
                             val usable = (size.width - sidePadPx * 2).coerceAtLeast(1f)
                             return nearestPointIndex(points, (x - sidePadPx) / usable)
@@ -260,9 +300,11 @@ fun ValueChart(
                 maxValue += pad
 
                 // Room inside the plot for the max corner label.
-                val topPad = HfSpace.Xl.toPx()
+                val topPad = HfSpace.Xxl.toPx()
                 val bottomPad = HfSpace.Md.toPx()
-                val sidePad = HfSpace.Xs.toPx()
+                // Sm, not Xs: the end/scrub dot (4dp radius + stroke)
+                // must sit wholly inside the plot at both date ends.
+                val sidePad = HfSpace.Sm.toPx()
                 val usableHeight = size.height - topPad - bottomPad
                 val usableWidth = size.width - sidePad * 2
                 val baselineY = size.height - bottomPad / 2f
@@ -432,29 +474,33 @@ fun ValueChart(
                         .align(Alignment.TopStart)
                         .clearAndSetSemantics {},
                     style = HfTextStyles.MonoCaption.copy(color = HfColors.MutedSlate),
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
         Spacer(Modifier.height(HfSpace.Xs))
-        Row(
+        // Min label + date range share one baseline row and shrink
+        // together to fit: cross-year ranges ("27 Dec 2025 – 27 Dec
+        // 2026", ~173dp mono) plus a compact min ("₹123.45 Cr")
+        // overflow a 240dp card inner width and used to wrap the
+        // dates ragged under the baseline.
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .clearAndSetSemantics {},
         ) {
-            if (extremes != null &&
+            val minText = if (extremes != null &&
                 extremes.first.knownValue != extremes.second.knownValue
             ) {
-                Text(
-                    text = if (amountsHidden) {
-                        MASKED_AMOUNT
-                    } else {
-                        formatIndianCompact(extremes.first.knownValue!!)
-                    },
-                    modifier = Modifier.alignByBaseline(),
-                    style = HfTextStyles.MonoCaption.copy(color = HfColors.MutedSlate),
-                )
+                if (amountsHidden) {
+                    MASKED_AMOUNT
+                } else {
+                    formatIndianCompact(extremes.first.knownValue!!)
+                }
+            } else {
+                null
             }
-            Spacer(Modifier.weight(1f))
             val crossYear = points.first().date.year != points.last().date.year
             val firstDate = if (crossYear) {
                 points.first().date.dateText()
@@ -466,12 +512,101 @@ fun ValueChart(
             } else {
                 points.last().date.dateShortText()
             }
-            Text(
-                text = "$firstDate – $lastDate",
-                modifier = Modifier.alignByBaseline(),
+            val dateRange = "$firstDate – $lastDate"
+            val rowStyle = rememberFittedTextStyle(
+                text = listOfNotNull(minText, dateRange).joinToString("   "),
                 style = HfTextStyles.MonoCaption.copy(color = HfColors.MutedSlate),
-                textAlign = TextAlign.End,
+                maxWidth = maxWidth,
             )
+            Row(modifier = Modifier.fillMaxWidth()) {
+                if (minText != null) {
+                    Text(
+                        text = minText,
+                        modifier = Modifier.alignByBaseline(),
+                        style = rowStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = dateRange,
+                    modifier = Modifier.alignByBaseline(),
+                    style = rowStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.End,
+                )
+            }
         }
+    }
+}
+
+/**
+ * [style] shrunk just enough for [text] to fit [maxWidth] on one line,
+ * never enlarged and never below [minScale] of the token size. Figures
+ * must never wrap mid-number or ellipsise their last digits, so at
+ * 320dp / font_scale 1.3 the type gives a little instead of the value
+ * going out of its card. The scale is quantised to 0.02 steps so a
+ * scrubbing readout or tweening hero does not pulse in size as digit
+ * counts change. Internal (not private) so Summary and Holdings share
+ * the one implementation until it is hoisted into Components.kt.
+ */
+@Composable
+internal fun rememberFittedTextStyle(
+    text: String,
+    style: TextStyle,
+    maxWidth: Dp,
+    minScale: Float = 0.62f,
+): TextStyle {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(text, style, maxWidth, density, minScale) {
+        if (!maxWidth.value.isFinite() || maxWidth <= 0.dp || text.isEmpty()) {
+            style
+        } else {
+            val measuredPx = measurer.measure(
+                text = AnnotatedString(text),
+                style = style,
+                softWrap = false,
+                maxLines = 1,
+            ).size.width
+            val availablePx = with(density) { maxWidth.toPx() }
+            if (measuredPx <= 0 || measuredPx <= availablePx) {
+                style
+            } else {
+                val rawScale = (availablePx / measuredPx).coerceIn(minScale, 1f)
+                val scale = ((rawScale * 50f).toInt() / 50f).coerceAtLeast(minScale)
+                style.copy(
+                    fontSize = style.fontSize * scale,
+                    lineHeight = if (style.lineHeight.isSpecified) {
+                        style.lineHeight * scale
+                    } else {
+                        style.lineHeight
+                    },
+                    letterSpacing = if (style.letterSpacing.isSpecified) {
+                        style.letterSpacing * scale
+                    } else {
+                        style.letterSpacing
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Intrinsic one-line width of [text] in [style], for reserving label space. */
+@Composable
+internal fun rememberMeasuredTextWidth(text: String, style: TextStyle): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(text, style, density) {
+        val widthPx = measurer.measure(
+            text = AnnotatedString(text),
+            style = style,
+            softWrap = false,
+            maxLines = 1,
+        ).size.width
+        with(density) { widthPx.toDp() }
     }
 }

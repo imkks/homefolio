@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -33,15 +35,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.data.model.HoldingRow
 import com.homefolio.app.feature.manual.AddHoldingFormDialog
+import com.homefolio.app.feature.summary.rememberFittedTextStyle
 import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.Hairline
@@ -53,7 +58,6 @@ import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.QuietAction
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HideAmountsButton
 import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.MASKED_AMOUNT
 import com.homefolio.app.ui.components.ScopeChips
@@ -210,7 +214,7 @@ fun HoldingsScreen(
                         contentDescription = "Add holding",
                         onClick = { showAddHolding = true },
                     )
-                    HideAmountsButton(
+                    HideAmountsIconButton(
                         hidden = amountsHidden,
                         onToggle = { state.toggleAmountsHidden() },
                     )
@@ -250,6 +254,9 @@ fun HoldingsScreen(
                         Text(
                             text = "Search holdings",
                             style = HfTextStyles.Body.copy(color = HfColors.MutedSlate),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     },
                     leadingIcon = {
@@ -320,6 +327,8 @@ fun HoldingsScreen(
                                     style = HfTextStyles.BodySmall.copy(
                                         color = HfColors.MutedSlate,
                                     ),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -490,55 +499,95 @@ private fun TotalStrip(
     countText: String,
     metaText: String,
 ) {
-    Column(
+    BoxWithConstraints(
         modifier = Modifier.padding(
             start = HfShape.PageMargin,
             end = HfShape.PageMargin,
             bottom = HfSpace.Sm,
         ),
     ) {
-        Hairline()
-        Spacer(Modifier.height(HfSpace.Xs))
-        Hairline()
-        Spacer(Modifier.height(HfSpace.Lg))
-        // Baseline rows, not top-aligned stacks: label/count share a
-        // baseline, and the meta caption's first line sits on the
-        // figure's baseline. The figure keeps its intrinsic width;
-        // meta wraps in what remains instead of squeezing it.
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = label,
-                modifier = Modifier
-                    .weight(1f)
-                    .alignByBaseline(),
-                style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-            )
-            Spacer(Modifier.width(HfSpace.Lg))
-            Text(
-                text = countText,
-                modifier = Modifier.alignByBaseline(),
-                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                textAlign = TextAlign.End,
-            )
-        }
-        Spacer(Modifier.height(HfSpace.Xs))
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = totalText,
-                modifier = Modifier
-                    .alignByBaseline()
-                    .semantics { contentDescription = totalSpoken },
-                style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
-            )
-            Spacer(Modifier.width(HfSpace.Lg))
-            Text(
-                text = metaText,
-                modifier = Modifier
-                    .weight(1f)
-                    .alignByBaseline(),
-                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                textAlign = TextAlign.End,
-            )
+        // Narrow / large-font: meta stacks under the figure on the
+        // text edge. Side by side at 320dp, a crore total
+        // ("₹12,34,56,789", ~166dp at 28sp, ~216dp at font_scale 1.3)
+        // left the meta caption 82dp, then 27dp — narrower than the
+        // word "Prices", so it broke mid-word beside the figure.
+        // The figure itself shrinks to its share instead of wrapping.
+        val stackMeta = maxWidth < 300.dp ||
+            LocalDensity.current.fontScale > 1.15f
+        val figureStyle = rememberFittedTextStyle(
+            text = totalText,
+            style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
+            maxWidth = if (stackMeta) maxWidth else maxWidth * 0.62f,
+        )
+        Column {
+            Hairline()
+            Spacer(Modifier.height(HfSpace.Xs))
+            Hairline()
+            Spacer(Modifier.height(HfSpace.Lg))
+            // Baseline rows, not top-aligned stacks: label/count share
+            // a baseline, and the meta caption's first line sits on
+            // the figure's baseline when they share a row.
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = label,
+                    modifier = Modifier
+                        .weight(1f)
+                        .alignByBaseline(),
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(HfSpace.Lg))
+                Text(
+                    text = countText,
+                    modifier = Modifier.alignByBaseline(),
+                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.End,
+                )
+            }
+            Spacer(Modifier.height(HfSpace.Xs))
+            if (stackMeta) {
+                Text(
+                    text = totalText,
+                    modifier = Modifier.semantics {
+                        contentDescription = totalSpoken
+                    },
+                    style = figureStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Spacer(Modifier.height(HfSpace.Xs))
+                Text(
+                    text = metaText,
+                    style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                )
+            } else {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = totalText,
+                        modifier = Modifier
+                            .alignByBaseline()
+                            .semantics { contentDescription = totalSpoken },
+                        style = figureStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(Modifier.width(HfSpace.Lg))
+                    Text(
+                        text = metaText,
+                        modifier = Modifier
+                            .weight(1f)
+                            .alignByBaseline(),
+                        style = HfTextStyles.Caption.copy(
+                            color = HfColors.MutedSlate,
+                        ),
+                        textAlign = TextAlign.End,
+                    )
+                }
+            }
         }
     }
 }
@@ -572,6 +621,8 @@ private fun FilterChip(
             style = HfTextStyles.Label.copy(
                 color = if (selected) HfColors.OnChampagne else HfColors.Secondary,
             ),
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -606,6 +657,8 @@ private fun SortChip(
             style = HfTextStyles.Label.copy(
                 color = if (selected) HfColors.Champagne else HfColors.Secondary,
             ),
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -613,6 +666,13 @@ private fun SortChip(
 /**
  * One ledger row: name and owner on the left, value and gain in a
  * right-aligned tabular column, hairline below. No card per row.
+ *
+ * The figure column is capped at 44% of the row and the value shrinks
+ * to fit it: uncapped, "₹12,34,56,789" at 18sp (~109dp, ~142dp at
+ * font_scale 1.3) was measured first and left a 60-character fund
+ * name ~95dp, so the name wrapped to six lines. The name now gets at
+ * least ~55% of the row and ellipsises after two lines; the full
+ * name is in the spoken description and on the detail screen.
  */
 @Composable
 private fun HoldingLedgerRow(
@@ -654,76 +714,108 @@ private fun HoldingLedgerRow(
         if (reasonText != null) append(reasonText)
     }
     Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = HfShape.MinTouchTarget)
-                .clickable(role = Role.Button) { onClick() }
-                .semantics(mergeDescendants = true) { contentDescription = spoken }
-                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Lg),
-        ) {
-            // First-line baselines meet (15sp name, 18sp figure) at
-            // any font scale — no fixed offset.
-            Column(
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            // 44% of the content width inside the page margins.
+            val figureColumnMax = (maxWidth - HfShape.PageMargin * 2f) * 0.44f
+            val valueStyle = rememberFittedTextStyle(
+                text = valueText,
+                style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
+                maxWidth = figureColumnMax,
+            )
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .alignByBaseline(),
+                    .fillMaxWidth()
+                    .heightIn(min = HfShape.MinTouchTarget)
+                    .clickable(role = Role.Button) { onClick() }
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = spoken
+                    }
+                    .padding(
+                        horizontal = HfShape.PageMargin,
+                        vertical = HfSpace.Lg,
+                    ),
             ) {
-                Text(
-                    text = row.name,
-                    style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
-                )
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = buildAnnotatedString {
-                        append(ownerText)
-                        if (row.maskedIdentifier != null) {
-                            append(" · ")
-                            withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
-                                append(row.maskedIdentifier)
+                // First-line baselines meet (15sp name, 18sp figure)
+                // at any font scale — no fixed offset.
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .alignByBaseline(),
+                ) {
+                    Text(
+                        text = row.name,
+                        style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = buildAnnotatedString {
+                            append(ownerText)
+                            if (row.maskedIdentifier != null) {
+                                append(" · ")
+                                withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
+                                    append(row.maskedIdentifier)
+                                }
                             }
-                        }
-                    },
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                )
-                if (reasonText != null) {
-                    Spacer(Modifier.height(HfSpace.Sm))
-                    Text(
-                        text = reasonText,
-                        style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                    )
-                }
-            }
-            Spacer(Modifier.width(HfSpace.Lg))
-            Column(
-                modifier = Modifier.alignByBaseline(),
-                horizontalAlignment = Alignment.End,
-            ) {
-                Text(
-                    text = valueText,
-                    style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
-                    textAlign = TextAlign.End,
-                )
-                Spacer(Modifier.height(HfSpace.Xs))
-                if (row.gainPercent != null) {
-                    DeltaText(
-                        percent = row.gainPercent?.toDouble(),
-                        hidden = amountsHidden,
-                        style = HfTextStyles.BodySmall,
-                    )
-                } else {
-                    // Quiet status text, not a badge pill.
-                    Text(
-                        text = if (row.isIncomplete) "Incomplete" else "Complete",
+                        },
                         style = HfTextStyles.BodySmall.copy(
-                            color = if (row.isIncomplete) {
-                                HfColors.LossRose
-                            } else {
-                                HfColors.MutedSlate
-                            },
+                            color = HfColors.Secondary,
                         ),
+                        // 3 lines: at font_scale 1.3 the masked
+                        // identifier at the end must not ellipsise away.
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (reasonText != null) {
+                        Spacer(Modifier.height(HfSpace.Sm))
+                        Text(
+                            text = reasonText,
+                            style = HfTextStyles.BodySmall.copy(
+                                color = HfColors.MutedSlate,
+                            ),
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(HfSpace.Lg))
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = figureColumnMax)
+                        .alignByBaseline(),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(
+                        text = valueText,
+                        style = valueStyle,
+                        maxLines = 1,
+                        softWrap = false,
                         textAlign = TextAlign.End,
                     )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    if (row.gainPercent != null) {
+                        DeltaText(
+                            percent = row.gainPercent?.toDouble(),
+                            hidden = amountsHidden,
+                            style = HfTextStyles.BodySmall,
+                        )
+                    } else {
+                        // Quiet status text, not a badge pill.
+                        Text(
+                            text = if (row.isIncomplete) "Incomplete" else "Complete",
+                            style = HfTextStyles.BodySmall.copy(
+                                color = if (row.isIncomplete) {
+                                    HfColors.LossRose
+                                } else {
+                                    HfColors.MutedSlate
+                                },
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            textAlign = TextAlign.End,
+                        )
+                    }
                 }
             }
         }
@@ -735,6 +827,13 @@ private fun HoldingLedgerRow(
  * One closed-position ledger row: name and owner on the left, realised
  * gain (champagne ▲ / rose ▼, never green) in the right column.
  * Unknown gain is "—" with the reason in words, never ₹0.
+ *
+ * The meta line ("Realised · sold … · date") sits under the owner on
+ * the text edge, as the incomplete-reason line does in
+ * [HoldingLedgerRow]. In the right column it was measured before the
+ * weighted name and could take the whole row width, squeezing the
+ * name to a sliver; right-aligned wrapping also ragged against the
+ * gain figure above it.
  */
 @Composable
 private fun ClosedLedgerRow(
@@ -776,62 +875,119 @@ private fun ClosedLedgerRow(
         position.lastSellDate?.let { append("Last sold ${it.dateShortText()}.") }
     }
     Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = HfShape.MinTouchTarget)
-                .clickable(role = Role.Button) { onClick() }
-                .semantics(mergeDescendants = true) { contentDescription = spoken }
-                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Lg),
-        ) {
-            // First-line baselines meet, as in HoldingLedgerRow.
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .alignByBaseline(),
-            ) {
-                Text(
-                    text = row.name,
-                    style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
-                )
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = buildAnnotatedString {
-                        append(row.ownerText)
-                        if (row.maskedIdentifier != null) {
-                            append(" · ")
-                            withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
-                                append(row.maskedIdentifier)
-                            }
-                        }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            // 44% of the content width inside the page margins.
+            val figureColumnMax = (maxWidth - HfShape.PageMargin * 2f) * 0.44f
+            val gainStyle = rememberFittedTextStyle(
+                text = gainText,
+                style = HfTextStyles.SectionTitle.copy(
+                    color = when {
+                        gain == null -> HfColors.MutedSlate
+                        gain.signum() >= 0 -> HfColors.Champagne
+                        else -> HfColors.LossRose
                     },
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                )
-            }
-            Spacer(Modifier.width(HfSpace.Lg))
-            Column(
-                modifier = Modifier.alignByBaseline(),
-                horizontalAlignment = Alignment.End,
-            ) {
-                Text(
-                    text = gainText,
-                    style = HfTextStyles.SectionTitle.copy(
-                        color = when {
-                            gain == null -> HfColors.MutedSlate
-                            gain.signum() >= 0 -> HfColors.Champagne
-                            else -> HfColors.LossRose
-                        },
+                ),
+                maxWidth = figureColumnMax,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = HfShape.MinTouchTarget)
+                    .clickable(role = Role.Button) { onClick() }
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = spoken
+                    }
+                    .padding(
+                        horizontal = HfShape.PageMargin,
+                        vertical = HfSpace.Lg,
                     ),
-                    textAlign = TextAlign.End,
-                )
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = metaText,
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                    textAlign = TextAlign.End,
-                )
+            ) {
+                // First-line baselines meet, as in HoldingLedgerRow.
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .alignByBaseline(),
+                ) {
+                    Text(
+                        text = row.name,
+                        style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = buildAnnotatedString {
+                            append(row.ownerText)
+                            if (row.maskedIdentifier != null) {
+                                append(" · ")
+                                withStyle(HfTextStyles.MonoCaption.toSpanStyle()) {
+                                    append(row.maskedIdentifier)
+                                }
+                            }
+                        },
+                        style = HfTextStyles.BodySmall.copy(
+                            color = HfColors.Secondary,
+                        ),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = metaText,
+                        style = HfTextStyles.BodySmall.copy(
+                            color = HfColors.MutedSlate,
+                        ),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(HfSpace.Lg))
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = figureColumnMax)
+                        .alignByBaseline(),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(
+                        text = gainText,
+                        style = gainStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                        textAlign = TextAlign.End,
+                    )
+                }
             }
         }
         Hairline(modifier = Modifier.padding(horizontal = HfShape.PageMargin))
+    }
+}
+
+/**
+ * Icon-only hide/show-amounts toggle for the screen header. The shared
+ * labelled HideAmountsButton is ~115dp wide; beside "Add" and the arch
+ * mark it left ~71dp for the "Holdings" title at 320dp (98dp of
+ * serif), so the title wrapped mid-word, and at font_scale 1.3 it
+ * wraps on a 360dp phone too. A 48dp eye target keeps the title on
+ * one line; the spoken label is unchanged. Hoist into Components.kt
+ * as a compact variant when the shared file opens (Summary has the
+ * same private copy for the same reason).
+ */
+@Composable
+private fun HideAmountsIconButton(hidden: Boolean, onToggle: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(HfShape.MinTouchTarget)
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .clickable(role = Role.Button) { onToggle() }
+            .semantics {
+                contentDescription = if (hidden) "Show amounts" else "Hide amounts"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        HfIcon(
+            icon = if (hidden) HfIcons.eye else HfIcons.eyeOff,
+            contentDescription = null,
+            tint = HfColors.Secondary,
+        )
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +64,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -69,7 +72,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
@@ -224,13 +229,20 @@ fun Hairline(modifier: Modifier = Modifier) {
     HorizontalDivider(modifier = modifier, thickness = 1.dp, color = HfColors.Hairline)
 }
 
-/** Serif section heading, sentence case. */
+/**
+ * Serif section heading, sentence case. Two lines at most: a heading is a
+ * label, not a paragraph, and an unbounded one (long scope/person name
+ * interpolated into a title) would push the section it names off-screen
+ * at font_scale 1.3. TalkBack still reads the full string.
+ */
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         modifier = modifier,
         style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -280,16 +292,27 @@ fun BodyText(text: String, modifier: Modifier = Modifier) {
 // ---------------------------------------------------------------------------
 
 /**
- * Label left (wraps, never clipped), value right-aligned, first lines
- * baseline-aligned. Label [HfTextStyles.Body] 14, value
- * [HfTextStyles.Figure] 15 serif tabular by default ([valueSerif] = false
- * or [valueStyle] for the sans/small variants; [subRow] indents the label
- * and drops it to BodySmall for breakdown rows).
+ * Label left, value right-aligned, first lines baseline-aligned. Label
+ * [HfTextStyles.Body] 14, value [HfTextStyles.Figure] 15 serif tabular by
+ * default ([valueSerif] = false or [valueStyle] for the sans/small
+ * variants; [subRow] indents the label and drops it to BodySmall for
+ * breakdown rows).
  *
  * The chevron slot (8dp gap + 20dp icon) is reserved on EVERY row,
  * chevron or not, so the figure column ends at one fixed coordinate
  * (28dp before the row's right edge) and never shifts between clickable
  * and plain rows in the same list.
+ *
+ * Overflow rule (v0.3.7): the figure never wraps mid-number and never
+ * leaves the row. The value is measured first; if what remains for the
+ * label would be under 96dp — ₹12,34,56,789.00 in a card on a 320dp
+ * phone, or any crore figure at font_scale 1.3 — the row stacks: label
+ * (with its supporting line) on its own line, figure right-aligned
+ * below it on the same figure edge. Side by side, the label is capped
+ * at three lines and the supporting line at two, both ellipsised, so a
+ * 60-character label cannot tower beside a figure; TalkBack still reads
+ * the full strings. A long [valueNote] is capped at 160dp wide so it
+ * cannot widen the figure column and crush the label either.
  *
  * One pitch: 12dp vertical padding, then a minimum content height
  * (padding-then-heightIn, so slack is centred in the content box, never
@@ -316,85 +339,178 @@ fun KeyValueRow(
         if (subRow && labelStyle == HfTextStyles.Body) HfTextStyles.BodySmall else labelStyle
     val effectiveValueStyle = valueStyle
         ?: if (valueSerif) HfTextStyles.Figure else HfTextStyles.FigureSmall
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(role = Role.Button) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
-                    }
-                } else {
-                    Modifier
+    val rowModifier = Modifier
+        .fillMaxWidth()
+        .then(
+            if (onClick != null) {
+                Modifier.clickable(role = Role.Button) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
                 }
-            )
-            .padding(
-                start = if (subRow) HfSpace.Lg else 0.dp,
-                top = HfSpace.Md,
-                bottom = HfSpace.Md,
-            )
-            .heightIn(min = if (onClick != null) 24.dp else 20.dp)
-            .then(
-                if (spokenValue != null) {
-                    Modifier.semantics(mergeDescendants = true) {
-                        contentDescription = "$label, $spokenValue"
-                    }
-                } else {
-                    Modifier
-                }
-            ),
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .alignByBaseline(),
-        ) {
-            Text(
-                text = label,
-                style = effectiveLabelStyle.copy(color = HfColors.Secondary),
-            )
-            if (supporting != null) {
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = supporting,
-                    style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                )
+            } else {
+                Modifier
             }
+        )
+        .padding(
+            start = if (subRow) HfSpace.Lg else 0.dp,
+            top = HfSpace.Md,
+            bottom = HfSpace.Md,
+        )
+        .heightIn(min = if (onClick != null) 24.dp else 20.dp)
+        .then(
+            if (spokenValue != null) {
+                Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = "$label, $spokenValue"
+                }
+            } else {
+                Modifier
+            }
+        )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        // Measure the figure column before laying out: the label gets
+        // what is left, and if that is a sliver the row stacks instead
+        // of crushing the label to a few characters per line.
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        fun measuredWidth(text: String, style: TextStyle) = with(density) {
+            measurer.measure(text, style, softWrap = false, maxLines = 1)
+                .size.width.toDp()
         }
-        Spacer(Modifier.width(HfSpace.Lg))
-        Column(
-            modifier = Modifier.alignByBaseline(),
-            horizontalAlignment = Alignment.End,
-        ) {
-            Text(
-                text = value,
-                style = effectiveValueStyle.copy(color = valueColor),
-                textAlign = TextAlign.End,
-            )
-            if (valueNote != null) {
+        val figureColumnWidth = maxOf(
+            measuredWidth(value, effectiveValueStyle),
+            valueNote?.let {
+                measuredWidth(it, HfTextStyles.Caption).coerceAtMost(160.dp)
+            } ?: 0.dp,
+        )
+        val labelAvailable = maxWidth -
+            (if (subRow) HfSpace.Lg else 0.dp) -
+            HfSpace.Lg - figureColumnWidth - HfSpace.Sm - HfShape.IconSize
+        val stacked = maxWidth.value.isFinite() && labelAvailable < 96.dp
+        if (!stacked) {
+            Row(modifier = rowModifier) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .alignByBaseline(),
+                ) {
+                    Text(
+                        text = label,
+                        style = effectiveLabelStyle.copy(color = HfColors.Secondary),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (supporting != null) {
+                        Spacer(Modifier.height(HfSpace.Xs))
+                        Text(
+                            text = supporting,
+                            style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(HfSpace.Lg))
+                Column(
+                    modifier = Modifier.alignByBaseline(),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(
+                        text = value,
+                        style = effectiveValueStyle.copy(color = valueColor),
+                        textAlign = TextAlign.End,
+                        softWrap = false,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (valueNote != null) {
+                        Spacer(Modifier.height(HfSpace.Xs))
+                        Text(
+                            text = valueNote,
+                            modifier = Modifier.widthIn(max = 160.dp),
+                            style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                            textAlign = TextAlign.End,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(HfSpace.Sm))
+                ChevronSlot(chevron)
+            }
+        } else {
+            Column(modifier = rowModifier) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = label,
+                            style = effectiveLabelStyle.copy(color = HfColors.Secondary),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (supporting != null) {
+                            Spacer(Modifier.height(HfSpace.Xs))
+                            Text(
+                                text = supporting,
+                                style = HfTextStyles.Caption.copy(
+                                    color = HfColors.MutedSlate,
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(HfSpace.Sm))
+                    ChevronSlot(chevron)
+                }
                 Spacer(Modifier.height(HfSpace.Xs))
+                // Same figure edge as the side-by-side row: the reserved
+                // chevron slot (8 + 20) stays empty on the figure line.
                 Text(
-                    text = valueNote,
-                    style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    text = value,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .padding(end = HfSpace.Sm + HfShape.IconSize),
+                    style = effectiveValueStyle.copy(color = valueColor),
                     textAlign = TextAlign.End,
+                    softWrap = false,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (valueNote != null) {
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = valueNote,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .padding(end = HfSpace.Sm + HfShape.IconSize),
+                        style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                        textAlign = TextAlign.End,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
-        Spacer(Modifier.width(HfSpace.Sm))
-        Box(
-            modifier = Modifier
-                .size(HfShape.IconSize)
-                .align(Alignment.Top),
-        ) {
-            if (chevron) {
-                HfIcon(
-                    icon = HfIcons.chevronRight,
-                    contentDescription = null,
-                    modifier = Modifier.offset(y = (-2).dp),
-                    tint = HfColors.MutedSlate,
-                )
-            }
+    }
+}
+
+/**
+ * The reserved chevron slot shared by both KeyValueRow layouts. The
+ * glyph is centred in its 20dp box and the title's cap centre sits
+ * about 9dp below the row top, so one −1dp lift centres it on the cap
+ * line — the same lift NavRow and MoreRow use, so every chevron in the
+ * app sits on the same optical line relative to its title.
+ */
+@Composable
+private fun ChevronSlot(chevron: Boolean) {
+    Box(modifier = Modifier.size(HfShape.IconSize)) {
+        if (chevron) {
+            HfIcon(
+                icon = HfIcons.chevronRight,
+                contentDescription = null,
+                modifier = Modifier.offset(y = (-1).dp),
+                tint = HfColors.MutedSlate,
+            )
         }
     }
 }
@@ -440,7 +556,7 @@ fun ScopeChips(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(option.id)
                     }
-                    .semantics {
+                    .semantics(mergeDescendants = true) {
                         contentDescription =
                             if (option.maskedPan != null) {
                                 "Scope ${option.name}, PAN ending ${option.maskedPan.takeLast(4)}"
@@ -453,14 +569,21 @@ fun ScopeChips(
             ) {
                 // Baseline-aligned, and SemiBold in both states: selection
                 // is carried by the container, so the chip never changes
-                // width when selected.
+                // width when selected. The name is capped and ellipsised:
+                // a 60-character person name must not make a chip wider
+                // than the phone, pushing the PAN and the next chip off
+                // the row with no visible end. The PAN never wraps.
                 Text(
                     text = option.name,
-                    modifier = Modifier.alignByBaseline(),
+                    modifier = Modifier
+                        .alignByBaseline()
+                        .widthIn(max = 168.dp),
                     style = HfTextStyles.Body.copy(
                         color = if (selected) HfColors.OnChampagne else HfColors.Ivory,
                         fontWeight = FontWeight.SemiBold,
                     ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (option.maskedPan != null) {
                     Spacer(Modifier.width(HfSpace.Sm))
@@ -470,6 +593,8 @@ fun ScopeChips(
                         style = HfTextStyles.MonoCaption.copy(
                             color = if (selected) HfColors.OnChampagne else HfColors.MutedSlate,
                         ),
+                        softWrap = false,
+                        maxLines = 1,
                     )
                 }
             }
@@ -541,12 +666,16 @@ fun SwitchRow(
             Text(
                 text = label,
                 style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = subtitle,
                     style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -589,12 +718,16 @@ fun NavRow(
             Text(
                 text = label,
                 style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = subtitle,
                     style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -602,8 +735,8 @@ fun NavRow(
         HfIcon(
             icon = HfIcons.chevronRight,
             contentDescription = null,
-            // The glyph sits low in its 20dp box; lift it to the cap line.
-            modifier = Modifier.offset(y = (-3).dp),
+            // One −1dp lift to the title's cap line, as in KeyValueRow.
+            modifier = Modifier.offset(y = (-1).dp),
             tint = HfColors.MutedSlate,
         )
     }
@@ -614,6 +747,15 @@ fun NavRow(
 // Gains champagne, losses muted rose, never green.
 // ---------------------------------------------------------------------------
 
+/**
+ * Gain/loss figure. The arrow, sign and amount are joined with
+ * non-breaking spaces, so the number itself can never split across
+ * lines or leave its arrow orphaned; the only wrap points are before
+ * the parenthesised percent and before [suffix], which is where a
+ * crore-scale delta at font_scale 1.3 should break. Callers placing
+ * this in a right-aligned figure column pass [textAlign] = End so a
+ * wrapped percent stays on the figure edge instead of ragging left.
+ */
 @Composable
 fun DeltaText(
     amount: Long? = null,
@@ -621,13 +763,15 @@ fun DeltaText(
     suffix: String = "",
     hidden: Boolean = false,
     style: TextStyle = HfTextStyles.FigureSmall,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Start
 ) {
     val reference = amount?.toDouble() ?: percent ?: 0.0
     val isGain = reference >= 0
     val arrow = if (isGain) "▲" else "▼"
+    val nbsp = '\u00A0'
     val body = when {
-        hidden && amount != null -> MASKED_AMOUNT
+        hidden && amount != null -> MASKED_AMOUNT.replace(' ', nbsp)
         hidden -> "•••••"
         amount != null && percent != null ->
             "${formatSignedRupees(amount)} (${formatSignedPercent(percent)})"
@@ -641,11 +785,14 @@ fun DeltaText(
         else -> "loss $body$suffix"
     }
     Text(
-        text = "$arrow $body$suffix",
+        text = "$arrow$nbsp$body$suffix",
         modifier = modifier.semantics { contentDescription = spoken },
         style = style.copy(
             color = if (isGain) HfColors.Champagne else HfColors.LossRose,
         ),
+        textAlign = textAlign,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -658,6 +805,15 @@ fun DeltaText(
 @Composable
 fun HideAmountsButton(hidden: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val haptics = LocalHapticFeedback.current
+    // The label is the first thing to go when the header runs out of
+    // room: on a 320dp phone, or at font_scale 1.3 on a 360dp one,
+    // "Add" + "Hide amounts" beside the arch mark left the Holdings
+    // title a 35-70dp sliver to wrap in. The eye icon plus the
+    // semantics label carry the action on their own; the text returns
+    // whenever there is width for it.
+    val configuration = LocalConfiguration.current
+    val showLabel = configuration.screenWidthDp >= 420 ||
+        (configuration.screenWidthDp >= 340 && configuration.fontScale < 1.2f)
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(HfShape.ControlRadius))
@@ -665,7 +821,7 @@ fun HideAmountsButton(hidden: Boolean, onToggle: () -> Unit, modifier: Modifier 
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggle()
             }
-            .semantics {
+            .semantics(mergeDescendants = true) {
                 contentDescription = if (hidden) "Show amounts" else "Hide amounts"
             }
             .padding(vertical = HfSpace.Md)
@@ -677,11 +833,15 @@ fun HideAmountsButton(hidden: Boolean, onToggle: () -> Unit, modifier: Modifier 
             contentDescription = null,
             tint = HfColors.Secondary,
         )
-        Spacer(Modifier.width(HfSpace.Sm))
-        Text(
-            text = if (hidden) "Show amounts" else "Hide amounts",
-            style = HfTextStyles.Label.copy(color = HfColors.Secondary),
-        )
+        if (showLabel) {
+            Spacer(Modifier.width(HfSpace.Sm))
+            Text(
+                text = if (hidden) "Show amounts" else "Hide amounts",
+                style = HfTextStyles.Label.copy(color = HfColors.Secondary),
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -703,7 +863,9 @@ fun QuietAction(
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .semantics { this.contentDescription = contentDescription }
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+            }
             .padding(vertical = HfSpace.Md)
             .heightIn(min = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -722,6 +884,9 @@ fun QuietAction(
                 color = if (enabled) HfColors.Champagne else HfColors.MutedSlate,
                 fontWeight = FontWeight.SemiBold,
             ),
+            softWrap = false,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -731,6 +896,13 @@ fun QuietAction(
  * shown by default so every tab title sits at x=60 (20 margin + 28 mark
  * + 12 gap), and the header is 64dp tall whether or not a trailing
  * action is present, so titles never jump between tabs.
+ *
+ * Below 360dp wide the mark is dropped on every header alike: at 320dp
+ * the mark plus a trailing action ("Add" + hide-amounts on Holdings,
+ * "Private family ledger" on FirstRun) left the title too little room
+ * and it wrapped mid-word. Dropping it everywhere keeps the title x
+ * identical across tabs on that device, and the title itself is one
+ * ellipsised line so the 64dp header height can never grow.
  */
 @Composable
 fun ScreenHeader(
@@ -739,31 +911,46 @@ fun ScreenHeader(
     showArchMark: Boolean = true,
     trailing: @Composable (() -> Unit)? = null
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Sm)
-            .heightIn(min = HfShape.MinTouchTarget),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (showArchMark) {
-            DoubleArchMark()
-            Spacer(Modifier.width(HfSpace.Md))
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val headerMaxWidth = maxWidth
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Sm)
+                .heightIn(min = HfShape.MinTouchTarget),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showArchMark && headerMaxWidth >= 360.dp) {
+                DoubleArchMark()
+                Spacer(Modifier.width(HfSpace.Md))
+            }
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
+                softWrap = false,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            trailing?.invoke()
         }
-        Text(
-            text = title,
-            modifier = Modifier.weight(1f),
-            style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
-        )
-        trailing?.invoke()
     }
 }
 
 /**
- * Back arrow + serif title (+ optional wrapping subtitle / trailing
- * text). Always 64dp tall; with [onBack] = null the back-button slot is
- * still reserved, so the title sits at x=56 either way and never jumps
- * between screens with and without a back button.
+ * Back arrow + serif title (+ optional subtitle / trailing text).
+ * Always 64dp tall for a one-line title; with [onBack] = null the
+ * back-button slot is still reserved, so the title sits at x=60 — the
+ * same title column as [ScreenHeader] — either way and never jumps
+ * between screens with and without a back button, or between a tab and
+ * the detail screen pushed from it.
+ *
+ * The title is a holding name as often as a fixed string, so it is
+ * capped at two ellipsised lines: a 60-character fund name at 24sp
+ * previously grew the header to five lines and pushed the hero below
+ * the fold. The subtitle is capped the same way, and [trailingText]
+ * (e.g. "Step 2 of 2") never wraps or steals title width beyond its
+ * one line.
  */
 @Composable
 fun BackHeader(
@@ -777,7 +964,7 @@ fun BackHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = HfSpace.Sm, end = HfShape.PageMargin, top = HfSpace.Sm, bottom = HfSpace.Sm)
+            .padding(start = HfSpace.Md, end = HfShape.PageMargin, top = HfSpace.Sm, bottom = HfSpace.Sm)
             .heightIn(min = HfShape.MinTouchTarget),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -798,12 +985,16 @@ fun BackHeader(
             Text(
                 text = title,
                 style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = subtitle,
                     style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -812,6 +1003,8 @@ fun BackHeader(
             Text(
                 text = trailingText,
                 style = HfTextStyles.Caption.copy(color = HfColors.Secondary),
+                softWrap = false,
+                maxLines = 1,
             )
         }
     }
@@ -841,7 +1034,7 @@ fun PrimaryButton(
             .fillMaxWidth()
             .heightIn(min = 56.dp),
         shape = RoundedCornerShape(HfShape.ControlRadius),
-        contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Md),
+        contentPadding = PaddingValues(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (destructive) HfColors.LossRose else HfColors.Champagne,
             contentColor = HfColors.OnChampagne,
@@ -849,11 +1042,18 @@ fun PrimaryButton(
             disabledContentColor = HfColors.MutedSlate
         )
     ) {
+        // Centred when it wraps: a two-line label ("Preview Schedule
+        // 112A worksheet" at font_scale 1.3) previously ragged left
+        // inside a centred button. Two lines at most, then ellipsis —
+        // a button label is an action, not a paragraph.
         Text(
             text = text,
             style = HfTextStyles.CardTitle.copy(
                 color = if (enabled) HfColors.OnChampagne else HfColors.MutedSlate,
             ),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -872,7 +1072,7 @@ fun SecondaryButton(
             .fillMaxWidth()
             .heightIn(min = 56.dp),
         shape = RoundedCornerShape(HfShape.ControlRadius),
-        contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Md),
+        contentPadding = PaddingValues(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
         colors = ButtonDefaults.buttonColors(
             containerColor = HfColors.Raised,
             contentColor = HfColors.Ivory,
@@ -881,11 +1081,18 @@ fun SecondaryButton(
         ),
         border = BorderStroke(1.dp, HfColors.Hairline)
     ) {
+        // Centred when it wraps: a two-line label ("Preview Schedule
+        // 112A worksheet" at font_scale 1.3) previously ragged left
+        // inside a centred button. Two lines at most, then ellipsis —
+        // a button label is an action, not a paragraph.
         Text(
             text = text,
             style = HfTextStyles.CardTitle.copy(
                 color = if (enabled) HfColors.Ivory else HfColors.MutedSlate,
             ),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -905,6 +1112,16 @@ fun SecondaryButton(
  * Pass [confirmText] = null for a single-button dialog (dismiss only,
  * e.g. "Done" via [dismissText]), or [dismissText] = null when there is
  * nothing to cancel. Content is the trailing lambda, as everywhere.
+ *
+ * Overflow rules (v0.3.7): the surface always takes the full dialog
+ * width (capped at 520dp on large screens) so title, content and
+ * buttons share one pair of edges whatever the content is; the title
+ * is capped at two lines; content scrolls past half the screen height
+ * (480dp at most) so landscape and font_scale 1.3 cannot push the
+ * buttons off-screen; and when either button label is too wide for a
+ * half-width button — "Allow and refresh" already wrapped at
+ * font_scale 1.0 on a 320dp phone — the buttons stack full-width in
+ * the same order instead of wrapping inside equal-height halves.
  */
 @Composable
 fun HfDialog(
@@ -921,6 +1138,7 @@ fun HfDialog(
     Dialog(onDismissRequest = onDismissRequest) {
         Surface(
             modifier = modifier
+                .widthIn(max = HfShape.DialogMaxWidth)
                 .fillMaxWidth()
                 .imePadding()
                 .padding(horizontal = HfSpace.Lg),
@@ -933,48 +1151,97 @@ fun HfDialog(
             color = HfColors.Raised,
             border = BorderStroke(1.dp, HfColors.Hairline)
         ) {
-            Column(modifier = Modifier.padding(HfSpace.CardPadding)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(HfSpace.CardPadding),
+            ) {
                 Text(
                     text = title,
                     style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(HfSpace.Md))
                 // One dialog rule for every call site: content scrolls
-                // past 480dp and the surface rides above the keyboard,
-                // so the button row is never pushed off-screen.
+                // past half the screen (never more than 480dp) and the
+                // surface rides above the keyboard, so the button row
+                // is never pushed off-screen in landscape either.
+                val screenHeightDp = LocalConfiguration.current.screenHeightDp
                 Column(
                     modifier = Modifier
-                        .heightIn(max = 480.dp)
+                        .heightIn(
+                            max = (screenHeightDp / 2).dp.coerceIn(160.dp, 480.dp),
+                        )
                         .verticalScroll(rememberScrollState()),
                 ) {
                     content()
                 }
                 if (dismissText != null || (confirmText != null && onConfirm != null)) {
                     Spacer(Modifier.height(HfSpace.Xl))
-                    // Equal heights: a two-line confirm grows both buttons.
-                    Row(
-                        modifier = Modifier.height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
-                    ) {
-                        if (dismissText != null) {
-                            SecondaryButton(
-                                text = dismissText,
-                                onClick = onDismissRequest,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                            )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val measurer = rememberTextMeasurer()
+                        val density = LocalDensity.current
+                        fun labelWidth(text: String) = with(density) {
+                            measurer.measure(
+                                text,
+                                HfTextStyles.CardTitle,
+                                softWrap = false,
+                                maxLines = 1,
+                            ).size.width.toDp()
                         }
-                        if (confirmText != null && onConfirm != null) {
-                            PrimaryButton(
-                                text = confirmText,
-                                onClick = onConfirm,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                enabled = confirmEnabled,
-                                destructive = destructive,
+                        val bothButtons = dismissText != null &&
+                            confirmText != null && onConfirm != null
+                        // Half-width button text room: half the row,
+                        // minus the gap share and the Lg side padding.
+                        val halfTextRoom = (maxWidth - HfSpace.Sm) / 2 - HfSpace.Lg * 2
+                        val stackButtons = bothButtons && (
+                            labelWidth(dismissText!!) > halfTextRoom ||
+                                labelWidth(confirmText!!) > halfTextRoom
                             )
+                        if (stackButtons) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+                            ) {
+                                SecondaryButton(
+                                    text = dismissText!!,
+                                    onClick = onDismissRequest,
+                                )
+                                PrimaryButton(
+                                    text = confirmText!!,
+                                    onClick = onConfirm!!,
+                                    enabled = confirmEnabled,
+                                    destructive = destructive,
+                                )
+                            }
+                        } else {
+                            // Equal heights: a two-line confirm grows
+                            // both buttons.
+                            Row(
+                                modifier = Modifier.height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+                            ) {
+                                if (dismissText != null) {
+                                    SecondaryButton(
+                                        text = dismissText,
+                                        onClick = onDismissRequest,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
+                                    )
+                                }
+                                if (confirmText != null && onConfirm != null) {
+                                    PrimaryButton(
+                                        text = confirmText,
+                                        onClick = onConfirm,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
+                                        enabled = confirmEnabled,
+                                        destructive = destructive,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1004,6 +1271,10 @@ fun EmptyState(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xxl),
+        // Centred when the caller gives it the full screen (Detail's
+        // missing-holding state passes fillMaxSize and previously got
+        // a top-stuck block); no effect at wrap height.
+        verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
@@ -1012,6 +1283,8 @@ fun EmptyState(
             text = title,
             style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
             textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(HfSpace.Sm))
         Text(
@@ -1034,8 +1307,11 @@ fun LedgerLoadingState(message: String, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = HfSpace.Xxxl)
-            .semantics { contentDescription = message },
+            // Same margin and rhythm as EmptyState: a long message
+            // previously wrapped edge-to-edge with no page margin.
+            .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xxl)
+            .semantics(mergeDescendants = true) { contentDescription = message },
+        verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
@@ -1097,7 +1373,9 @@ fun RangeSelector(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(option)
                     }
-                    .semantics { contentDescription = "Range $option" }
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Range $option"
+                    }
                     .padding(horizontal = HfSpace.Xs, vertical = HfSpace.Md)
                     .heightIn(min = 24.dp),
                 contentAlignment = alignment
@@ -1108,6 +1386,9 @@ fun RangeSelector(
                         color = if (isSelected) HfColors.Champagne else HfColors.MutedSlate,
                         fontWeight = FontWeight.SemiBold,
                     ),
+                    softWrap = false,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1154,21 +1435,23 @@ fun LineChart(
                 val clamped = points[index].coerceIn(0f, 1f)
                 return Offset(sidePad + stepX * index, topPad + (1f - clamped) * usableHeight)
             }
-            // Muted ledger grid: three rules and the baseline.
+            // Muted ledger grid: three rules and the baseline, ending
+            // on the same side edges as the data (and the range labels
+            // below) instead of bleeding 4dp past them on both sides.
             listOf(0.25f, 0.5f, 0.75f).forEach { fraction ->
                 val y = topPad + fraction * usableHeight
                 drawLine(
                     color = HfColors.GridLine,
-                    start = Offset(0f, y),
-                    end = Offset(size.width, y),
+                    start = Offset(sidePad, y),
+                    end = Offset(size.width - sidePad, y),
                     strokeWidth = 1.dp.toPx(),
                 )
             }
             val baselineY = size.height - bottomPad / 2f
             drawLine(
                 color = HfColors.Hairline,
-                start = Offset(0f, baselineY),
-                end = Offset(size.width, baselineY),
+                start = Offset(sidePad, baselineY),
+                end = Offset(size.width - sidePad, baselineY),
                 strokeWidth = 1.dp.toPx(),
             )
             val line = Path().apply {
@@ -1212,9 +1495,12 @@ fun LineChart(
                     radius = HfSpace.Xs.toPx(),
                     center = end,
                 )
+                // Ring radius a half-stroke inside the dot, so its
+                // outer edge lands on the canvas edge instead of being
+                // clipped by it (the end point sits 4dp from the edge).
                 drawCircle(
                     color = HfColors.Ivory,
-                    radius = HfSpace.Xs.toPx(),
+                    radius = HfSpace.Xs.toPx() - 0.5.dp.toPx(),
                     center = end,
                     style = Stroke(width = 1.dp.toPx()),
                 )

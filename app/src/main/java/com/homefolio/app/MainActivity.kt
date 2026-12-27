@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -49,6 +50,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import com.homefolio.app.feature.backup.BackupRestoreHost
@@ -509,7 +511,7 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onTab(t)
                         }
-                        .semantics {
+                        .semantics(mergeDescendants = true) {
                             contentDescription = t.label + if (selected) ", selected" else ""
                         }
                         .padding(vertical = HfSpace.Sm, horizontal = HfSpace.Xs),
@@ -518,9 +520,15 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
                 ) {
                     HfIcon(icon = t.icon, contentDescription = null, tint = tint)
                     Spacer(Modifier.height(HfSpace.Xs))
+                    // One line, always: at font_scale 2 "Holdings"
+                    // is wider than its 72dp cell on a 320dp phone and
+                    // previously wrapped mid-word, growing the bar.
                     Text(
                         t.label,
                         textAlign = TextAlign.Center,
+                        softWrap = false,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         style = HfTextStyles.Caption.copy(
                             color = tint,
                             fontWeight = if (selected) {
@@ -620,13 +628,13 @@ private fun MoreRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $sub"
             }
-            // 64dp pitch, matching Settings/Privacy NavRows: title
-            // stack is 42 (CardTitle 20 + Xs + BodySmall 18), so
-            // Md top (the NavRow title offset) + Sm bottom lands on
-            // 62 and the 64 min-height takes the last 2. Symmetric
-            // Lg padding made this row ~74, taller than every other
-            // menu row. A wrapping sub still grows the row.
-            .padding(top = HfSpace.Md, bottom = HfSpace.Sm),
+            // 64dp pitch, matching Settings/Privacy NavRows exactly:
+            // title stack is 40 (CardTitle 20 + Xs + Caption 16, the
+            // same subtitle style NavRow uses — this row previously
+            // used BodySmall, so More subtitles sat a size larger
+            // than every other menu row) plus Md padding top and
+            // bottom. A wrapping sub still grows the row.
+            .padding(vertical = HfSpace.Md),
         // Tile top aligns with the title and the 20dp chevron box
         // exactly spans the 20dp CardTitle line, so the chevron
         // glyph (centred in its box) centres on the title; neither
@@ -647,15 +655,27 @@ private fun MoreRow(
             Text(
                 title,
                 style = HfTextStyles.CardTitle.copy(color = Ivory),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(HfSpace.Xs))
             Text(
                 sub,
-                style = HfTextStyles.BodySmall.copy(color = MutedSlate),
+                style = HfTextStyles.Caption.copy(color = MutedSlate),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(HfSpace.Md))
-        HfIcon(icon = HfIcons.chevron, contentDescription = null, tint = MutedSlate)
+        // Same −1dp cap-line lift as NavRow/KeyValueRow chevrons;
+        // this one previously sat 3dp lower than NavRow's for the
+        // same title style.
+        HfIcon(
+            icon = HfIcons.chevron,
+            contentDescription = null,
+            modifier = Modifier.offset(y = (-1).dp),
+            tint = MutedSlate,
+        )
     }
     Hairline()
 }
@@ -688,13 +708,14 @@ private fun LoadingScreen(checkpoint: String = "") {
                 Text(
                     "Opening your ledger",
                     style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+                    textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(HfSpace.Xxl))
                 LinearProgressIndicator(
                     modifier = Modifier
                         .width(128.dp)
                         .height(HfSpace.Xs)
-                        .clip(RoundedCornerShape(HfSpace.Xs)),
+                        .clip(RoundedCornerShape(HfShape.PillRadius)),
                     color = Champagne,
                     trackColor = Hairline,
                 )
@@ -707,6 +728,7 @@ private fun LoadingScreen(checkpoint: String = "") {
                 Text(
                     "Step: " + checkpoint,
                     style = HfTextStyles.Caption.copy(color = MutedSlate),
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -728,6 +750,8 @@ private fun StartupErrorScreen(error: Throwable, checkpoint: String = "") {
                 Text(
                     "Homefolio could not start",
                     style = HfTextStyles.ScreenTitle.copy(color = Ivory),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(HfSpace.Md))
                 Text(
@@ -766,6 +790,8 @@ private fun LastLaunchStoppedScreen(
                         "Homefolio stopped last launch"
                     },
                     style = HfTextStyles.ScreenTitle.copy(color = Ivory),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(

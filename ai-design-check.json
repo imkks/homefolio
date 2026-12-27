@@ -1,0 +1,16 @@
+{
+  "properNouns": [
+    "Homefolio",
+    "Keshav",
+    "Meera",
+    "Jan",
+    "EPF",
+    "NPS",
+    "Demat"
+  ],
+  "allow": {
+    "type-scale": [
+      "**/ui/components/Typography.kt"
+    ]
+  }
+}

@@ -10,8 +10,8 @@ android {
         applicationId = "com.homefolio.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.3.6"
+        versionCode = 12
+        versionName = "0.3.7"
     }
     // Stable debug signing: the VM's default /root/.android/debug.keystore is
     // regenerated on restart, which changes the APK signature and blocks

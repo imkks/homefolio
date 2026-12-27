@@ -204,7 +204,7 @@ object HfIcons {
         lineTo(19f, 9f)
     }
 
-    /** Quiet warning: an arch-topped marker with a dot, never a filled triangle. */
+    /** Quiet warning: a thin-line triangle with a dot, never filled. */
     val alert: ImageVector = hfIcon("alert") {
         moveTo(12f, 4f)
         lineTo(20.5f, 19f)

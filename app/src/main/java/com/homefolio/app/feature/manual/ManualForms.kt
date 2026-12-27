@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.data.model.PortfolioData
@@ -246,6 +247,11 @@ fun <T> ChoiceChips(
                     Spacer(Modifier.width(HfSpace.Sm))
                     Text(
                         text = text,
+                        // A 60+ char person/account name must not
+                        // turn the chip into a full-width paragraph.
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (isSelected) {
                             HfColors.Champagne
                         } else {
@@ -314,7 +320,9 @@ private fun FormNote(text: String) {
 /** A quiet ledger group heading inside a long form. */
 @Composable
 private fun FormSection(title: String) {
-    Column {
+    // Extra top padding: the form's uniform Lg spacing otherwise
+    // gives a section heading no more air above than below.
+    Column(modifier = Modifier.padding(top = HfSpace.Md)) {
         Text(
             text = title,
             modifier = Modifier.semantics { heading() },
@@ -871,6 +879,8 @@ fun TransactionFormDialog(
             text = holdingName,
             color = HfColors.Ivory,
             style = HfTextStyles.SectionTitle,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         ChoiceChips(
             label = "Transaction type",
@@ -915,6 +925,8 @@ fun TransactionFormDialog(
                         style = HfTextStyles.Label.copy(
                             fontWeight = FontWeight.SemiBold,
                         ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.width(HfSpace.Lg))
                     Text(
@@ -928,6 +940,8 @@ fun TransactionFormDialog(
                         style = HfTextStyles.Label.copy(
                             fontWeight = FontWeight.SemiBold,
                         ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Row(

@@ -97,6 +97,9 @@ object HfShape {
 
     /** Dialog bottom corners; the top corners use [ArchTopRadius]. */
     val DialogRadius = 16.dp
+
+    /** Widest a dialog ever gets, however wide the window is. */
+    val DialogMaxWidth = 520.dp
     val PageMargin = 20.dp
     val MinTouchTarget = 48.dp
     val IconSize = 20.dp

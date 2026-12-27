@@ -159,12 +159,14 @@ fun DataHealthScreen(
                         "cost and a current price, and no duplicates or " +
                         "missing identifiers were found.",
                 )
+                Spacer(Modifier.weight(1f))
                 Column(
                     modifier = Modifier.padding(
                         horizontal = HfShape.PageMargin,
                     ),
                 ) {
                     HealthFooter(isSample = report.isSample)
+                    Spacer(Modifier.height(HfSpace.Xl))
                 }
             }
 
@@ -195,6 +197,8 @@ fun DataHealthScreen(
                             style = HfTextStyles.DisplayFigure.copy(
                                 color = HfColors.Ivory,
                             ),
+                            maxLines = 1,
+                            softWrap = false,
                         )
                         Spacer(Modifier.height(HfSpace.Sm))
                         Text(
@@ -214,7 +218,7 @@ fun DataHealthScreen(
                         )
                         Spacer(Modifier.height(HfSpace.Md))
                         Hairline()
-                        Spacer(Modifier.height(HfSpace.Md))
+                        Spacer(Modifier.height(HfSpace.Sm))
                         // Group counts at a glance, ledger style.
                         report.groups.forEach { group ->
                             Row(
@@ -243,6 +247,8 @@ fun DataHealthScreen(
                                         color = HfColors.LossRose,
                                     ),
                                     textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -292,6 +298,8 @@ fun DataHealthScreen(
                                         color = HfColors.LossRose,
                                     ),
                                     textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                             Spacer(Modifier.height(HfSpace.Md))
@@ -425,10 +433,11 @@ private fun HealthRow(
                 )
             }
             Spacer(Modifier.width(HfSpace.Md))
+            // No chevron offset: the 20dp box spans the CardTitle line,
+            // matching MoreRow on the More screen.
             HfIcon(
                 icon = HfIcons.chevronRight,
                 contentDescription = null,
-                modifier = Modifier.offset(y = (-3).dp),
                 tint = HfColors.MutedSlate,
             )
         }
@@ -536,7 +545,9 @@ fun DataHealthEntryRow(
                 .semantics(mergeDescendants = true) {
                     contentDescription = "Data health. $subtitle"
                 }
-                .padding(vertical = HfSpace.Lg),
+                // 64dp pitch like the MoreRows below this row on More:
+                // Md top (the NavRow title offset) + Sm bottom.
+                .padding(top = HfSpace.Md, bottom = HfSpace.Sm),
             verticalAlignment = Alignment.Top,
         ) {
             Box(

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -202,13 +203,19 @@ fun SettingsScreen(
                 SectionTitle("Protection and price feeds")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
+                val autoLockSeconds = privacy.appLockPolicy.autoLockAfter.seconds
                 NavRow(
                     label = "App lock and auto-lock",
-                    subtitle = if (privacy.appLockPolicy.isEnabled) {
-                        "On — auto-locks after " +
-                            "${privacy.appLockPolicy.autoLockAfter.seconds} seconds away"
-                    } else {
+                    subtitle = if (!privacy.appLockPolicy.isEnabled) {
                         "Off — turn on in Privacy centre"
+                    } else if (autoLockSeconds == 0L) {
+                        "On — auto-locks immediately"
+                    } else if (autoLockSeconds == 60L) {
+                        "On — auto-locks after 1 minute away"
+                    } else if (autoLockSeconds % 60L == 0L) {
+                        "On — auto-locks after ${autoLockSeconds / 60} minutes away"
+                    } else {
+                        "On — auto-locks after $autoLockSeconds seconds away"
                     },
                     onClick = onOpenPrivacy,
                 )
@@ -240,7 +247,7 @@ fun SettingsScreen(
                 Hairline()
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 200)) {
                 SectionTitle("About")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -264,6 +271,8 @@ fun SettingsScreen(
                             "(${BuildConfig.VERSION_CODE})",
                         color = HfColors.MutedSlate,
                         style = HfTextStyles.MonoCaption,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 Hairline()
@@ -275,7 +284,7 @@ fun SettingsScreen(
                 Hairline()
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+            Column(modifier = Modifier.hfEntrance(delayMillis = 240)) {
                 SectionTitle("Tax estimates")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -332,7 +341,7 @@ private fun EmptyGroup(title: String, body: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = HfSpace.Xxl),
+            .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
@@ -368,8 +377,8 @@ private fun ManageRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = HfSpace.Md)
-            .heightIn(min = 40.dp),
+            .padding(vertical = HfSpace.Sm)
+            .heightIn(min = HfShape.MinTouchTarget),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -415,20 +424,25 @@ private fun RowAction(
             .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) { onClick() }
             .semantics { this.contentDescription = contentDescription }
-            // The edge action's text ends on the row's right column.
+            // Both actions are real 48dp targets: "Edit" text alone is
+            // ~28dp wide, so the box carries a 48dp minimum width and the
+            // edge action's text ends on the row's right column.
+            .widthIn(min = HfShape.MinTouchTarget)
             .padding(
                 start = HfSpace.Sm,
-                end = if (edge) 0.dp else HfSpace.Sm,
+                end = 0.dp,
                 top = HfSpace.Md,
                 bottom = HfSpace.Md,
             )
             .heightIn(min = 24.dp),
-        contentAlignment = Alignment.Center,
+        contentAlignment = if (edge) Alignment.CenterEnd else Alignment.Center,
     ) {
         Text(
             text = label,
             color = color,
             style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
