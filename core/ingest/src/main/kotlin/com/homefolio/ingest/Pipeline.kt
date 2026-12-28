@@ -99,6 +99,8 @@ fun buildPreview(
         )
     }
 
+    applySettlementClassification(classified, existing, batchAsExisting)
+
     return ImportPreview(
         source = result.source,
         fileName = sanitizeFileName(fileName),
@@ -113,6 +115,156 @@ fun buildPreview(
     )
 }
 
+
+/**
+ * Settlement pass (Chavanni depository rule): a New depository
+ * credit/debit that delivers broker trades already known is
+ * reclassified [Classification.Settled] so it is not imported on
+ * top of the tradebook. Stored depository rows consume settlement
+ * capacity first, so a later file cannot steal a stored row's
+ * match. Off-market/unclear narrations never settle.
+ */
+private fun applySettlementClassification(
+    classified: MutableList<ClassifiedTransaction>,
+    existing: List<ExistingTransaction>,
+    batchAsExisting: List<ExistingTransaction>,
+) {
+    fun isDepository(tx: ParsedTransaction): Boolean =
+        tx.source in setOf(SourceKind.CDSL_CAS, SourceKind.NSDL_CAS) &&
+            tx.type in setOf(TxType.TRANSFER_IN, TxType.TRANSFER_OUT) &&
+            tx.tradeDate != null && (tx.quantity?.signum() ?: 0) > 0 &&
+            tx.instrument.identityKey() != null
+
+    val incoming = classified.filter {
+        it.classification is Classification.New && isDepository(it.transaction)
+    }
+    if (incoming.isEmpty()) return
+
+    val batchNewIndexes = classified
+        .filter { it.classification is Classification.New }
+        .map { it.index }.toSet()
+    val tradeCandidates = existing.filter {
+        it.type in setOf(TxType.BUY, TxType.SELL) &&
+            it.source !in setOf(SourceKind.CDSL_CAS, SourceKind.NSDL_CAS)
+    } + batchAsExisting.filter {
+        it.id.removePrefix("batch:").toIntOrNull() in batchNewIndexes &&
+            it.type in setOf(TxType.BUY, TxType.SELL) &&
+            it.source !in setOf(SourceKind.CDSL_CAS, SourceKind.NSDL_CAS)
+    }
+    if (tradeCandidates.isEmpty()) return
+
+    // Group by instrument AND holder: settlement is per PAN in
+    // Chavanni, so two holders' rows for one ISIN must not share
+    // broker-trade capacity. Rows with no holder evidence group
+    // together (differentHolder still guards each candidate).
+    fun holderKey(tx: ParsedTransaction): String =
+        listOf(tx.panMasked, tx.accountMasked, tx.instrument.folioMasked)
+            .joinToString("|") { it?.uppercase()?.filter { c -> c.isLetterOrDigit() }.orEmpty() }
+    for ((groupKey, group) in incoming.groupBy {
+        it.transaction.instrument.identityKey() to holderKey(it.transaction)
+    }) {
+        val identity = groupKey.first
+        val firstTx = group.first().transaction
+        val trades = tradeCandidates.filter { candidate ->
+            candidate.instrument.identityKey() == identity &&
+                candidate.tradeDate != null &&
+                (candidate.quantity?.signum() ?: 0) > 0 &&
+                !differentHolder(firstTx, candidate)
+        }.map { candidate ->
+            BrokerTrade(
+                ref = candidate.id,
+                tradeDate = candidate.tradeDate!!,
+                quantity = candidate.quantity!!.abs(),
+                side = if (candidate.type == TxType.BUY) {
+                    BrokerSide.BUY
+                } else {
+                    BrokerSide.SELL
+                },
+            )
+        }
+        if (trades.isEmpty()) continue
+        // Stored depository rows settle first (negative keys/order).
+        // Only stored DEPOSITORY rows consume capacity: a stored gift
+        // or own-account transfer is not a settlement delivery and
+        // must not steal a broker trade's match.
+        val storedRows = existing.filter { candidate ->
+            candidate.source in setOf(
+                    SourceKind.CDSL_CAS, SourceKind.NSDL_CAS, SourceKind.UNKNOWN,
+                ) &&
+                candidate.type in setOf(TxType.TRANSFER_IN, TxType.TRANSFER_OUT) &&
+                candidate.instrument.identityKey() == identity &&
+                candidate.tradeDate != null &&
+                (candidate.quantity?.signum() ?: 0) > 0 &&
+                !differentHolder(firstTx, candidate)
+        }.mapIndexed { i, candidate ->
+            DepositoryRow(
+                key = -(i + 1),
+                tradeDate = candidate.tradeDate!!,
+                quantity = candidate.quantity!!.abs(),
+                side = if (candidate.type == TxType.TRANSFER_IN) {
+                    SettlementSide.IN
+                } else {
+                    SettlementSide.OUT
+                },
+                // Already in the ledger as a depository row: it
+                // consumed capacity when imported, narration or not.
+                kind = DepositoryNarrationKind.MARKET,
+                order = -1000 + i,
+            )
+        }
+        val incomingRows = group.map { row ->
+            val tx = row.transaction
+            val narration = depositoryNarrationOf(
+                tx.rawType,
+                tx.notes ?: tx.rawFields.entries.firstOrNull { (key, _) ->
+                    key.lowercase().contains("narration") ||
+                        key.lowercase().contains("description") ||
+                        key.lowercase().contains("particular")
+                }?.value,
+            )
+            DepositoryRow(
+                key = row.index,
+                tradeDate = tx.tradeDate!!,
+                quantity = tx.quantity!!.abs(),
+                side = if (tx.type == TxType.TRANSFER_IN) {
+                    SettlementSide.IN
+                } else {
+                    SettlementSide.OUT
+                },
+                kind = classifyDepositoryNarration(narration),
+                order = row.index,
+            )
+        }
+        val matches = matchSettlements(storedRows + incomingRows, trades)
+            .filter { it.row.key >= 0 && it.settled.signum() > 0 }
+        for (match in matches) {
+            val position = classified.indexOfFirst { it.index == match.row.key }
+            if (position < 0) continue
+            val allocationText = match.allocations.joinToString {
+                "${it.quantity.stripTrailingZeros().toPlainString()} " +
+                    "from ${it.side.name.lowercase()} on ${it.tradeDate}"
+            }
+            val reason = if (match.remainder.signum() == 0) {
+                "Settles broker trade(s) already in the ledger " +
+                    "($allocationText); importing it would double-count"
+            } else {
+                "Partly settles broker trade(s) ($allocationText); " +
+                    "${match.remainder.stripTrailingZeros().toPlainString()} " +
+                    "unit(s) are not explained by a broker trade - " +
+                    "needs your answer in review"
+            }
+            classified[position] = classified[position].copy(
+                classification = Classification.Settled(
+                    settledQuantity = match.settled,
+                    remainderQuantity = match.remainder,
+                    allocations = match.allocations,
+                    reason = reason,
+                ),
+            )
+        }
+    }
+}
+
 /**
  * True when both sides name a folio/account/PAN and they differ.
  * Comparison is on the FULL masked identity, never the last 4 digits:
@@ -123,6 +275,20 @@ fun buildPreview(
  * masks read as X); a genuinely different mask length still differs,
  * which errs toward keeping both rows for review.
  */
+private fun differentFolioOrAccount(
+    tx: ParsedTransaction,
+    candidate: ExistingTransaction,
+): Boolean {
+    fun norm(v: String?) = v?.uppercase()?.filter { it.isLetterOrDigit() }
+        ?.ifEmpty { null }
+    val folioA = norm(tx.instrument.folioMasked)
+    val folioB = norm(candidate.instrument.folioMasked)
+    val acctA = norm(tx.accountMasked)
+    val acctB = norm(candidate.accountMasked)
+    return (folioA != null && folioB != null && folioA != folioB) ||
+        (acctA != null && acctB != null && acctA != acctB)
+}
+
 private fun differentHolder(tx: ParsedTransaction, candidate: ExistingTransaction): Boolean {
     fun holderKey(value: String?): String? {
         if (value.isNullOrBlank()) return null
@@ -142,9 +308,10 @@ private fun differentHolder(tx: ParsedTransaction, candidate: ExistingTransactio
         val keyB = holderKey(b)
         return keyA != null && keyB != null && keyA != keyB
     }
-    return differs(tx.instrument.folioMasked, candidate.instrument.folioMasked) ||
-        differs(tx.accountMasked, candidate.accountMasked) ||
-        differs(tx.panMasked, candidate.panMasked)
+    // Chavanni common.py: holder identity is PAN-only. Blocking on
+    // account/folio broke cross-source dedup/settlement (same PAN,
+    // broker account vs demat account are different refs).
+    return differs(tx.panMasked, candidate.panMasked)
 }
 
 /**
@@ -176,6 +343,17 @@ private fun classify(
     config: DedupConfig,
     consumedIds: Set<String> = emptySet(),
 ): Classification {
+    // 0. Exact content fingerprint first: an identical row elsewhere in
+    // the pool is a duplicate even if another row shares the external
+    // id with differing fields (exact-match before near-match conflict).
+    val fingerprint0 = tx.fingerprint()
+    pool.firstOrNull {
+        it.id !in consumedIds &&
+            it.effectiveFingerprint() == fingerprint0 && !differentHolder(tx, it)
+    }?.let {
+        return Classification.Duplicate(it.id, "Identical instrument/date/type/quantity/price/amount")
+    }
+
     // 1. External id match (same source only: ids collide across brokers).
     //    A consumed match can still conflict (corrected copy), but an
     //    identical consumed match is an extra copy, not a duplicate.
@@ -251,6 +429,10 @@ private fun classify(
                 // transaction, not two. Cash rows have no quantity, so
                 // amount equality alone decides there.
                 candidate.id !in consumedIds &&
+                    // Identical SIPs in different folios/accounts are
+                    // both real (fingerprint carries folio/account);
+                    // near-match must not swallow the second.
+                    !differentFolioOrAccount(tx, candidate) &&
                     ((sameQuantity && (sameAmount || samePrice) && !priceDiffers && !amountDiffers) ||
                         (tx.quantity == null && candidate.quantity == null && sameAmount &&
                             !priceDiffers)) ->
@@ -333,6 +515,13 @@ data class CommitOptions(
      * user classifies/dates them, instead of inserting garbage.
      */
     val includeNeedsReview: Boolean = false,
+    /**
+     * Import the unexplained remainder of a partly-settled
+     * depository row (quantity reduced to the remainder, amount
+     * unknown). Default false: the remainder is the user's
+     * question, never auto-imported.
+     */
+    val includeSettledRemainder: Boolean = false,
 )
 
 sealed interface PlannedAction {
@@ -364,6 +553,8 @@ data class CommitPlan(
     val skipped: List<SkippedEntry>,
     val holdings: List<ParsedHolding>,
     val replacedSnapshots: List<ExistingTransaction>,
+    /** Holdings that cannot commit (no quantity / no identity), named. */
+    val skippedHoldings: List<Pair<ParsedHolding, String>> = emptyList(),
 )
 
 fun buildCommitPlan(
@@ -383,6 +574,29 @@ fun buildCommitPlan(
             continue
         }
         val tx = row.transaction
+        // Commit guard: a quantity-bearing row with no quantity can
+        // never insert; name it instead of failing the whole commit.
+        if (tx.type in setOf(
+                TxType.BUY, TxType.SELL, TxType.PURCHASE, TxType.REDEMPTION,
+                TxType.SWITCH_IN, TxType.SWITCH_OUT,
+                TxType.TRANSFER_IN, TxType.TRANSFER_OUT,
+            ) && (tx.quantity == null || tx.quantity.signum() <= 0)
+        ) {
+            skipped += SkippedEntry(
+                row.index,
+                "Units unknown for this row; excluded from commit - " +
+                    "add it manually with the quantity from the statement",
+            )
+            continue
+        }
+        if (tx.instrument.identityKey() == null) {
+            skipped += SkippedEntry(
+                row.index,
+                "No ISIN, symbol or folio identity for this row; " +
+                    "excluded from commit - identify the holding in review",
+            )
+            continue
+        }
         if (!options.includeNeedsReview &&
             (tx.type == null || tx.tradeDate == null || tx.confidence <= 0.0)
         ) {
@@ -405,6 +619,29 @@ fun buildCommitPlan(
                 entries += PlannedEntry(row.index, row.transaction, PlannedAction.Insert)
             } else {
                 skipped += SkippedEntry(row.index, "Duplicate of ${classification.existingId}: ${classification.reason}")
+            }
+
+            is Classification.Settled -> when {
+                classification.fullySettled -> skipped += SkippedEntry(
+                    row.index, "Settled: ${classification.reason}",
+                )
+                options.includeSettledRemainder -> entries += PlannedEntry(
+                    row.index,
+                    tx.copy(
+                        quantity = classification.remainderQuantity,
+                        price = null,
+                        amount = null,
+                        warnings = tx.warnings +
+                            "Only the unsettled remainder was imported; " +
+                            "cost is unknown",
+                    ),
+                    PlannedAction.Insert,
+                )
+                else -> skipped += SkippedEntry(
+                    row.index,
+                    "Partly settled, remainder needs an answer: " +
+                        classification.reason,
+                )
             }
 
             is Classification.Conflict -> when (
@@ -435,14 +672,27 @@ fun buildCommitPlan(
         }
     }
 
+    val (committableHoldings, skippedHoldings) = preview.holdings
+        .partition { it.quantity != null && it.quantity.signum() > 0 &&
+            it.instrument.identityKey() != null }
     return CommitPlan(
         commitId = idGenerator.nextId(),
         source = preview.source,
         fileName = preview.fileName,
         entries = entries,
         skipped = skipped,
-        holdings = preview.holdings,
+        holdings = committableHoldings,
         replacedSnapshots = replaced,
+        skippedHoldings = skippedHoldings.map { holding ->
+            holding to when {
+                holding.quantity == null || holding.quantity.signum() <= 0 ->
+                    "Units unknown (UCC/folio row without a quantity); " +
+                        "not added - check the statement's MF folio section"
+                else ->
+                    "No ISIN or folio identity; not added - " +
+                        "identify this holding in review"
+            }
+        },
     )
 }
 

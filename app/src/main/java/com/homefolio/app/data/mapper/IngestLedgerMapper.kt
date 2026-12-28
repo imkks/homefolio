@@ -57,6 +57,9 @@ data class MappingContext(
     val accountId: UUID,
     val instrumentId: UUID,
     val personId: UUID? = null,
+    /** Set when identity is ambiguous (PAN-suffix collision / no PAN
+     * with several people): row goes to review, never silently merged. */
+    val reviewReason: String? = null,
     /**
      * Quantity held immediately before this row, when the caller knows it
      * from the ledger. Only used to derive a bonus ratio exactly from a
@@ -95,6 +98,8 @@ object IngestLedgerMapper {
         SourceKind.NSDL_CAS, SourceKind.CDSL_CAS -> EventSource.CAS_IMPORT
         SourceKind.ZERODHA_TRADEBOOK, SourceKind.GROWW, SourceKind.KUVERA,
         SourceKind.UPSTOX, SourceKind.GENERIC_CSV, SourceKind.XLSX,
+        SourceKind.COLUMN_MAPPING, SourceKind.CHAVANNI_CSV,
+        SourceKind.STATEMENT_V1,
         SourceKind.UNKNOWN -> EventSource.BROKER_IMPORT
     }
 
@@ -114,6 +119,9 @@ object IngestLedgerMapper {
                 transaction,
                 listOf("Could not match this row to an account/instrument"),
             )
+        }
+        context.reviewReason?.let {
+            return MappingResult.NeedsReview(transaction, listOf(it))
         }
         val currency = transaction.currency?.uppercase()
         if (currency != null && currency != Money.INR) {

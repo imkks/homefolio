@@ -124,10 +124,22 @@ fun QualityReason.label(): String = when (this) {
  * user picks a destination in the chooser.
  */
 fun shareText(context: Context, title: String, text: String) {
+    // FileProvider EXTRA_STREAM, never EXTRA_TEXT: a large ledger CSV
+    // in a binder extra crashes with TransactionTooLargeException.
+    val dir = java.io.File(context.cacheDir, "backup").apply { mkdirs() }
+    val safeName = title.lowercase()
+        .replace(Regex("[^a-z0-9]+"), "-").trim('-')
+        .ifEmpty { "homefolio-export" } + ".csv"
+    val file = java.io.File(dir, safeName)
+    file.writeText(text)
+    val uri = androidx.core.content.FileProvider.getUriForFile(
+        context, "${context.packageName}.fileprovider", file,
+    )
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/csv"
         putExtra(Intent.EXTRA_SUBJECT, title)
-        putExtra(Intent.EXTRA_TEXT, text)
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(intent, title))
 }

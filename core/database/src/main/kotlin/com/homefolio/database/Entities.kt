@@ -87,8 +87,10 @@ data class AccountEntity(
         require(label.isNotBlank()) { "label must not be blank" }
         require(
             identifierMasked == null ||
-                identifierMasked.any { it == '•' || it == '*' },
-        ) { "identifier_masked must be masked (contain • or *); raw account numbers are never stored" }
+                identifierMasked.any { it == '•' || it == '*' } ||
+                // maskAccountRef X-mask, incl. short folio refs (X1234).
+                Regex("""^X+.{0,4}$""").matches(identifierMasked),
+        ) { "identifier_masked must be masked (•, * or XXXX prefix); raw account numbers are never stored" }
     }
 }
 

@@ -83,8 +83,27 @@ data class Schedule112AWorksheet(
         return sb.toString()
     }
 
-    private fun csv(s: String): String =
-        if (s.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+    /**
+     * Spreadsheet-formula-safe cell, mirroring Chavanni's
+     * export_format.escape_csv_cell: a leading =, +, -, @, tab or CR
+     * (or a leading apostrophe) gets an apostrophe prefix before
+     * quoting, so a crafted instrument name cannot run as a formula
+     * when the worksheet is opened.
+     */
+    private fun csv(s: String): String {
+        val escaped = when {
+            s.isEmpty() -> s
+            s.startsWith("'") -> "'$s"
+            s[0] in charArrayOf('=', '+', '-', '@', '\t', '\r') ||
+                s.trimStart(' ').firstOrNull()?.let { it in charArrayOf('=', '+', '-', '@') } == true -> "'$s"
+            else -> s
+        }
+        return if (escaped.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+            "\"" + escaped.replace("\"", "\"\"") + "\""
+        } else {
+            escaped
+        }
+    }
 
     private fun num(v: BigDecimal?): String =
         v?.setScale(2, RoundingMode.HALF_UP)?.toPlainString() ?: ""
@@ -132,7 +151,7 @@ object Schedule112A {
                     ?: "Long-term equity lot not confirmed eligible for s.112A.")
                 continue
             }
-            val pre2018 = Grandfathering.appliesTo(lot.acquisitionDate)
+            val pre2018 = Grandfathering.appliesTo(lot.acquisitionDate, lot.splitDate)
             val totalFmv = if (pre2018 && lot.quantity != null && lot.fmv31Jan2018PerUnit != null)
                 lot.fmv31Jan2018PerUnit * lot.quantity else null
             val lower = if (pre2018 && totalFmv != null)

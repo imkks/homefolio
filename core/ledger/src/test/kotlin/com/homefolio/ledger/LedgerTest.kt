@@ -484,8 +484,9 @@ class AnalyticsTest {
 
 class CorporateActionFifoTest {
     @Test fun `split then bonus preserves each lot cost and fifo order`() {
-        // Lot A 10 @100 (2024-01), lot B 10 @120 (2024-02): cost 2200.
-        // Split 2:1 -> 20+20; bonus 1:2 -> 30+30. Total cost still 2200.
+        // Lot A 10 @100, lot B 10 @120: cost 2200. Split 2:1 -> 20+20
+        // (splitDate carried). Bonus 1:2 -> separate nil-cost lot of 20
+        // dated credit date; originals keep quantity/cost. Total 60/2200.
         val events = listOf(
             buy("10", "100", "2024-01-01"),
             buy("10", "120", "2024-02-01"),
@@ -495,28 +496,33 @@ class CorporateActionFifoTest {
         val holding = HoldingsProjector.project(events).holdings.single()
         assertBd("60", holding.quantity)
         assertBd("2200", holding.totalInvested)
-        assertEquals(2, holding.lots.size)
-        assertBd("30", holding.lots[0].quantityRemaining)
+        assertEquals(3, holding.lots.size)
+        assertBd("20", holding.lots[0].quantityRemaining)
         assertBd("1000", holding.lots[0].totalCostRemaining)
         assertEquals(LocalDate.of(2024, 1, 1), holding.lots[0].acquiredDate)
-        assertBd("30", holding.lots[1].quantityRemaining)
+        assertEquals(LocalDate.of(2024, 3, 1), holding.lots[0].splitDate)
+        assertBd("20", holding.lots[1].quantityRemaining)
         assertBd("1200", holding.lots[1].totalCostRemaining)
+        assertBd("20", holding.lots[2].quantityRemaining)
+        assertBd("0", holding.lots[2].totalCostRemaining)
+        assertEquals(LocalDate.of(2024, 4, 1), holding.lots[2].acquiredDate)
+        assertTrue(holding.lots[2].isBonusLot)
 
-        // Sell 40 @50 = 2000: FIFO takes all of A (cost 1000) and 10 of
-        // B (cost 400); gain 600, remaining 20 invested 800.
+        // Sell 40 @50 = 2000: FIFO takes A (1000) and B (1200) before the
+        // younger bonus lot; loss 200, remaining 20 bonus invested 0.
         val sold = HoldingsProjector.project(
             events + sell("40", "50", "2024-06-01"),
         )
         val gain = sold.realizedGains.single()
-        assertBd("1400", gain.costBasisKnown)
-        assertBd("600", gain.gain)
+        assertBd("2200", gain.costBasisKnown)
+        assertBd("-200", gain.gain)
         assertEquals(2, gain.consumptions.size)
-        assertBd("30", gain.consumptions[0].quantity)
+        assertBd("20", gain.consumptions[0].quantity)
         assertBd("1000", gain.consumptions[0].costBasis)
-        assertBd("10", gain.consumptions[1].quantity)
-        assertBd("400", gain.consumptions[1].costBasis)
+        assertBd("20", gain.consumptions[1].quantity)
+        assertBd("1200", gain.consumptions[1].costBasis)
         assertBd("20", sold.holdings.single().quantity)
-        assertBd("800", sold.holdings.single().totalInvested)
+        assertBd("0", sold.holdings.single().totalInvested)
         assertTrue(sold.closedPositions.isEmpty())
     }
 
@@ -539,13 +545,15 @@ class CorporateActionFifoTest {
     }
 
     @Test fun `bonus on unknown cost lot stays unknown not zero`() {
+        // Original 10 stay unknown-cost; bonus 10 are a known nil-cost lot.
         val holding = HoldingsProjector.project(listOf(
             OpeningLot(meta("2024-01-01"), BigDecimal("10")),
             Bonus(meta("2024-02-01"), 1, 1),
         )).holdings.single()
         assertBd("20", holding.quantity)
         assertNull(holding.totalInvested)
-        assertBd("20", holding.unknownCostQuantity)
+        assertBd("10", holding.unknownCostQuantity)
+        assertBd("10", holding.knownCostQuantity)
     }
 }
 

@@ -16,6 +16,9 @@ data class PriceQuote(
     val pricePerUnit: BigDecimal,
     val previousPricePerUnit: BigDecimal? = null,
     val asOfDate: LocalDate? = null,
+    /** Latest price older than the stale window: label it, don't
+     * present it as today's. */
+    val isStale: Boolean = false,
 )
 
 data class DayChange(

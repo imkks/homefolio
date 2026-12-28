@@ -28,6 +28,16 @@ enum class AssetClass {
     GOLD_PHYSICAL,
     IMMOVABLE_PROPERTY,
     SOVEREIGN_GOLD_BOND,
+    /** Market-linked debenture: always deemed short-term (s.50AA/s.76), whenever acquired. */
+    MARKET_LINKED_DEBENTURE,
+    /** Unlisted bond/debenture: deemed short-term for transfers on/after 23 Jul 2024. */
+    UNLISTED_BOND_DEBENTURE,
+    /**
+     * No checked rule (Chavanni's custom-asset/non-SGB-bond reading): the
+     * known gain is reported but left out of every total, to be worked
+     * out by hand. Never taxed at a guessed rate.
+     */
+    MANUAL_TAX_REVIEW,
     OTHER_CAPITAL_ASSET,
 }
 
@@ -82,6 +92,23 @@ data class RealisedLot(
     val fundOfFundsIntoSpecifiedPct: BigDecimal? = null,
     val sgbHeldFromOriginalIssue: Boolean? = null,
     val sgbRedeemedAtMaturity: Boolean? = null,
+    /**
+     * True when the MF class is a conservative guess (Chavanni): a loss
+     * held more than 12 months is then counted as a long-term loss, so
+     * the guess never widens set-off. Gains keep the guessed class.
+     */
+    val mfClassGuessed: Boolean = false,
+    /**
+     * SGB held in demat (listed) vs RBI certificate only. Explicit
+     * false = certificate: not listed (36/24 months; a taxable
+     * redemption on/after 23 Jul 2024 is deemed short-term, slab).
+     * Null = form not modelled, treated as listed. Not verified.
+     */
+    val sgbHeldInDemat: Boolean? = null,
+    /** Latest split date affecting the lot. Gain term runs from the split
+     * date, loss term from original acquisition; grandfathering needs both
+     * acquisition and split on/before 31 Jan 2018. */
+    val splitDate: LocalDate? = null,
 )
 
 /** One open (unrealised) lot, valued as of a date, for harvesting analysis. */
@@ -103,6 +130,10 @@ data class OpenLot(
     val fundOfFundsIntoSpecifiedPct: BigDecimal? = null,
     val sgbHeldFromOriginalIssue: Boolean? = null,
     val sgbRedeemedAtMaturity: Boolean? = null,
+    /** Guessed MF class: excluded from harvesting (term/result depends on class). */
+    val mfClassGuessed: Boolean = false,
+    val sgbHeldInDemat: Boolean? = null,
+    val splitDate: LocalDate? = null,
 )
 
 data class ClassifiedGain(

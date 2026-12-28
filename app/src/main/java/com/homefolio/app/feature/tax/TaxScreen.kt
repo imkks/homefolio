@@ -31,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,8 +107,27 @@ fun TaxScreen(state: HomefolioStateHolder) {
 
     // taxOverrides is a key so editing a fund's tax class or 2018 value
     // on its holding page recomputes these figures.
-    val tax = remember(data, scope, financialYear, taxOverrides) {
-        state.taxState(data, scope, financialYear)
+    // Off the main thread: tax projection over a large ledger must
+    // not jank/crash composition. Null = loaded gate.
+    val taxOrNull by produceState<TaxUiState?>(
+        null, data, scope, financialYear, taxOverrides,
+    ) {
+        value = kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.Default,
+        ) { state.taxState(data, scope, financialYear) }
+    }
+    val tax = taxOrNull ?: run {
+        Column(
+            modifier = Modifier.fillMaxSize().background(HfColors.Background),
+        ) {
+            ScreenHeader(title = "Tax")
+            Hairline()
+            com.homefolio.app.ui.components.LedgerLoadingState(
+                message = "Working out your tax estimate",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
+        return
     }
 
     Column(
@@ -266,6 +286,27 @@ fun TaxScreen(state: HomefolioStateHolder) {
                             },
                         )
                         SecondaryButton(
+                            text = "Share tax pack CSVs",
+                            onClick = {
+                                // TaxPack bundle (capital gains, totals,
+                                // 112A, dividends, left-out) per person,
+                                // one CSV file with file markers.
+                                val bundle = tax.people.joinToString("\n") { person ->
+                                    val files = com.homefolio.tax.TaxPack.build(
+                                        person.estimate, person.incomeSummary,
+                                    )
+                                    files.entries.joinToString("\n") { (name, csv) ->
+                                        "# ${person.personName} / $name\n$csv"
+                                    }
+                                }
+                                shareText(
+                                    context,
+                                    "Homefolio tax pack FY ${financialYear.label}",
+                                    bundle,
+                                )
+                            },
+                        )
+                        SecondaryButton(
                             text = "Preview tax summary CSV",
                             onClick = {
                                 exportPreview =
@@ -311,7 +352,14 @@ fun TaxScreen(state: HomefolioStateHolder) {
                 // CSV columns only line up unwrapped; wrapping broke
                 // every row mid-figure. Scroll sideways instead.
                 Text(
-                    text = csv,
+                    // Preview only: rendering a 5000-line CSV in a
+                    // dialog janks/crashes; share sends the full file.
+                    text = csv.lineSequence().take(80).joinToString("\n") +
+                        if (csv.count { it == '\n' } > 80) {
+                            "\n… preview only; Share sends the full CSV"
+                        } else {
+                            ""
+                        },
                     style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
                     softWrap = false,
                 )
@@ -447,6 +495,24 @@ private fun RealisedLedger(
                 valueColor = HfColors.LossRose,
             )
         }
+        if (tax.dividendPeriodTotals.any { it.second.signum() > 0 }) {
+            Hairline()
+            Text(
+                text = "Dividends by Schedule OS period",
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                modifier = Modifier.padding(top = HfSpace.Md),
+            )
+            for ((label, total) in tax.dividendPeriodTotals) {
+                if (total.signum() > 0) {
+                    KeyValueRow(
+                        label = label,
+                        value = total.moneyText(hidden = amountsHidden),
+                        valueColor = HfColors.Secondary,
+                        subRow = true,
+                    )
+                }
+            }
+        }
         if (tax.unknownGainCount > 0) {
             Hairline()
             Text(
@@ -528,7 +594,7 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
     }
     val animatedFraction by animateFloatAsState(
         targetValue = remainingFraction,
-        animationSpec = tween(durationMillis = HfMotion.DurationMs, easing = HfMotion.Easing),
+        animationSpec = tween(durationMillis = if (com.homefolio.app.ui.components.hfReducedMotion()) 0 else HfMotion.DurationMs, easing = HfMotion.Easing),
         label = "headroom",
     )
     Column {

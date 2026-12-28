@@ -88,7 +88,24 @@ object Harvesting {
             lot.costTotal?.let { lot.currentValueTotal - it } ?: BigDecimal.ZERO
         }
 
+        // FIFO simulation: input order is FIFO per instrument. A later
+        // lot's quantity is not directly sellable (earlier lots are
+        // consumed first), so only the first lot per instrument carries a
+        // suggested quantity; later candidates are lot-level only.
+        val fifoFirst = HashSet<String>()
+        val isFifoFirst = HashMap<String, Boolean>()
+        for (lot in openLots) {
+            val k = lot.isin ?: lot.name
+            isFifoFirst[lot.id] = fifoFirst.add(k)
+        }
         for (lot in sorted) {
+            if (lot.mfClassGuessed) {
+                // Term/result depends on the guessed class (Chavanni):
+                // never suggested for harvesting.
+                excluded += lot.id to "Fund tax class is a guess (not verified); " +
+                    "left out of harvesting until the class is set."
+                continue
+            }
             if (lot.acquisitionDate == null || lot.costTotal == null) {
                 excluded += lot.id to "Unknown " +
                     (if (lot.acquisitionDate == null) "acquisition date" else "cost") +
@@ -109,6 +126,8 @@ object Harvesting {
                 fundOfFundsIntoSpecifiedPct = lot.fundOfFundsIntoSpecifiedPct,
                 sgbHeldFromOriginalIssue = lot.sgbHeldFromOriginalIssue,
                 sgbRedeemedAtMaturity = lot.sgbRedeemedAtMaturity,
+                mfClassGuessed = lot.mfClassGuessed,
+                sgbHeldInDemat = lot.sgbHeldInDemat, splitDate = lot.splitDate,
             )
             val c = GainsClassifier.classify(hypothetical)
             val gain = c.gain
@@ -136,18 +155,21 @@ object Harvesting {
                 gainCandidates += HarvestCandidate(
                     lotId = lot.id, name = lot.name, unrealisedGain = gain,
                     suggestedHarvestGain = suggested, fractionOfLot = fraction,
-                    suggestedQuantity = lot.quantity?.let {
+                    suggestedQuantity = if (isFifoFirst[lot.id] == true) lot.quantity?.let {
                         (it * fraction).setScale(4, RoundingMode.HALF_UP)
-                    },
+                    } else null, // lot-level only: FIFO sells earlier lots first
                     longTermSince = GainsClassifier.longTermFrom(
-                        lot.acquisitionDate, c.longTermThresholdMonths,
+                        lot.splitDate ?: lot.acquisitionDate, c.longTermThresholdMonths,
                     ),
                 )
                 headroomLeft -= suggested
             }
 
             if (c.term == Term.SHORT) {
-                val from = GainsClassifier.longTermFrom(lot.acquisitionDate, c.longTermThresholdMonths)
+                val from = GainsClassifier.longTermFrom(
+                    if (gain.signum() < 0) lot.acquisitionDate
+                    else lot.splitDate ?: lot.acquisitionDate,
+                    c.longTermThresholdMonths)
                 val days = ChronoUnit.DAYS.between(asOf, from)
                 if (days in 1..becomingLongTermWithinDays) {
                     becoming += BecomingLongTerm(lot.id, lot.name, from, days, gain)
@@ -171,6 +193,8 @@ object Harvesting {
                 "Unused exemption does not carry forward to the next FY.",
                 "Loss candidates save tax only if there are offsetting gains this FY or in the " +
                     "next 8 years, and carry-forward needs a return filed by the due date.",
+                "Suggested quantities are FIFO-simulated: only the first lot of an " +
+                    "instrument can be sold directly; later lots are lot-level figures.",
                 "Repurchase resets holding period and cost; charges, STT and price movement apply.",
             ),
         )

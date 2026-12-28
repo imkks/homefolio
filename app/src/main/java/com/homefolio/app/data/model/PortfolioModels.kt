@@ -5,6 +5,7 @@ import com.homefolio.ledger.DatedPrice
 import com.homefolio.ledger.HoldingsProjector
 import com.homefolio.ledger.PriceQuote
 import com.homefolio.ledger.SeriesPoint
+import com.homefolio.ledger.ReturnLeftOutReason
 import com.homefolio.ledger.Returns
 import com.homefolio.ledger.Xirr
 import com.homefolio.ledger.XirrResult
@@ -146,6 +147,8 @@ data class PortfolioSnapshot(
     val xirrSkippedCount: Int,
     /** False when [xirr] is a sub-year simple return, not annualised. */
     val xirrAnnualised: Boolean = true,
+    /** Plain-words reasons instruments were left out of XIRR. */
+    val xirrLeftOut: List<String> = emptyList(),
     val assetMix: List<AssetMixSlice>,
     /** Market value descending; unpriced (incomplete) holdings last. */
     val holdings: List<HoldingRow>,
@@ -193,7 +196,12 @@ object PortfolioSnapshotBuilder {
         val accounts = data.accountsById
         val people = data.peopleById
 
-        val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = scope)
+        val projection = HoldingsProjector.project(
+            data.events, asOf = asOf, scope = scope,
+            wholeUnitInstrumentIds = data.instruments
+                .filter { it.assetClass == AssetClass.EQUITY || it.assetClass == AssetClass.SGB }
+                .map { it.id }.toSet(),
+        )
         val valuation = Analytics.valueHoldings(projection.holdings, data.prices, instruments)
 
         val rows = valuation.valuedHoldings.map { valued ->
@@ -263,28 +271,60 @@ object PortfolioSnapshotBuilder {
         // value must not stay in while its cost never entered, or the
         // return is inflated. First pass finds those instruments;
         // second pass excludes their events and their market value.
+        val personByAccount = accounts.values.associate { it.id to it.personId }
         val firstPass = Returns.cashFlows(
             events = scopedEvents,
             terminalValue = null,
             terminalDate = asOf,
+            personByAccount = personByAccount,
         )
-        val extraction = if (firstPass.skippedInstrumentIds.isEmpty()) {
+        val xirrLeftOut = firstPass.leftOutReasons.entries
+            .sortedBy { instruments[it.key]?.name ?: "" }
+            .map { (instrumentId, reasons) ->
+                val name = instruments[instrumentId]?.name ?: "A holding"
+                val why = reasons.sorted().joinToString("; ") { reason ->
+                    when (reason) {
+                        ReturnLeftOutReason.UNKNOWN_COST_OR_DATE ->
+                            "cost or purchase date unknown"
+                        ReturnLeftOutReason.UNVALUED_TRANSFER_OUT ->
+                            "units left without a recorded value"
+                        ReturnLeftOutReason.GIFT_MATCH_AMBIGUOUS ->
+                            "transfer could not be matched clearly"
+                        ReturnLeftOutReason.NON_INR_CURRENCY ->
+                            "amounts are not in rupees"
+                    }
+                }
+                "$name left out of XIRR: $why"
+            }
+        // Unpriced open holdings also leave XIRR entirely (same rule
+        // as detail): their flows must not enter with a zero/missing
+        // terminal value.
+        val unpricedOpenIds = rows
+            .filter { it.marketValue == null && it.quantity.signum() > 0 }
+            .map { it.instrumentId }.toSet()
+        val leftOutIds = firstPass.skippedInstrumentIds + unpricedOpenIds
+        val xirrLeftOutAll = xirrLeftOut + unpricedOpenIds
+            .filter { it !in firstPass.skippedInstrumentIds }
+            .map { "${instruments[it]?.name ?: "A holding"} left out of XIRR: no current price" }
+        val extraction = if (leftOutIds.isEmpty()) {
             Returns.cashFlows(
                 events = scopedEvents,
                 terminalValue = netWorth.takeIf { it.signum() > 0 },
                 terminalDate = asOf,
+                personByAccount = personByAccount,
             )
         } else {
             val countedValue = pricedRows
-                .filter { it.instrumentId !in firstPass.skippedInstrumentIds }
+                .filter { it.instrumentId !in leftOutIds }
                 .mapNotNull { it.marketValue }
                 .fold(BigDecimal.ZERO, BigDecimal::add)
             Returns.cashFlows(
                 events = scopedEvents.filter {
-                    it.meta.instrumentId !in firstPass.skippedInstrumentIds
+                    it.meta.instrumentId !in leftOutIds
                 },
                 terminalValue = countedValue.takeIf { it.signum() > 0 },
                 terminalDate = asOf,
+                personByAccount = personByAccount,
             )
         }
         val xirrResult = Xirr.calculate(extraction.flows) as? XirrResult.Success
@@ -359,6 +399,7 @@ object PortfolioSnapshotBuilder {
             // excluded the skipped instruments, so it reports none.
             xirrSkippedCount = firstPass.skippedUnknownCount,
             xirrAnnualised = xirrResult?.annualised ?: true,
+            xirrLeftOut = xirrLeftOutAll,
             assetMix = assetMix,
             holdings = rows,
             people = personSummaries,

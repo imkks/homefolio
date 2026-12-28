@@ -13,6 +13,8 @@ import com.homefolio.ingest.ParsedHolding
 import com.homefolio.ingest.ParsedTransaction
 import com.homefolio.ingest.PdfTextExtractor
 import com.homefolio.ingest.SourceKind
+import com.homefolio.ingest.StatementV1Parser
+import com.homefolio.ingest.StatementValidationException
 import com.homefolio.ingest.TabularParsers
 import com.homefolio.ingest.TxType
 import com.homefolio.ingest.WrongPdfPasswordException
@@ -54,7 +56,7 @@ import java.util.UUID
  * leaves no trace.
  */
 
-enum class StatementFormat { PDF, XLSX, CSV, ZIP }
+enum class StatementFormat { PDF, XLSX, CSV, ZIP, JSON }
 
 /** Stage of the load pipeline a failure belongs to, named in the UI. */
 enum class ImportStage { READ, ROUTE, DECRYPT, EXTRACT, PARSE }
@@ -81,9 +83,10 @@ open class StatementImportException(
  */
 const val CAS_PASSWORD_HINT: String =
     "For CAMS, KFintech, MFCentral, NSDL and CDSL statements the " +
-        "password is usually your PAN in capital letters. Some " +
-        "registrars use your date of birth instead (often DDMMYYYY) — " +
-        "check the statement email if your PAN does not work."
+        "password is usually the first holder's PAN in capital " +
+        "letters, nothing added. Some depository copies use PAN + " +
+        "date of birth (DDMMYYYY) instead — check the statement " +
+        "email if your PAN alone does not work."
 
 /**
  * Encrypted-PDF sniffing beyond the core `/Encrypt` substring: PDF
@@ -153,8 +156,13 @@ object StatementFormatDetector {
                 else -> StatementFormat.ZIP
             }
         }
+        if (StatementV1Parser.looksLikeStatementV1(bytes)) {
+            return StatementFormat.JSON
+        }
         return when {
             name.endsWith(".pdf") || mime in PDF_MIMES -> StatementFormat.PDF
+            name.endsWith(".json") || mime == "application/json" ->
+                StatementFormat.JSON
             name.endsWith(".xlsx") || mime in XLSX_MIMES -> StatementFormat.XLSX
             name.endsWith(".zip") || mime in ZIP_MIMES -> StatementFormat.ZIP
             else -> StatementFormat.CSV
@@ -489,6 +497,16 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                     e,
                 )
             }
+            StatementFormat.JSON -> try {
+                StatementV1Parser.parse(bytes)
+            } catch (e: StatementValidationException) {
+                throw StatementImportException(
+                    ImportStage.PARSE,
+                    "That statement-v1 JSON could not be read " +
+                        "(stage: parse). ${e.message} Nothing was added.",
+                    e,
+                )
+            }
             StatementFormat.CSV -> try {
                 TabularParsers.parseCsv(bytes)
             } catch (e: CsvException) {
@@ -544,7 +562,7 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                     attempt++
                     continue
                 }
-                if (candidate.rowCount() > best.rowCount()) {
+                if (parseScore(candidate) > parseScore(best)) {
                     best = candidate.copy(
                         warnings = listOf(
                             "This statement's layout needed a second " +
@@ -594,6 +612,17 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
     private fun ParseResult.rowCount(): Int =
         transactions.size + holdings.size
 
+    /** Alternate-layout score: identity-bearing rows and low skipped
+     * count beat raw row count (a garbled layout can invent rows). */
+    private fun parseScore(result: ParseResult): Int {
+        val identified = result.transactions.count {
+            it.instrument.identityKey() != null
+        } + result.holdings.count { it.instrument.identityKey() != null }
+        val withQty = result.holdings.count { it.quantity != null }
+        return identified * 2 + withQty - result.skippedRows * 2 +
+            result.rowCount()
+    }
+
     private fun parseExtracted(extracted: ExtractedText): ParseResult {
         val normalized = extracted.pages.joinToString("\n") {
             normalizeExtractedCasText(it)
@@ -618,8 +647,9 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
             if (looksLikeCas) {
                 "Text was read from this CAS (${primary.pages.size} page(s)) " +
                     "but no transactions or holdings were recognised " +
-                    "(stage: parse). If this is a summary CAS, download " +
-                    "the detailed CAS for the full period instead. " +
+                    "(stage: parse). For an MF CAS, download the " +
+                    "detailed CAS for the full period; for a CDSL/NSDL " +
+                    "CAS, check the holdings pages are in this copy. " +
                     "Nothing was added."
             } else {
                 "Text was read from this PDF (${primary.pages.size} page(s)) " +
@@ -1229,7 +1259,9 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
             SourceKind.CDSL_CAS -> 70
             SourceKind.ZERODHA_TRADEBOOK, SourceKind.GROWW,
             SourceKind.KUVERA, SourceKind.UPSTOX -> 45
-            SourceKind.XLSX, SourceKind.GENERIC_CSV -> 15
+            SourceKind.XLSX, SourceKind.GENERIC_CSV,
+            SourceKind.COLUMN_MAPPING, SourceKind.CHAVANNI_CSV,
+            SourceKind.STATEMENT_V1 -> 15
             SourceKind.UNKNOWN -> 0
         }
         return sourceScore + nameScore +
@@ -1250,7 +1282,7 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
     }
 
     private companion object {
-        const val MAX_ALTERNATE_ATTEMPTS = 2
+        const val MAX_ALTERNATE_ATTEMPTS = 3
         const val MAX_INNER_BYTES = 64 * 1024 * 1024
         const val MAX_WORKBOOK_PARTS_BYTES = 64L * 1024 * 1024
         const val MAX_NESTED_ZIP_DEPTH = 3
@@ -1358,7 +1390,20 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                 id = event.id.toString(),
                 // Source is not recoverable from the dedup key; the
                 // fingerprint match is what near-match rules rely on.
-                source = SourceKind.UNKNOWN,
+                // Transfers are the exception: settlement must tell a
+                // depository delivery (CAS import) from a manual gift
+                // or broker transfer, so those carry a marker source.
+                source = when {
+                    event is TransferIn || event is TransferOut ->
+                        if (event.meta.source ==
+                            com.homefolio.model.EventSource.CAS_IMPORT
+                        ) {
+                            SourceKind.CDSL_CAS
+                        } else {
+                            SourceKind.GENERIC_CSV
+                        }
+                    else -> SourceKind.UNKNOWN
+                },
                 instrument = InstrumentRef(
                     isin = instrument?.isin,
                     symbol = instrument?.symbol,
@@ -1379,6 +1424,10 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                 currency = "INR",
                 fingerprint = event.meta.dedupKey
                     ?.removePrefix("ingest:")
+                    // A reassigned copy keeps the original fingerprint
+                    // before its :reassign: suffix, so re-importing the
+                    // statement still dedups against the copy.
+                    ?.substringBefore(":reassign:")
                     ?.takeIf { it.length == 64 },
             )
         }
@@ -1415,19 +1464,36 @@ class StatementIdentityResolver(
     val plannedInstruments = linkedMapOf<UUID, Instrument>()
 
     override fun resolve(transaction: ParsedTransaction): MappingContext? =
-        resolve(transaction.panMasked, transaction.accountMasked, transaction.instrument)
+        resolve(
+            transaction.panMasked, transaction.accountMasked,
+            transaction.instrument, transaction.rawFields["kind"],
+        )
 
     fun resolve(holding: ParsedHolding): MappingContext? =
-        resolve(holding.panMasked, holding.accountMasked, holding.instrument)
+        resolve(
+            holding.panMasked, holding.accountMasked,
+            holding.instrument, holding.rawFields["kind"],
+        )
 
     private fun resolve(
         panMasked: String?,
         accountMasked: String?,
         ref: InstrumentRef,
+        kindHint: String? = null,
     ): MappingContext? {
         if (ref.identityKey() == null) return null
         val person = resolvePerson(panMasked)
-        val instrument = resolveInstrument(ref)
+        if (person == null) {
+            // Ambiguous holder: review question, not a silent merge.
+            val instrument = resolveInstrument(ref, kindHint)
+            return MappingContext(
+                accountId = deterministicId("account:ambiguous-holder"),
+                instrumentId = instrument.id,
+                personId = null,
+                reviewReason = ambiguousHolderReason,
+            )
+        }
+        val instrument = resolveInstrument(ref, kindHint)
         val account = resolveAccount(person, accountMasked ?: ref.folioMasked, instrument.assetClass)
         return MappingContext(
             accountId = account.id,
@@ -1436,16 +1502,34 @@ class StatementIdentityResolver(
         )
     }
 
-    private fun resolvePerson(panMasked: String?): Person {
+    private var ambiguousHolderReason: String =
+        "Holder could not be identified uniquely; assign the person in review"
+
+    private fun resolvePerson(panMasked: String?): Person? {
         val suffix = maskedPanSuffix(panMasked)
         val known = data.people + plannedPeople.values
         if (suffix != null) {
-            known.firstOrNull { maskedPanSuffix(it.panMasked) == suffix }?.let { return it }
+            val suffixMatches = known.filter {
+                maskedPanSuffix(it.panMasked) == suffix
+            }.distinctBy { it.id }
+            if (suffixMatches.size > 1) {
+                ambiguousHolderReason = "PAN ending $suffix matches " +
+                    "${suffixMatches.size} people; assign the holder in review " +
+                    "instead of merging them"
+                return null
+            }
+            suffixMatches.firstOrNull()?.let { return it }
             // Sample/manual accounts carry the masked identifier.
-            val accountPersonId = (data.accounts + plannedAccounts.values)
-                .firstOrNull { maskedPanSuffix(it.identifierMasked) == suffix }
-                ?.personId
-            known.firstOrNull { it.id == accountPersonId }?.let { return it }
+            val accountPersonIds = (data.accounts + plannedAccounts.values)
+                .filter { maskedPanSuffix(it.identifierMasked) == suffix }
+                .mapNotNull { it.personId }.distinct()
+            if (accountPersonIds.size > 1) {
+                ambiguousHolderReason = "PAN ending $suffix matches accounts " +
+                    "of ${accountPersonIds.size} people; assign the holder in review"
+                return null
+            }
+            known.firstOrNull { it.id == accountPersonIds.firstOrNull() }
+                ?.let { return it }
             val person = Person(
                 id = deterministicId("person:pan:$suffix"),
                 displayName = "Holder ••$suffix",
@@ -1455,17 +1539,22 @@ class StatementIdentityResolver(
             plannedPeople[person.id] = person
             return person
         }
-        // No PAN on the statement: attribute to the only known person,
-        // or a single default holder created for imports.
+        // No PAN: only attribute when exactly one person is known.
+        // Several people + no PAN is a review question, never a
+        // silent merge into a default holder.
+        if (known.isEmpty()) {
+            val person = Person(
+                id = deterministicId("person:import-default"),
+                displayName = "You",
+                relationship = "Statement holder",
+            )
+            plannedPeople[person.id] = person
+            return person
+        }
         known.singleOrNull()?.let { return it }
-        known.firstOrNull { it.relationship == "Statement holder" }?.let { return it }
-        val person = Person(
-            id = deterministicId("person:import-default"),
-            displayName = "You",
-            relationship = "Statement holder",
-        )
-        plannedPeople[person.id] = person
-        return person
+        ambiguousHolderReason = "Statement has no PAN and ${known.size} " +
+            "people are known; assign the holder in review"
+        return null
     }
 
     private fun resolveAccount(
@@ -1489,7 +1578,15 @@ class StatementIdentityResolver(
             } else {
                 AccountType.DEMAT
             }
-            else -> AccountType.OTHER
+            else -> if (assetClass == AssetClass.MUTUAL_FUND) {
+                AccountType.MF_FOLIO
+            } else if (assetClass == AssetClass.EQUITY ||
+                assetClass == AssetClass.SGB
+            ) {
+                AccountType.DEMAT
+            } else {
+                AccountType.OTHER
+            }
         }
         val label = buildString {
             append(sourceLabel(source))
@@ -1508,7 +1605,7 @@ class StatementIdentityResolver(
         return account
     }
 
-    private fun resolveInstrument(ref: InstrumentRef): Instrument {
+    private fun resolveInstrument(ref: InstrumentRef, kindHint: String? = null): Instrument {
         val known = data.instruments + plannedInstruments.values
         ref.isin?.uppercase()?.let { isin ->
             known.firstOrNull { it.isin?.uppercase() == isin }?.let { return it }
@@ -1546,6 +1643,10 @@ class StatementIdentityResolver(
                 (displayName.contains("FUND", ignoreCase = true) &&
                     !displayName.contains("ETF", ignoreCase = true)))
         val assetClass = when {
+            kindHint == "mutual_fund" -> AssetClass.MUTUAL_FUND
+            kindHint == "etf" -> AssetClass.EQUITY
+            kindHint == "sgb" -> AssetClass.SGB
+            kindHint == "equity" -> AssetClass.EQUITY
             com.homefolio.tax.SgbTranches.lookup(ref.isin, ref.symbol) != null ||
                 displayName.contains("GOLDBOND", ignoreCase = true) ||
                 displayName.contains("SGB", ignoreCase = true) -> AssetClass.SGB
@@ -1588,6 +1689,9 @@ class StatementIdentityResolver(
             SourceKind.KUVERA -> "Kuvera"
             SourceKind.UPSTOX -> "Upstox"
             SourceKind.GENERIC_CSV -> "Imported CSV"
+            SourceKind.COLUMN_MAPPING -> "Matched columns"
+            SourceKind.CHAVANNI_CSV -> "Chavanni CSV"
+            SourceKind.STATEMENT_V1 -> "Statement JSON"
             SourceKind.XLSX -> "Imported spreadsheet"
             SourceKind.UNKNOWN -> "Imported statement"
         }

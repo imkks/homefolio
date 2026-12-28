@@ -170,7 +170,52 @@ object TabularParsers {
         val document = CsvParser.parse(bytes)
         val known = all.flatMap { (it as? KnownHeaders)?.knownHeaders ?: emptySet() }.toSet()
         val data = TabularData.withDetectedHeader(document, known)
+        // Chavanni universal CSV is recognised by its headings, not
+        // squeezed through the generic alias parser.
+        if (forced == null && ChavanniCsvParser.looksLikeChavanniCsv(data.headers)) {
+            return ChavanniCsvParser.parse(data)
+        }
         val parser = forced ?: detect(data.headers)
+        // No broker format fits: match the columns instead of
+        // forcing the file through fixed aliases (column mapper).
+        if (forced == null && parser.headerConfidence(data.headers) < 0.4) {
+            val mapping = ColumnMapper.defaultMapping(data)
+            val analysis = ColumnMapper.analyze(data, mapping)
+            val identityOk = mapping.fields.any {
+                it in setOf(MappedField.NAME, MappedField.ISIN, MappedField.TICKER)
+            }
+            if (MappedField.DATE in mapping.fields && identityOk &&
+                mapping.typeSource != null
+            ) {
+                val mapped = ColumnMapper.parse(data, mapping)
+                val questions = analysis.questions.filter { it.blocking }
+                return if (questions.isEmpty()) {
+                    mapped
+                } else {
+                    mapped.copy(
+                        warnings = mapped.warnings + questions.map {
+                            "Column matching question: ${it.message}"
+                        },
+                    )
+                }
+            }
+            // Chavanni mapper never auto-detects: unknown CSV is a
+            // blocking mapping question, never a generic-alias import.
+            val guidance = unknownFileGuidance(bytes, null, data.headers)
+            return ParseResult(
+                source = SourceKind.UNKNOWN,
+                transactions = emptyList(),
+                holdings = emptyList(),
+                warnings = listOf(
+                    guidance.message,
+                    "Columns could not be matched confidently " +
+                        "(stage: map). Match the columns or export " +
+                        "the broker tradebook/statement format; " +
+                        "nothing was added.",
+                ),
+                skippedRows = data.rows.size,
+            )
+        }
         val result = parser.parse(data)
         val extra = mutableListOf<String>()
         // Duplicate header spellings: the first column wins in HeaderMap,

@@ -22,7 +22,12 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 
-data class HoldingKey(val accountId: UUID, val instrumentId: UUID, val personId: UUID?)
+/** Canonical FIFO/holding identity is account+instrument only. [personId] is
+ * metadata (the single attributed person, or null when mixed/unattributed);
+ * it never splits the FIFO queue. */
+data class HoldingKey(val accountId: UUID, val instrumentId: UUID, val personId: UUID? = null) {
+    val canonical: HoldingKey get() = if (personId == null) this else copy(personId = null)
+}
 
 /**
  * An open FIFO lot. [totalCostRemaining] is null when cost is unknown — unknown
@@ -37,6 +42,12 @@ data class Lot(
     val originalQuantity: BigDecimal,
     val totalCostRemaining: BigDecimal?,
     val quality: DataQuality,
+    /** Person attribution of this lot (metadata; FIFO key ignores it). */
+    val personId: UUID? = null,
+    /** Latest split date affecting this lot, if any (tax term/grandfathering). */
+    val splitDate: LocalDate? = null,
+    /** True for a nil-cost bonus lot credited on [acquiredDate]. */
+    val isBonusLot: Boolean = false,
 ) {
     val unitCost: BigDecimal?
         get() = totalCostRemaining?.let {
@@ -55,6 +66,9 @@ data class LotConsumption(
     val proceedsAllocated: BigDecimal?,
     val gain: BigDecimal?,
     val holdingDays: Long?,
+    val personId: UUID? = null,
+    val splitDate: LocalDate? = null,
+    val isBonusLot: Boolean = false,
 )
 
 data class RealizedGain(
@@ -133,6 +147,8 @@ data class IncomeSummary(
     val dividends: BigDecimal = BigDecimal.ZERO,
     val interest: BigDecimal = BigDecimal.ZERO,
     val fees: BigDecimal = BigDecimal.ZERO,
+    /** Income/fee events in a non-INR currency, excluded above (no FX model). */
+    val nonInrEventCount: Int = 0,
 )
 
 data class ProjectionIssue(
@@ -153,8 +169,10 @@ data class ProjectionResult(
     val issues: List<ProjectionIssue>,
     /** Events actually applied, in projection order. */
     val appliedEvents: List<LedgerEvent>,
+    /** Events excluded because a person scope cannot attribute them (personId null). */
+    val unattributedExcludedCount: Int = 0,
 ) {
-    fun holding(key: HoldingKey): Holding? = holdings.firstOrNull { it.key == key }
+    fun holding(key: HoldingKey): Holding? = holdings.firstOrNull { it.key.canonical == key.canonical }
 
     /** Total realised gain over sells whose gain is fully known; see [unknownGainSellCount]. */
     val totalRealizedGainKnown: BigDecimal
@@ -171,6 +189,9 @@ private class MutableLot(
     var originalQuantity: BigDecimal,
     var totalCost: BigDecimal?,
     val quality: DataQuality,
+    val personId: UUID? = null,
+    var splitDate: LocalDate? = null,
+    val isBonusLot: Boolean = false,
 ) {
     /** Cost when the lot opened; paisa allocations across partial disposals
      *  must sum back to this (rounded), with the residual on the last slice. */
@@ -181,7 +202,7 @@ private class MutableLot(
 
     fun snapshot(): Lot = Lot(
         sourceEventId, key, acquiredDate, quantity.norm(), originalQuantity,
-        totalCost?.roundToPaisa(), quality,
+        totalCost?.roundToPaisa(), quality, personId, splitDate, isBonusLot,
     )
 }
 
@@ -207,11 +228,16 @@ object HoldingsProjector {
         events: Collection<LedgerEvent>,
         asOf: LocalDate? = null,
         scope: PanScope = PanScope.Family,
+        undated: UndatedEventPolicy = UndatedEventPolicy.INCLUDE,
+        /** Instruments traded in whole units (equity/ETF): bonus credit floors. */
+        wholeUnitInstrumentIds: Set<UUID> = emptySet(),
     ): ProjectionResult {
         // Person scope excludes unattributed (personId == null) events: tax must
         // never guess which PAN an event belongs to.
+        val unattributedExcluded = if (scope is PanScope.PersonScope)
+            events.count { it.meta.personId == null } else 0
         val scoped = events.filter { scope.includes(it.meta.personId) }
-        val effective = effectiveEventsOf(scoped, asOf)
+        val effective = effectiveEventsOf(scoped, asOf, undated)
 
         val lotsByKey = linkedMapOf<HoldingKey, ArrayDeque<MutableLot>>()
         val realized = mutableListOf<RealizedGain>()
@@ -220,9 +246,11 @@ object HoldingsProjector {
         var income = IncomeSummary()
         val incomeByKey = mutableMapOf<HoldingKey, IncomeSummary>()
 
-        fun keyOf(e: LedgerEvent) = HoldingKey(e.meta.accountId, e.meta.instrumentId, e.meta.personId)
+        fun keyOf(e: LedgerEvent) = HoldingKey(e.meta.accountId, e.meta.instrumentId)
 
-        fun addLot(e: LedgerEvent, qty: BigDecimal, totalCost: BigDecimal?, acquired: LocalDate?) {
+        fun addLot(e: LedgerEvent, qty: BigDecimal, totalCost: BigDecimal?, acquired: LocalDate?,
+                   personId: UUID? = e.meta.personId, isBonusLot: Boolean = false,
+                   sourceEventId: UUID = e.id) {
             val key = keyOf(e)
             val quality = e.meta.quality.merge(DataQuality.of(totalCost, acquired))
             if (totalCost == null) {
@@ -243,7 +271,8 @@ object HoldingsProjector {
             val sortDate = acquired
                 ?: if (e is OpeningLot) LocalDate.MIN else LocalDate.MAX
             val insertAt = queue.indexOfFirst { it.fifoDate > sortDate }
-            val lot = MutableLot(e.id, key, acquired, qty, qty, totalCost, quality)
+            val lot = MutableLot(sourceEventId, key, acquired, qty, qty, totalCost, quality,
+                personId = personId, isBonusLot = isBonusLot)
                 .also { it.fifoDate = sortDate }
             if (insertAt < 0) queue.addLast(lot) else queue.add(insertAt, lot)
         }
@@ -313,6 +342,9 @@ object HoldingsProjector {
                         proceedsSlice - costBasis else null,
                     holdingDays = if (lot?.acquiredDate != null && e.meta.businessDate != null)
                         ChronoUnit.DAYS.between(lot.acquiredDate, e.meta.businessDate) else null,
+                    personId = lot?.personId,
+                    splitDate = lot?.splitDate,
+                    isBonusLot = lot?.isBonusLot ?: false,
                 )
             }
         }
@@ -367,19 +399,90 @@ object HoldingsProjector {
                 }
                 queue.forEach { it.quantity = it.quantity.norm() }
             }
+            if (e is Split) {
+                val sd = e.meta.businessDate
+                matched.forEach { (_, q) -> q.forEach { lot ->
+                    if (sd != null && (lot.splitDate == null || sd.isAfter(lot.splitDate)))
+                        lot.splitDate = sd
+                } }
+            }
+        }
+
+        /**
+         * Bonus: a SEPARATE nil-cost lot per source lot, dated the credit
+         * (business) date — cost is never spread over bonus units and the
+         * original lot keeps its quantity/cost/date. Whole-unit
+         * instruments floor the credited quantity per holding (fractional
+         * entitlement is cash-settled by the issuer, not held); MF units
+         * keep fractions. Unknown credit date stays null.
+         */
+        fun applyBonus(e: Bonus) {
+            val matched = lotsByKey.entries.filter { (key, queue) ->
+                key.accountId == e.meta.accountId &&
+                    key.instrumentId == e.meta.instrumentId && queue.isNotEmpty()
+            }
+            if (matched.isEmpty()) {
+                issues += ProjectionIssue(e.id, QualityReason.CORPORATE_ACTION_UNAPPLIED,
+                    "Bonus matched no open lots")
+                return
+            }
+            val whole = e.meta.instrumentId in wholeUnitInstrumentIds
+            for ((key, queue) in matched) {
+                // Per-person entitlement so attribution survives; flooring
+                // is per holding (account+instrument+person).
+                val byPerson = queue.groupBy { it.personId }
+                for ((person, lots) in byPerson) {
+                    val held = lots.fold(BigDecimal.ZERO) { a, l -> a + l.quantity }
+                    var credit = held.multiply(BigDecimal(e.ratioNumerator))
+                        .divide(BigDecimal(e.ratioDenominator), 12, RoundingMode.FLOOR)
+                    if (whole) credit = credit.setScale(0, RoundingMode.FLOOR)
+                    credit = credit.norm()
+                    if (credit.signum() <= 0) {
+                        if (held.signum() > 0) issues += ProjectionIssue(e.id,
+                            QualityReason.CORPORATE_ACTION_UNAPPLIED,
+                            "Bonus entitlement below one whole unit; fractional part is " +
+                                "cash-settled by the issuer and not held")
+                        continue
+                    }
+                    val lot = MutableLot(
+                        sourceEventId = e.id, key = key,
+                        acquiredDate = e.meta.businessDate,
+                        quantity = credit, originalQuantity = credit,
+                        totalCost = BigDecimal.ZERO,
+                        quality = e.meta.quality.merge(
+                            DataQuality.of(BigDecimal.ZERO, e.meta.businessDate)),
+                        personId = person ?: e.meta.personId, isBonusLot = true,
+                    ).also { it.fifoDate = e.meta.businessDate ?: LocalDate.MAX }
+                    val insertAt = queue.indexOfFirst { it.fifoDate > lot.fifoDate }
+                    if (insertAt < 0) queue.addLast(lot) else queue.add(insertAt, lot)
+                }
+            }
         }
 
         for (event in effective) {
             val key = keyOf(event)
             when (event) {
-                is Buy -> addLot(event, event.quantity, event.resolvedTotalCost?.amount,
-                    event.meta.businessDate)
-                is OpeningLot -> addLot(event, event.quantity, event.resolvedTotalCost?.amount,
-                    event.acquiredDate ?: event.meta.businessDate)
-                is TransferIn -> addLot(event, event.quantity, event.resolvedTotalCost?.amount,
-                    event.acquiredDate ?: event.meta.businessDate)
+                is Buy -> addLot(
+                    event, event.quantity,
+                    if (event.totalCost.isNonInr() || event.fees.isNonInr()) null
+                    else event.resolvedTotalCost.inrAmountOrNull(),
+                    event.meta.businessDate,
+                )
+                is OpeningLot -> addLot(
+                    event, event.quantity,
+                    if (event.totalCost.isNonInr()) null
+                    else event.resolvedTotalCost.inrAmountOrNull(),
+                    event.acquiredDate, // unknown stays null; snapshot/business date never fabricated
+                )
+                is TransferIn -> addLot(
+                    event, event.quantity,
+                    if (event.totalCost.isNonInr()) null
+                    else event.resolvedTotalCost.inrAmountOrNull(),
+                    event.acquiredDate, // unknown stays null; snapshot/business date never fabricated
+                )
                 is Sell -> {
-                    val proceeds = event.resolvedProceeds?.amount?.roundToPaisa()
+                    val proceeds = if (event.totalProceeds.isNonInr() || event.fees.isNonInr()) null
+                    else event.resolvedProceeds.inrAmountOrNull()?.roundToPaisa()
                     val consumptions = consume(event, key, event.quantity, proceeds)
                     val unknownQty = consumptions.filter { it.costBasis == null }
                         .fold(BigDecimal.ZERO) { acc, c -> acc + c.quantity }
@@ -412,27 +515,41 @@ object HoldingsProjector {
                 is Split -> applyCorporateAction(
                     event, event.ratioNumerator, event.ratioDenominator,
                 )
-                is Bonus -> applyCorporateAction(
-                    event,
-                    event.ratioDenominator + event.ratioNumerator,
-                    event.ratioDenominator,
-                )
+                is Bonus -> applyBonus(event)
                 is Dividend -> {
-                    income = income.copy(dividends = income.dividends + event.amount.amount)
-                    val cur = incomeByKey.getOrDefault(key, IncomeSummary())
-                    incomeByKey[key] = cur.copy(dividends = cur.dividends + event.amount.amount)
+                    if (event.amount.isNonInr()) {
+                        income = income.copy(nonInrEventCount = income.nonInrEventCount + 1)
+                        issues += ProjectionIssue(event.id, QualityReason.UNKNOWN_COST,
+                            "dividend in ${event.amount.currency} excluded from INR income; no FX rate is recorded")
+                    } else {
+                        income = income.copy(dividends = income.dividends + event.amount.amount)
+                        val cur = incomeByKey.getOrDefault(key, IncomeSummary())
+                        incomeByKey[key] = cur.copy(dividends = cur.dividends + event.amount.amount)
+                    }
                 }
                 is Interest -> {
-                    income = income.copy(interest = income.interest + event.amount.amount)
-                    val cur = incomeByKey.getOrDefault(key, IncomeSummary())
-                    incomeByKey[key] = cur.copy(interest = cur.interest + event.amount.amount)
+                    if (event.amount.isNonInr()) {
+                        income = income.copy(nonInrEventCount = income.nonInrEventCount + 1)
+                        issues += ProjectionIssue(event.id, QualityReason.UNKNOWN_COST,
+                            "interest in ${event.amount.currency} excluded from INR income; no FX rate is recorded")
+                    } else {
+                        income = income.copy(interest = income.interest + event.amount.amount)
+                        val cur = incomeByKey.getOrDefault(key, IncomeSummary())
+                        incomeByKey[key] = cur.copy(interest = cur.interest + event.amount.amount)
+                    }
                 }
                 is Fee -> {
                     // Standalone fees do not adjust lot cost basis (buy/sell fees
                     // are already inside resolved cost/proceeds when supplied).
-                    income = income.copy(fees = income.fees + event.amount.amount)
-                    val cur = incomeByKey.getOrDefault(key, IncomeSummary())
-                    incomeByKey[key] = cur.copy(fees = cur.fees + event.amount.amount)
+                    if (event.amount.isNonInr()) {
+                        income = income.copy(nonInrEventCount = income.nonInrEventCount + 1)
+                        issues += ProjectionIssue(event.id, QualityReason.UNKNOWN_COST,
+                            "fee in ${event.amount.currency} excluded from INR fees; no FX rate is recorded")
+                    } else {
+                        income = income.copy(fees = income.fees + event.amount.amount)
+                        val cur = incomeByKey.getOrDefault(key, IncomeSummary())
+                        incomeByKey[key] = cur.copy(fees = cur.fees + event.amount.amount)
+                    }
                 }
                 is Reversal -> Unit // excluded by effectiveEventsOf; unreachable
             }
@@ -450,8 +567,9 @@ object HoldingsProjector {
                     .roundToPaisa()
                 var quality = open.fold(DataQuality.COMPLETE) { acc, l -> acc.merge(l.quality) }
                 if (unknownQty.signum() > 0) quality = quality.with(QualityReason.UNKNOWN_COST)
+                val persons = open.map { it.personId }.distinct()
                 Holding(
-                    key = key,
+                    key = key.copy(personId = persons.singleOrNull()),
                     quantity = quantity,
                     investedKnown = investedKnown,
                     knownCostQuantity = knownQty,
@@ -471,10 +589,10 @@ object HoldingsProjector {
         // that exact key. Corporate actions after closing matched no lots
         // and already raised CORPORATE_ACTION_UNAPPLIED above; a later
         // buy reopens the key, so it drops out of this list naturally.
-        val openKeys = holdings.map { it.key }.toSet()
+        val openKeys = holdings.map { it.key.canonical }.toSet()
         val closedPositions = realized
             .groupBy { it.key }
-            .filterKeys { it !in openKeys }
+            .filterKeys { it.canonical !in openKeys }
             .map { (key, gains) ->
                 val dates = gains.mapNotNull { it.businessDate }
                 ClosedPosition(
@@ -522,6 +640,7 @@ object HoldingsProjector {
             incomeByKey = incomeByKey,
             issues = issues,
             appliedEvents = effective,
+            unattributedExcludedCount = unattributedExcluded,
         )
     }
 }

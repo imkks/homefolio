@@ -119,6 +119,13 @@ private fun classifyPdfLoadFailures(
             "crypt filter",
             "not supported",
             "unsupported",
+            "aes-256",
+            "aes256",
+            "revision 5",
+            "revision 6",
+            "r=5",
+            "r=6",
+            "algorithm",
         )
     ) {
         return PdfLoadFailure.UNSUPPORTED_ENCRYPTION
@@ -207,12 +214,15 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
         password: CharArray?,
         attempt: Int,
     ): ExtractedText? = when (attempt) {
-        1 -> extract(pdfBytes, password, Mode.LAYOUT)
-        2 -> extract(pdfBytes, password, Mode.CONTENT_ORDER)
+        // Positioned cells first (casparser-style column extraction,
+        // Chavanni's actual CAS path), then layout, then content order.
+        1 -> extract(pdfBytes, password, Mode.POSITIONED)
+        2 -> extract(pdfBytes, password, Mode.LAYOUT)
+        3 -> extract(pdfBytes, password, Mode.CONTENT_ORDER)
         else -> null
     }
 
-    private enum class Mode { SORTED, LAYOUT, CONTENT_ORDER }
+    private enum class Mode { SORTED, LAYOUT, CONTENT_ORDER, POSITIONED }
 
     private fun extract(
         pdfBytes: ByteArray,
@@ -227,6 +237,15 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
         }
         val document = openDocument(pdfBytes, password)
         document.use { doc ->
+            // CDSL/NSDL e-CAS PDFs open with the holder's password but
+            // carry a permission bit blocking text extraction. The
+            // user supplied the password for their own statement, so
+            // remove security in memory (casparser/pypdfium, which
+            // Chavanni uses, ignores that bit). Without this the
+            // correct password was reported as wrong/blocked.
+            if (doc.isEncrypted && !isBlankPdfPassword(password)) {
+                runCatching { doc.setAllSecurityToBeRemoved(true) }
+            }
             val permission = runCatching { doc.currentAccessPermission }.getOrNull()
             if (doc.isEncrypted && permission != null && !permission.canExtractContent()) {
                 // Opened with an empty user password but extraction is
@@ -237,14 +256,17 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
                 if (isBlankPdfPassword(password)) {
                     throw WrongPdfPasswordException()
                 }
-                throw PdfExtractionException(
-                    "This PDF opened, but its permissions block text extraction " +
-                        "even with that password (stage: decrypt). Download the " +
-                        "original CAS from the registrar, or remove the password " +
-                        "in a PDF reader and import the unlocked copy.",
-                )
+                // Password opened the document: attempt extraction
+                // anyway (casparser/Chavanni ignores the permission
+                // bit). Gating here rejected the correct CDSL
+                // password. Blank output is handled below.
             }
-            val stripper = PDFTextStripper().apply {
+            val positioned = if (mode == Mode.POSITIONED) {
+                PositionedTextStripper()
+            } else {
+                null
+            }
+            val stripper = (positioned ?: PDFTextStripper()).apply {
                 lineSeparator = "\n"
                 wordSeparator = " "
                 when (mode) {
@@ -258,6 +280,7 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
                         spacingTolerance = 0.25f
                     }
                     Mode.CONTENT_ORDER -> sortByPosition = false
+                    Mode.POSITIONED -> sortByPosition = true
                 }
             }
             val totalPages = doc.numberOfPages
@@ -275,7 +298,9 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
                 stripper.startPage = page
                 stripper.endPage = page
                 val text = try {
-                    stripper.getText(doc)
+                    positioned?.resetCells()
+                    val raw = stripper.getText(doc)
+                    positioned?.renderLines() ?: raw
                 } catch (e: Exception) {
                     // One bad page must not lose the whole statement,
                     // but never swallow an Error (OOM) page after page.
@@ -340,20 +365,6 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
                 } else {
                     PDDocument.load(pdfBytes, candidate)
                 }
-                // Opened, but only with user permissions that block
-                // extraction: another spelling may be the owner
-                // password (exact vs uppercase PAN), so keep trying
-                // variants instead of dead-ending in extract().
-                val permission = runCatching {
-                    document.currentAccessPermission
-                }.getOrNull()
-                if (document.isEncrypted && permission != null &&
-                    !permission.canExtractContent() &&
-                    index < variants.lastIndex
-                ) {
-                    runCatching { document.close() }
-                    continue
-                }
                 return document
             } catch (e: InvalidPasswordException) {
                 lastWrongPassword = true
@@ -399,8 +410,12 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
         // spelling may have been among the variants and still could
         // not open a damaged file); otherwise it is simply the
         // wrong password and the UI should re-prompt.
-        corruptFailure?.let {
-            throw corruptPdfException(pdfBytes, looksEncrypted, it)
+        // Wrong-password diagnostic wins on an encrypted file: the
+        // user can act on it (re-type PAN/DOB); "corrupt" dead-ends.
+        if (!lastWrongPassword) {
+            corruptFailure?.let {
+                throw corruptPdfException(pdfBytes, looksEncrypted, it)
+            }
         }
         check(lastWrongPassword)
         throw WrongPdfPasswordException()
@@ -429,5 +444,67 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
         const val MAX_PAGES = 500
         const val MAX_EXTRACTED_CHARS = 8_000_000
         const val MIN_USEFUL_CHARS = 400
+    }
+}
+
+
+/**
+ * Positioned extraction seam (Chavanni casparser equivalent):
+ * captures TextPosition cells via writeString, groups by baseline
+ * y, orders by x, and joins cells with a tab when the x-gap marks a
+ * column boundary — so holdings columns (ISIN | name | qty | value)
+ * survive instead of flattening into ambiguous lines.
+ */
+internal class PositionedTextStripper : PDFTextStripper() {
+    private data class Cell(val y: Float, val x: Float, val endX: Float, val text: String)
+
+    private val cells = mutableListOf<Cell>()
+
+    fun resetCells() = cells.clear()
+
+    override fun writeString(
+        text: String,
+        textPositions: MutableList<com.tom_roush.pdfbox.text.TextPosition>,
+    ) {
+        if (text.isNotBlank() && textPositions.isNotEmpty()) {
+            val first = textPositions.first()
+            val last = textPositions.last()
+            cells += Cell(
+                y = first.yDirAdj,
+                x = first.xDirAdj,
+                endX = last.xDirAdj + last.widthDirAdj,
+                text = text.trim(),
+            )
+        }
+        super.writeString(text, textPositions)
+    }
+
+    fun renderLines(): String {
+        if (cells.isEmpty()) return ""
+        val lines = mutableListOf<MutableList<Cell>>()
+        for (cell in cells.sortedWith(compareBy({ it.y }, { it.x }))) {
+            val line = lines.lastOrNull()
+            if (line != null && kotlin.math.abs(line.first().y - cell.y) <= 2.5f) {
+                line += cell
+            } else {
+                lines += mutableListOf(cell)
+            }
+        }
+        return lines.joinToString("\n") { line ->
+            val sorted = line.sortedBy { it.x }
+            buildString {
+                var prevEnd: Float? = null
+                for (cell in sorted) {
+                    val gap = prevEnd?.let { cell.x - it }
+                    when {
+                        prevEnd == null -> Unit
+                        gap != null && gap > 14f -> append('\t')
+                        else -> append(' ')
+                    }
+                    append(cell.text)
+                    prevEnd = cell.endX
+                }
+            }
+        }
     }
 }

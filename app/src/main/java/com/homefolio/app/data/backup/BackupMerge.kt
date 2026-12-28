@@ -75,18 +75,31 @@ object BackupMergePlanner {
         val instrumentsToInsert = mutableListOf<InstrumentEntity>()
         val knownInstruments = existing.instruments.toMutableList()
         for (instrument in incoming.instruments) {
+            // Blank identifiers never match. ISIN-conflict guard: a
+            // scheme/symbol match whose ISINs both exist and differ is
+            // a different instrument, never merged into it.
+            fun isinCompatible(other: InstrumentEntity): Boolean {
+                val a = instrument.isin?.trim()?.uppercase()?.ifEmpty { null }
+                val b = other.isin?.trim()?.uppercase()?.ifEmpty { null }
+                return a == null || b == null || a == b
+            }
             val match = knownInstruments.firstOrNull { it.id == instrument.id }
-                ?: instrument.isin?.let { isin ->
-                    knownInstruments.firstOrNull { it.isin == isin }
+                ?: instrument.isin?.trim()?.uppercase()?.ifEmpty { null }?.let { isin ->
+                    knownInstruments.firstOrNull {
+                        it.isin?.trim()?.uppercase() == isin
+                    }
                 }
-                ?: instrument.schemeCode?.let { code ->
+                ?: instrument.schemeCode?.trim()?.ifEmpty { null }?.let { code ->
                     knownInstruments.filter {
-                        it.assetClass == instrument.assetClass && it.schemeCode == code
+                        it.assetClass == instrument.assetClass &&
+                            it.schemeCode?.trim() == code && isinCompatible(it)
                     }.singleOrNull()
                 }
-                ?: instrument.symbol?.let { symbol ->
+                ?: instrument.symbol?.trim()?.ifEmpty { null }?.let { symbol ->
                     knownInstruments.filter {
-                        it.assetClass == instrument.assetClass && it.symbol == symbol
+                        it.assetClass == instrument.assetClass &&
+                            it.symbol?.trim()?.equals(symbol, ignoreCase = true) == true &&
+                            isinCompatible(it)
                     }.singleOrNull()
                 }
             if (match != null) {

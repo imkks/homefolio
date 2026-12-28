@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -25,6 +26,15 @@ data class AppPrefs(
     val scopeId: String = "family",
     val amountsHidden: Boolean = false,
     val hideAmountsOnOpen: Boolean = false,
+    /**
+     * Dismissed offline alert keys (rule + instrument UUID only — no
+     * amounts or names, so DataStore is an acceptable home; cleared by
+     * delete-all with everything else here).
+     */
+    val dismissedAlertKeys: Set<String> = emptySet(),
+    /** Alert dedupKey -> snooze-until ISO date. */
+    val snoozedAlerts: Map<String, String> = emptyMap(),
+    val concentrationLimitPct: Int = 25,
 )
 
 class AppPreferences(
@@ -41,6 +51,14 @@ class AppPreferences(
             scopeId = p[SCOPE_ID] ?: "family",
             amountsHidden = p[AMOUNTS_HIDDEN] ?: false,
             hideAmountsOnOpen = p[HIDE_ON_OPEN] ?: false,
+            dismissedAlertKeys = p[DISMISSED_ALERTS] ?: emptySet(),
+            snoozedAlerts = (p[SNOOZED_ALERTS] ?: emptySet())
+                .mapNotNull { entry ->
+                    val idx = entry.lastIndexOf('|')
+                    if (idx <= 0) null else entry.substring(0, idx) to
+                        entry.substring(idx + 1)
+                }.toMap(),
+            concentrationLimitPct = p[CONCENTRATION_PCT]?.toIntOrNull() ?: 25,
         )
     }
 
@@ -62,6 +80,20 @@ class AppPreferences(
 
     suspend fun setHideAmountsOnOpen(value: Boolean) {
         store.edit { it[HIDE_ON_OPEN] = value }
+    }
+
+    suspend fun setDismissedAlertKeys(keys: Set<String>) {
+        store.edit { it[DISMISSED_ALERTS] = keys }
+    }
+
+    suspend fun setSnoozedAlerts(map: Map<String, String>) {
+        store.edit {
+            it[SNOOZED_ALERTS] = map.entries.map { (k, v) -> "$k|$v" }.toSet()
+        }
+    }
+
+    suspend fun setConcentrationLimitPct(pct: Int) {
+        store.edit { it[CONCENTRATION_PCT] = pct.toString() }
     }
 
     /**
@@ -93,6 +125,9 @@ class AppPreferences(
         val SCOPE_ID = stringPreferencesKey("scope_id")
         val AMOUNTS_HIDDEN = booleanPreferencesKey("amounts_hidden")
         val HIDE_ON_OPEN = booleanPreferencesKey("hide_amounts_on_open")
+        val DISMISSED_ALERTS = stringSetPreferencesKey("dismissed_alert_keys")
+        val SNOOZED_ALERTS = stringSetPreferencesKey("snoozed_alerts")
+        val CONCENTRATION_PCT = stringPreferencesKey("concentration_limit_pct")
     }
 }
 

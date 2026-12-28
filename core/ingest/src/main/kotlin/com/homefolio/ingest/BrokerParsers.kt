@@ -34,27 +34,26 @@ private fun mfType(type: TxType?): TxType? = when (type) {
     else -> type
 }
 
-// Closed / not-yet-executed order states (cross-checked against the
-// Chavanni status vocabulary). "Partially executed" deliberately does
-// not match: its filled quantity is a real trade.
-private val NON_EXECUTED = listOf(
-    "cancel", "reject", "fail", "pending", "expir", "void", "unfilled",
-    "not executed", "declined", "in progress", "processing",
-    // A reversed/refunded/chargeback row is not a fresh trade; importing
-    // it as one double-counts against the original.
-    "revers", "refund", "chargeback", "bounced", "dishonour", "dishonor",
-    "not settled", "settlement failed",
-)
-
 private fun isNonExecuted(status: String?): Boolean {
+    // Chavanni status_columns.py: whole-cell vocabulary only. A
+    // substring skip ("cancel" inside free text) dropped real rows;
+    // unknown whole-cell status is a review question (statusWarning),
+    // never a guess. Partially-executed filled qty is a real trade.
     val value = status?.lowercase()?.trim() ?: return false
+    if (value.isEmpty()) return false
     if ("partial" in value &&
-        ("execut" in value || "filled" in value || "cancel" in value || "reject" in value)
+        ("execut" in value || "filled" in value)
     ) {
         return false
     }
-    return NON_EXECUTED.any { it in value } || value == "open" ||
-        Regex("""\bplaced\b""").containsMatchIn(value)
+    val key = normKey(value)
+    if (key in STATUS_LEAVE_WORDS) return true
+    return key in setOf(
+        "pending", "open", "placed", "orderplaced", "inprogress", "processing",
+        "void", "reversed", "refunded", "chargeback", "bounced",
+        "dishonoured", "dishonored", "notsettled", "settlementfailed",
+        "cancelledrejected",
+    )
 }
 
 private val ISIN_SHAPE = Regex("""[A-Z]{2}[A-Z0-9]{9}[0-9]""")
@@ -406,7 +405,7 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
         "orderId" to listOf("order_id", "order id", "order_no", "order number"),
         "executionTime" to listOf("order_execution_time", "order execution time"),
         "name" to listOf("instrument name", "security name", "company name"),
-        "status" to listOf("status", "order status"),
+        "status" to listOf("status", "order status", "order state", "order result"),
         "clientId" to listOf("client_id", "client id", "user_id", "user id"),
         "expiry" to listOf("expiry_date", "expiry date"),
         "strike" to listOf("strike_price", "strike price"),
@@ -550,7 +549,7 @@ object GrowwParser : TabularParser, KnownHeaders {
         "externalId" to listOf(
             "exchange order id", "order id", "orderid", "transaction id", "reference id",
         ),
-        "status" to listOf("status", "order status"),
+        "status" to listOf("status", "order status", "order state", "order result"),
         "exchange" to listOf("exchange"),
         "charges" to listOf("charges", "brokerage", "fees"),
     )
@@ -666,7 +665,7 @@ object KuveraParser : TabularParser, KnownHeaders {
         "price" to listOf("nav", "nav (inr)", "price"),
         "tradeDate" to listOf("date", "transaction date", "trade date"),
         "externalId" to listOf("order id", "transaction id", "reference", "reference id"),
-        "status" to listOf("status"),
+        "status" to listOf("status", "order status", "order state", "order result"),
         "amc" to listOf("amc", "fund house"),
     )
 
@@ -762,7 +761,7 @@ object UpstoxParser : TabularParser, KnownHeaders {
         "orderId" to listOf("order id", "orderid"),
         "exchange" to listOf("exchange"),
         "segment" to listOf("segment", "product"),
-        "status" to listOf("status", "order status"),
+        "status" to listOf("status", "order status", "order state", "order result"),
         "charges" to listOf("charges", "brokerage"),
     )
 
@@ -882,7 +881,7 @@ object GenericCsvParser : TabularParser, KnownHeaders {
         "account" to listOf("account", "account number", "demat account", "client id"),
         "externalId" to listOf("external id", "external_id", "reference", "reference id", "trade id", "order id"),
         "notes" to listOf("notes", "note", "remarks"),
-        "status" to listOf("status", "order status"),
+        "status" to listOf("status", "order status", "order state", "order result"),
         "pan" to listOf("pan"),
     )
 
@@ -1050,7 +1049,7 @@ object DepositoryTabularParser : TabularParser, KnownHeaders {
         "periodTo" to listOf("stmttodt"),
         "src" to listOf("src", "source"),
         "rejectCode" to listOf("rjctnrsncd"),
-        "status" to listOf("status"),
+        "status" to listOf("status", "order status", "order state", "order result"),
     )
 
     override val knownHeaders: Set<String> = aliases.values.flatten().toSet()

@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
@@ -207,6 +208,10 @@ private fun FirstRunOption(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 72.dp)
+            .then(
+                if (enabled) Modifier
+                else Modifier.graphicsLayer { alpha = 0.45f },
+            )
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $subtitle"
             },
@@ -222,7 +227,7 @@ private fun FirstRunOption(
             modifier = Modifier.padding(horizontal = HfSpace.Xl, vertical = HfSpace.Lg),
             verticalAlignment = Alignment.Top,
         ) {
-            HfIconTile(icon = icon, tint = titleColor)
+            HfIconTile(icon = icon, tint = titleColor, tileColor = if (emphasized) HfColors.Ivory else HfColors.Higher)
             Spacer(Modifier.width(HfSpace.Lg))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

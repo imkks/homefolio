@@ -3,6 +3,8 @@ package com.homefolio.app.ui.state
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.homefolio.app.feature.healthdepth.InstrumentDepth
+import com.homefolio.app.feature.healthdepth.PeopleDepth
 import com.homefolio.app.feature.manual.CorporateActionKind
 import com.homefolio.app.feature.manual.MAX_RATIO_PART
 import com.homefolio.app.feature.manual.maskIdentifier
@@ -18,7 +20,10 @@ import com.homefolio.app.data.repository.DefaultPortfolioRepository
 import com.homefolio.app.data.repository.ImportBatch
 import com.homefolio.app.data.repository.ImportCommitResult
 import com.homefolio.app.data.repository.ImportRepository
+import com.homefolio.app.data.backup.PreRestoreSnapshot
 import com.homefolio.app.data.backup.RoomBackupStore
+import com.homefolio.app.data.backup.ScheduledBackupStore
+import com.homefolio.app.data.export.CsvSafety
 import com.homefolio.app.data.persistence.AppPreferences
 import com.homefolio.app.data.persistence.RoomPortfolioDataSource
 import com.homefolio.app.data.persistence.RoomImportRepository
@@ -242,6 +247,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 preferences.clearAll()
                 taxOverrideStore.clearAll()
                 casPasswordStore.delete()
+                // Scheduled backups + the pre-restore snapshot hold
+                // ledger access/data: neither may survive delete-all
+                // (copies already in the user's folder are theirs).
+                ScheduledBackupStore(getApplication()).clearAll()
+                PreRestoreSnapshot.clearAll(getApplication())
                 _hasSavedCasPassword.value = false
                 // Destroy the database file + wrapped key, not just
                 // its rows: mark a pending wipe and restart the
@@ -250,6 +260,29 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 // mints a fresh key over a fresh file. Deleting the
                 // file under this process's live Room instance would
                 // break every collector instead.
+                // Share-cache exports, crash reports and SAF grants
+                // must not survive delete-all either.
+                runCatching {
+                    val app = getApplication<android.app.Application>()
+                    java.io.File(app.cacheDir, "backup").deleteRecursively()
+                    com.homefolio.app.CrashLog.clear(app)
+                    app.contentResolver.persistedUriPermissions.forEach { perm ->
+                        runCatching {
+                            app.contentResolver.releasePersistableUriPermission(
+                                perm.uri,
+                                (if (perm.isReadPermission) {
+                                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                } else {
+                                    0
+                                }) or (if (perm.isWritePermission) {
+                                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                } else {
+                                    0
+                                }),
+                            )
+                        }
+                    }
+                }
                 DatabaseFactory.requestPendingWipe(getApplication())
                 restartProcess()
             } else {
@@ -526,8 +559,92 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             institution = institution?.trim()?.ifBlank { null },
             identifierMasked = masked,
         )
-        safeLaunch { source.upsertAccount(account) }
+        val previous = existingId?.let { data.value.accountsById[it] }
+        if (previous != null && previous.personId != personId) {
+            // Reassign (Chavanni reassign-pan): the account's entries
+            // move with it, or per-person scope and tax would keep
+            // filing them under the old owner. NPS accounts sharing a
+            // masked PRAN move together. Append-only: each effective
+            // entry is reversed and recreated under the new person;
+            // the copy keeps the original fingerprint as a prefix, so
+            // re-importing the same statement still dedups instead of
+            // double-counting.
+            safeLaunch { reassignAccount(previous, account) }
+        } else {
+            safeLaunch { source.upsertAccount(account) }
+        }
         return true
+    }
+
+    private suspend fun reassignAccount(previous: Account, updated: Account) {
+        val current = awaitCurrent()
+        val moveIds = PeopleDepth.reassignAccountIds(previous, current.accounts)
+            .toSet()
+        val reversedIds = current.events.filterIsInstance<Reversal>()
+            .map { it.reversesEventId }.toSet()
+        val toMove = current.events.filter { event ->
+            event !is Reversal && event.id !in reversedIds &&
+                event.meta.accountId in moveIds &&
+                event.meta.personId != updated.personId
+        }
+        for (event in toMove) {
+            val reversal = Reversal(
+                meta = EventMeta(
+                    accountId = event.meta.accountId,
+                    instrumentId = event.meta.instrumentId,
+                    personId = event.meta.personId,
+                    businessDate = asOf,
+                    source = EventSource.MANUAL,
+                    dedupKey = "manual-reversal:${event.id}",
+                ),
+                reversesEventId = event.id,
+                reason = "Account reassigned to another person",
+            )
+            // Reversal + copy in ONE transaction: a crash between
+            // them would lose the entry (reversed, never recreated)
+            // or double-count it. The copy's identity is
+            // deterministic, so a retry after a partial failure is a
+            // duplicate no-op rather than a second copy.
+            source.appendEvents(
+                listOf(reversal, copyEventWithPerson(event, updated.personId)),
+            )
+        }
+        for (accountId in moveIds) {
+            val account = current.accountsById[accountId] ?: continue
+            source.upsertAccount(
+                if (accountId == updated.id) {
+                    updated
+                } else {
+                    account.copy(personId = updated.personId)
+                },
+            )
+        }
+    }
+
+    private fun copyEventWithPerson(event: LedgerEvent, personId: UUID): LedgerEvent {
+        val meta = event.meta.copy(
+            id = UUID.nameUUIDFromBytes(
+                "reassign:${event.id}:$personId".toByteArray(Charsets.UTF_8),
+            ),
+            personId = personId,
+            // Storage identity must differ from the reversed original
+            // (unique dedup index), but the original fingerprint stays
+            // as the prefix so import dedup still recognises the copy.
+            dedupKey = event.meta.dedupKey?.let { "$it:reassign:${event.id}" },
+        )
+        return when (event) {
+            is Buy -> event.copy(meta = meta)
+            is Sell -> event.copy(meta = meta)
+            is OpeningLot -> event.copy(meta = meta)
+            is Dividend -> event.copy(meta = meta)
+            is Interest -> event.copy(meta = meta)
+            is Fee -> event.copy(meta = meta)
+            is Bonus -> event.copy(meta = meta)
+            is Split -> event.copy(meta = meta)
+            is TransferIn -> event.copy(meta = meta)
+            is TransferOut -> event.copy(meta = meta)
+            is Reversal -> event.copy(meta = meta)
+        }
     }
 
     /**
@@ -672,7 +789,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         )
     }
 
-    enum class ManualTxType { BUY, SELL, OPENING_LOT }
+    enum class ManualTxType { BUY, SELL, OPENING_LOT, DIVIDEND, INTEREST, FEE }
 
     /**
      * Append a manual transaction to an existing holding. Amount and
@@ -688,12 +805,88 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     ): Boolean {
         if (quantity.signum() <= 0) return false
         if (type == ManualTxType.SELL && quantity > row.quantity) return false
+        if (type in setOf(
+                ManualTxType.DIVIDEND, ManualTxType.INTEREST, ManualTxType.FEE,
+            ) && (amount == null || amount.signum() < 0)
+        ) {
+            return false
+        }
         safeLaunch {
             source.appendEvents(
                 listOf(manualEvent(row, type, quantity, amount, date)),
             )
         }
         return true
+    }
+
+    /**
+     * Repeat-monthly (Chavanni EPF/PPF/FD + SIP helper): append the same
+     * entry on monthly dates, skipping dates that already carry an entry
+     * of this type for the holding. Returns how many were planned.
+     */
+    fun addRepeatMonthly(
+        row: HoldingRow,
+        type: ManualTxType,
+        quantity: BigDecimal,
+        amount: BigDecimal?,
+        startDate: LocalDate,
+        months: Int,
+    ): Int {
+        if (months !in 2..120 || quantity.signum() <= 0) return 0
+        if (type == ManualTxType.SELL) return 0
+        val existingDates = data.value.events
+            .filter {
+                it.meta.accountId == row.accountId &&
+                    it.meta.instrumentId == row.instrumentId
+            }
+            .mapNotNull { it.meta.businessDate }
+            .toSet()
+        val dates = InstrumentDepth.monthlyDates(startDate, months, existingDates)
+        if (dates.isEmpty()) return 0
+        safeLaunch {
+            source.appendEvents(
+                dates.map { date -> manualEvent(row, type, quantity, amount, date) },
+            )
+        }
+        return dates.size
+    }
+
+    /** Dismissed offline alert keys, persisted in preferences. */
+    val dismissedAlertKeys: StateFlow<Set<String>> = preferences.prefs
+        .map { it.dismissedAlertKeys }
+        .catchStartupError(::reportStartupError)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    fun dismissAlert(key: String) {
+        safeLaunch {
+            preferences.setDismissedAlertKeys(dismissedAlertKeys.value + key)
+        }
+    }
+
+    fun reopenAllAlerts() {
+        safeLaunch { preferences.setDismissedAlertKeys(emptySet()) }
+    }
+
+    val snoozedAlerts: StateFlow<Map<String, String>> = preferences.prefs
+        .map { it.snoozedAlerts }
+        .catchStartupError(::reportStartupError)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    fun snoozeAlert(key: String, until: LocalDate) {
+        safeLaunch {
+            preferences.setSnoozedAlerts(
+                snoozedAlerts.value + (key to until.toString()),
+            )
+        }
+    }
+
+    val concentrationLimitPct: StateFlow<Int> = preferences.prefs
+        .map { it.concentrationLimitPct }
+        .catchStartupError(::reportStartupError)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 25)
+
+    fun setConcentrationLimitPct(pct: Int) {
+        safeLaunch { preferences.setConcentrationLimitPct(pct) }
     }
 
     /**
@@ -766,6 +959,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 totalCost = amount?.let { Money(it) },
                 acquiredDate = date,
             )
+            // Income/fee entries carry an amount, not a quantity; the
+            // form passes the amount in both slots and requires it.
+            ManualTxType.DIVIDEND -> Dividend(meta, Money(amount ?: quantity))
+            ManualTxType.INTEREST -> Interest(meta, Money(amount ?: quantity))
+            ManualTxType.FEE -> Fee(meta, Money(amount ?: quantity))
         }
     }
 
@@ -1039,7 +1237,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
      * init-order crash class cannot return through backup wiring.
      */
     fun backupStore(): RoomBackupStore =
-        RoomBackupStore(database, preferences, taxOverrideStore)
+        RoomBackupStore(database, preferences, taxOverrideStore, getApplication())
 
     // ------------------------------------------------------------- tax
 
@@ -1182,6 +1380,13 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         },
                         amount = event.amount.amount,
                         sourceName = instrument?.name.orEmpty(),
+                        // Domestic payer from ISIN (INE/IN9 company,
+                        // INF fund); foreign ISIN is not domestic,
+                        // no ISIN stays unidentified (taxable pre-2020).
+                        payerDomestic = instrument?.isin?.uppercase()?.let { isin ->
+                            isin.startsWith("INE") || isin.startsWith("IN9") ||
+                                isin.startsWith("INF")
+                        },
                     )
                     is Interest -> IncomeEvent(
                         id = event.id.toString(),
@@ -1328,12 +1533,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             }
     }
 
-    private fun csvCell(value: String): String =
-        if (value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
-            "\"" + value.replace("\"", "\"\"") + "\""
-        } else {
-            value
-        }
+    /** Spreadsheet-formula-safe cell (Chavanni export_format escape). */
+    private fun csvCell(value: String): String = CsvSafety.escapeCell(value)
 
     // --------------------------------------------------- holding detail
 
@@ -1435,9 +1636,37 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         // cost never entered the series — showing that XIRR would
         // inflate the return, so it is suppressed entirely (the
         // summary left-out rule, per holding).
-        val xirrResult = row.marketValue?.let { terminal ->
+        // XIRR over every leg of this instrument for this person
+        // (both sides of an own-account transfer), with the terminal
+        // value aggregated the same way; account-filtered events
+        // would suppress or distort the return when units moved.
+        val instrumentEvents = data.events.filter {
+            it.meta.instrumentId == row.instrumentId &&
+                (row.personId == null || it.meta.personId == row.personId ||
+                    it.meta.personId == null)
+        }
+        val instrumentRows = familySnapshot.holdings.filter {
+            it.instrumentId == row.instrumentId &&
+                (row.personId == null || it.personId == row.personId)
+        }
+        // Open but unpriced: no terminal value may be invented (never
+        // zero, never priced-rows-only); XIRR is left out with a reason.
+        val unpricedOpen = instrumentRows.any {
+            it.marketValue == null && it.quantity.signum() > 0
+        }
+        val instrumentTerminal = if (unpricedOpen) {
+            null
+        } else {
+            instrumentRows.mapNotNull { it.marketValue }
+                .takeIf { it.isNotEmpty() }
+                ?.fold(BigDecimal.ZERO, BigDecimal::add)
+                // Fully closed: terminal value is a genuine zero.
+                ?: BigDecimal.ZERO.takeIf { closed != null }
+        }
+        val xirrResult = instrumentTerminal?.let { terminal ->
             val extraction = Returns.cashFlows(
-                events, terminalValue = terminal, terminalDate = asOf,
+                instrumentEvents, terminalValue = terminal, terminalDate = asOf,
+                personByAccount = data.accounts.associate { it.id to it.personId },
             )
             if (extraction.skippedUnknownCount > 0) {
                 null
@@ -1452,6 +1681,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             events = events,
             xirrPercent = xirrResult?.rate?.times(100.0),
             xirrAnnualised = xirrResult?.annualised ?: true,
+            xirrLeftOutReason = if (unpricedOpen) {
+                "Left out of XIRR: no current price for this holding"
+            } else {
+                null
+            },
             account = data.accountsById[row.accountId],
             instrument = data.instrumentsById[row.instrumentId],
             closed = closed,
@@ -2072,7 +2306,17 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 throw error
             } catch (error: Exception) {
                 _importState.update {
-                    it.copy(busy = false, message = "Those transactions could not be added (stage: commit). Nothing was changed — try Add again.")
+                    // Surface the real (PAN-masked) cause: a generic
+                    // retry message hid a deterministic commit bug
+                    // behind endless identical failures.
+                    val cause = com.homefolio.ingest.maskPansInText(
+                        error.message ?: error.javaClass.simpleName,
+                    ).take(200)
+                    it.copy(
+                        busy = false,
+                        message = "Those transactions could not be added " +
+                            "(stage: commit: $cause). Nothing was changed.",
+                    )
                 }
             }
         }
@@ -2146,6 +2390,7 @@ data class HoldingDetailState(
     /** False when [xirrPercent] is a sub-year simple return: the UI
      *  must not label it "p.a.". */
     val xirrAnnualised: Boolean = true,
+    val xirrLeftOutReason: String? = null,
     val account: Account?,
     val instrument: Instrument?,
     /** Non-null when this is a sold-to-zero position; [row] is then a
@@ -2218,6 +2463,15 @@ data class TaxUiState(
     val carryForwardLongTermLoss: BigDecimal
         get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardLongTermLoss }
     val unknownGainCount: Int get() = people.sumOf { it.unknownGainCount }
+    /** Equity dividends summed over people, by Schedule OS period. */
+    val dividendPeriodTotals: List<Pair<String, BigDecimal>>
+        get() = people.firstOrNull()?.incomeSummary?.dividendPeriods
+            ?.mapIndexed { index, period ->
+                period.label to people.fold(BigDecimal.ZERO) { acc, p ->
+                    acc + (p.incomeSummary.dividendPeriods
+                        .getOrNull(index)?.dividendTotal ?: BigDecimal.ZERO)
+                }
+            } ?: emptyList()
 }
 
 enum class ImportPhase { IDLE, PREVIEW, COMMITTED, UNDONE }

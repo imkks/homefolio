@@ -104,7 +104,7 @@ class RoomPortfolioDataSource(
                 .filter { it.id != NiftyBenchmark.INSTRUMENT_ID }
                 .map { it.toDomain() },
             events = events.map { it.toDomain() },
-            prices = latestQuotes(holdingPrices),
+            prices = latestQuotes(holdingPrices, events.map { it.toDomain() }),
             priceHistory = priceHistory(holdingPrices),
             benchmarkHistory = prices
                 .filter { it.instrumentId == NiftyBenchmark.INSTRUMENT_ID }
@@ -165,10 +165,36 @@ class RoomPortfolioDataSource(
             // and an already-reversed target was misreported as a
             // duplicate of itself. Rejected reversals are not inserted;
             // other events in the batch still append.
-            val batchById = events.associateBy { it.id }
+            // A reversal may target a batch row that dedup will IGNORE
+            // (same dedup identity already in the ledger under another
+            // id): inserting it as-is FK-crashes the whole batch.
+            // Resolve such targets to the existing row id; a target
+            // that resolves nowhere is rejected with a reason below.
+            val resolvedTarget = HashMap<UUID, UUID>()
+            for (event in events) {
+                if (event is Reversal) continue
+                val key = event.meta.dedupKey ?: continue
+                val existing = db.ledgerEventDao()
+                    .findByDedupIdentity(key, event.meta.occurrenceIndex)
+                if (existing != null && existing.id != event.id) {
+                    resolvedTarget[event.id] = existing.id
+                }
+            }
+            val effectiveEvents = events.map { event ->
+                if (event is Reversal &&
+                    resolvedTarget.containsKey(event.reversesEventId)
+                ) {
+                    event.copy(
+                        reversesEventId = resolvedTarget.getValue(event.reversesEventId),
+                    )
+                } else {
+                    event
+                }
+            }
+            val batchById = effectiveEvents.associateBy { it.id }
             val reversedInBatch = mutableSetOf<UUID>()
             val rejections = HashMap<UUID, AppendResult.Rejected>()
-            for (event in events.filterIsInstance<Reversal>()) {
+            for (event in effectiveEvents.filterIsInstance<Reversal>()) {
                 val targetId = event.reversesEventId
                 val targetType = batchById[targetId]?.let {
                     if (it is Reversal) LedgerEventType.REVERSAL else null
@@ -190,7 +216,7 @@ class RoomPortfolioDataSource(
                     reversedInBatch += targetId
                 }
             }
-            val insertable = events.filter { it.id !in rejections }
+            val insertable = effectiveEvents.filter { it.id !in rejections }
             val rowIds = if (insertable.isEmpty()) {
                 emptyList()
             } else {
@@ -198,7 +224,7 @@ class RoomPortfolioDataSource(
             }
             val rowIdByEventId = insertable.zip(rowIds)
                 .associate { (event, rowId) -> event.id to rowId }
-            val results = events.map { event ->
+            val results = effectiveEvents.map { event ->
                 rejections[event.id]?.let { return@map it }
                 val rowId = rowIdByEventId[event.id] ?: -1L
                 if (rowId != -1L) {
@@ -422,22 +448,57 @@ class RoomPortfolioDataSource(
             }
             .sortedWith(compareBy({ it.date }, { it.instrumentId.toString() }))
 
-    /** Latest observation per instrument, with the prior observation as previous. */
-    private fun latestQuotes(prices: List<PriceEntity>): Map<UUID, PriceQuote> =
-        prices.groupBy { it.instrumentId }.mapValues { (instrumentId, rows) ->
-            val sorted = rows.sortedWith(
-                compareBy({ it.asOf }, { it.fetchedAt }),
-            )
-            val latest = sorted.last()
-            val previous = sorted.dropLast(1)
-                .lastOrNull { it.asOf.isBefore(latest.asOf) }
-            PriceQuote(
-                instrumentId = instrumentId,
-                pricePerUnit = latest.price,
-                previousPricePerUnit = previous?.price,
-                asOfDate = latest.asOf,
-            )
-        }
+    /**
+     * Latest observation per instrument. Future-dated rows are
+     * ignored (a feed/manual typo must not become "latest"); the
+     * previous price only counts inside a 7-day window (older is not
+     * a day change) and is split/bonus-adjusted across any corporate
+     * action between the two dates; a latest price older than 7 days
+     * is flagged stale for labelling.
+     */
+    private fun latestQuotes(
+        prices: List<PriceEntity>,
+        events: List<LedgerEvent> = emptyList(),
+        today: java.time.LocalDate = java.time.LocalDate.now(),
+    ): Map<UUID, PriceQuote> =
+        prices.filter { !it.asOf.isAfter(today) }
+            .groupBy { it.instrumentId }.mapNotNull { (instrumentId, rows) ->
+                val sorted = rows.sortedWith(
+                    compareBy({ it.asOf }, { it.fetchedAt }),
+                )
+                val latest = sorted.lastOrNull() ?: return@mapNotNull null
+                val previous = sorted.dropLast(1).lastOrNull {
+                    it.asOf.isBefore(latest.asOf) &&
+                        !it.asOf.isBefore(latest.asOf.minusDays(7))
+                }
+                val previousAdjusted = previous?.let { prev ->
+                    var factor = java.math.BigDecimal.ONE
+                    for (event in events) {
+                        if (event.meta.instrumentId != instrumentId) continue
+                        val date = event.meta.businessDate ?: continue
+                        if (!date.isAfter(prev.asOf) || date.isAfter(latest.asOf)) continue
+                        factor = factor.multiply(
+                            when (event) {
+                                is com.homefolio.model.Split -> event.factor
+                                is com.homefolio.model.Bonus -> event.factor
+                                else -> java.math.BigDecimal.ONE
+                            },
+                        )
+                    }
+                    if (factor.signum() > 0) {
+                        prev.price.divide(factor, 8, java.math.RoundingMode.HALF_UP)
+                    } else {
+                        prev.price
+                    }
+                }
+                instrumentId to PriceQuote(
+                    instrumentId = instrumentId,
+                    pricePerUnit = latest.price,
+                    previousPricePerUnit = previousAdjusted,
+                    asOfDate = latest.asOf,
+                    isStale = latest.asOf.isBefore(today.minusDays(7)),
+                )
+            }.toMap()
 
     companion object {
         /** Prices seeded locally (sample/manual) before any feed fetch. */

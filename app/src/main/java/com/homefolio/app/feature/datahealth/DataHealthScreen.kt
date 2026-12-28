@@ -24,6 +24,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +87,7 @@ fun DataHealthScreen(
     val amountsHidden by state.amountsHidden.collectAsState()
     val loaded by state.loaded.collectAsState()
     val taxOverrides by state.taxOverrides.collectAsState()
+    val importBatches by state.importBatches.collectAsState()
     var retryKey by remember { mutableStateOf(0) }
 
     val effectiveAsOf = remember(data.isSample) { state.effectiveAsOf(data.isSample) }
@@ -101,17 +103,31 @@ fun DataHealthScreen(
     // Defensive: a health check must never take the app down. The pure
     // logic tolerates missing rows; if anything still fails, say so
     // plainly instead of crashing or showing a false all-clear.
-    val report = remember(data, scope, effectiveAsOf, classifiedMfIds, retryKey) {
-        runCatching {
-            DataHealth.compute(
-                data = data,
-                asOf = effectiveAsOf,
-                scope = scope,
-                today = effectiveAsOf,
-                taxClassifiedInstrumentIds = classifiedMfIds,
-            )
-        }.getOrNull()
+    val statementFacts = remember(importBatches) {
+        statementFactsFrom(importBatches)
     }
+    var healthFailed by remember { mutableStateOf(false) }
+    val reportState by produceState<DataHealthReport?>(
+        null, data, scope, effectiveAsOf, classifiedMfIds, statementFacts, retryKey,
+    ) {
+        value = kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.Default,
+        ) {
+            runCatching {
+                DataHealth.compute(
+                    data = data,
+                    asOf = effectiveAsOf,
+                    scope = scope,
+                    today = effectiveAsOf,
+                    taxClassifiedInstrumentIds = classifiedMfIds,
+                    statementFacts = statementFacts,
+                )
+            }.onFailure { healthFailed = true }
+                .onSuccess { healthFailed = false }
+                .getOrNull()
+        }
+    }
+    val report = reportState
 
     Column(
         modifier = Modifier
@@ -137,6 +153,11 @@ fun DataHealthScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
+            report == null && !healthFailed -> LedgerLoadingState(
+                message = "Checking your data",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+
             report == null -> EmptyState(
                 title = "Data health could not be checked",
                 body = "Your ledger is unchanged. Try again; " +
@@ -159,26 +180,35 @@ fun DataHealthScreen(
                     .hfEntrance(),
             )
 
-            report.isAllClear -> Column(
+            report.isAllClear -> LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .hfEntrance(),
+                // EmptyState carries its own margin; no double margin.
+                contentPadding = PaddingValues(horizontal = HfShape.PageMargin),
             ) {
-                EmptyState(
-                    title = "Nothing needs attention",
-                    body = "Every holding shown has a purchase date, " +
-                        "cost and a current price, and no duplicates or " +
-                        "missing identifiers were found.",
-                )
-                Spacer(Modifier.weight(1f))
-                Column(
-                    modifier = Modifier.padding(
-                        horizontal = HfShape.PageMargin,
-                    ),
-                ) {
-                    HealthFooter(isSample = report.isSample)
-                    Spacer(Modifier.height(HfSpace.Xl))
+                item(key = "all-clear") {
+                    EmptyState(
+                        title = "Nothing needs attention",
+                        body = "Every holding shown has a purchase date, " +
+                            "cost and a current price, and no duplicates or " +
+                            "missing identifiers were found.",
+                    )
+                }
+                item(key = "depth") {
+                    HealthDepthSection(
+                        state = state,
+                        data = data,
+                        scope = scope,
+                        today = effectiveAsOf,
+                        amountsHidden = amountsHidden,
+                    )
+                }
+                item(key = "footer") {
+                    Column(modifier = Modifier.padding(top = HfSpace.SectionGap)) {
+                        HealthFooter(isSample = report.isSample)
+                    }
                 }
             }
 
@@ -336,6 +366,16 @@ fun DataHealthScreen(
                             },
                         )
                     }
+                }
+
+                item(key = "depth") {
+                    HealthDepthSection(
+                        state = state,
+                        data = data,
+                        scope = scope,
+                        today = effectiveAsOf,
+                        amountsHidden = amountsHidden,
+                    )
                 }
 
                 item(key = "footer") {

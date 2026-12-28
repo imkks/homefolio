@@ -122,6 +122,7 @@ fun SummaryScreen(
 
     // The figure tweens between scopes in 240ms; first paint shows the
     // real value at once, and hidden amounts never animate.
+    val reducedMotion = com.homefolio.app.ui.components.hfReducedMotion()
     var displayedNetWorth by remember { mutableStateOf(snapshot.netWorth) }
     var hasSnapped by remember { mutableStateOf(false) }
     LaunchedEffect(snapshot.netWorth, amountsHidden) {
@@ -140,7 +141,7 @@ fun SummaryScreen(
         if (start.compareTo(target) == 0) return@LaunchedEffect
         Animatable(0f).animateTo(
             targetValue = 1f,
-            animationSpec = tween(HfMotion.DurationMs, easing = HfMotion.Easing),
+            animationSpec = tween(if (reducedMotion) 0 else HfMotion.DurationMs, easing = HfMotion.Easing),
         ) {
             displayedNetWorth =
                 start + (target - start) * BigDecimal.valueOf(value.toDouble())
@@ -242,8 +243,8 @@ fun SummaryScreen(
                     dismissText = "Not now",
                 ) {
                     Text(
-                        text = "Homefolio downloads public price files from AMFI " +
-                            "and NSE, and asks mfapi.in for mutual fund prices " +
+                        text = "Homefolio downloads public price files from AMFI, " +
+                            "NSE and BSE, and asks mfapi.in for mutual fund prices " +
                             "and Yahoo Finance for share prices. It sends only " +
                             "the fund or share codes being priced — never your " +
                             "PAN, holdings or amounts. Every request is listed " +
@@ -362,7 +363,7 @@ fun SummaryScreen(
                                 style = HfTextStyles.Body.copy(color = HfColors.MutedSlate),
                             )
                         }
-                        Spacer(Modifier.height(HfSpace.Lg))
+                        Spacer(Modifier.height(HfSpace.Md))
                         // Never show another scope/range's figures while
                         // the current ones are being derived.
                         val currentAnalytics = analytics
@@ -561,13 +562,22 @@ fun SummaryScreen(
                         Hairline()
                         KeyValueRow(
                             label = "Your money (XIRR)",
-                            supporting = if (!snapshot.xirrAnnualised &&
-                                snapshot.xirrPercent != null
-                            ) {
-                                "Return so far — under a year, not annualised"
-                            } else {
-                                null
-                            },
+                            supporting = listOfNotNull(
+                                if (!snapshot.xirrAnnualised &&
+                                    snapshot.xirrPercent != null
+                                ) {
+                                    "Return so far — under a year, not annualised"
+                                } else {
+                                    null
+                                },
+                                snapshot.xirrLeftOut.firstOrNull()?.let {
+                                    if (snapshot.xirrLeftOut.size > 1) {
+                                        "$it (+${snapshot.xirrLeftOut.size - 1} more)"
+                                    } else {
+                                        it
+                                    }
+                                },
+                            ).joinToString(" · ").ifEmpty { null },
                             value = snapshot.xirrPercent.percentText(
                                 hidden = amountsHidden,
                                 suffix = if (snapshot.xirrAnnualised) {
@@ -602,6 +612,10 @@ fun SummaryScreen(
                         SectionHeader("Performance · ${perf?.range ?: range}")
                         KeyValueRow(
                             label = "Your portfolio (time-weighted)",
+                            supporting = perf?.twr?.annualisedRate?.let {
+                                "${it.multiply(BigDecimal(100))
+                                    .percentPointsText(hidden = amountsHidden)} a year"
+                            },
                             value = twrRate
                                 ?.multiply(BigDecimal(100))
                                 .percentPointsText(hidden = amountsHidden),
@@ -615,6 +629,10 @@ fun SummaryScreen(
                         Hairline()
                         KeyValueRow(
                             label = "Nifty 50 proxy",
+                            supporting = perf?.benchmark?.annualisedRate?.let {
+                                "${it.multiply(BigDecimal(100))
+                                    .percentPointsText(hidden = amountsHidden)} a year"
+                            },
                             value = benchmarkRate
                                 ?.multiply(BigDecimal(100))
                                 .percentPointsText(hidden = amountsHidden),
@@ -889,6 +907,20 @@ fun SummaryScreen(
                             }
                         }
                     }
+                    // Look-through & fees: engine ported, disclosure
+                    // pipeline not loaded yet — the card says so plainly
+                    // instead of showing invented overlap figures.
+                    LookThroughCard(
+                        data = data,
+                        snapshot = snapshot,
+                        amountsHidden = amountsHidden,
+                    )
+                    IncomeCard(
+                        data = data,
+                        snapshot = snapshot,
+                        scope = scope,
+                        amountsHidden = amountsHidden,
+                    )
                 }
 
             }
@@ -933,4 +965,75 @@ private fun deltaPlainText(
         else -> "—"
     }
     return "$arrow$body$suffix"
+}
+
+
+/**
+ * Dividend/interest income for the current FY (core:ledger
+ * IncomeAnalytics). Shown only when income exists; undated and
+ * non-rupee income is counted in the caption, never dropped.
+ */
+@Composable
+private fun IncomeCard(
+    data: com.homefolio.app.data.model.PortfolioData,
+    snapshot: com.homefolio.app.data.model.PortfolioSnapshot,
+    scope: com.homefolio.model.PanScope,
+    amountsHidden: Boolean,
+) {
+    val fyStartYear = if (snapshot.asOf.monthValue >= 4) {
+        snapshot.asOf.year
+    } else {
+        snapshot.asOf.year - 1
+    }
+    val report = remember(data, scope, fyStartYear) {
+        runCatching {
+            com.homefolio.ledger.IncomeAnalytics.report(
+                events = data.events,
+                fyStartYear = fyStartYear,
+                scope = scope,
+                instruments = data.instrumentsById,
+            )
+        }.getOrNull()
+    } ?: return
+    if (report.totalIncome.signum() == 0 &&
+        report.undatedCount == 0 && report.nonInrCount == 0
+    ) {
+        return
+    }
+    Spacer(Modifier.height(HfSpace.Md))
+    SectionCard {
+        SectionHeader("Income · ${report.financialYearLabel}")
+        Spacer(Modifier.height(HfSpace.Sm))
+        KeyValueRow(
+            label = "Dividends",
+            value = report.totalDividend.moneyText(hidden = amountsHidden),
+        )
+        Hairline()
+        KeyValueRow(
+            label = "Interest",
+            supporting = listOfNotNull(
+                report.sgbInterest.takeIf { it.signum() > 0 }
+                    ?.let { "SGB ${it.moneyText(hidden = amountsHidden)}" },
+                report.ppfInterest.takeIf { it.signum() > 0 }
+                    ?.let { "PPF ${it.moneyText(hidden = amountsHidden)}" },
+                report.epfInterest.takeIf { it.signum() > 0 }
+                    ?.let { "EPF ${it.moneyText(hidden = amountsHidden)}" },
+                report.otherInterest.takeIf { it.signum() > 0 }
+                    ?.let { "Other ${it.moneyText(hidden = amountsHidden)}" },
+            ).joinToString(" · ").ifEmpty { null },
+            value = report.grossInterest.moneyText(hidden = amountsHidden),
+        )
+        if (report.undatedCount > 0 || report.nonInrCount > 0) {
+            Spacer(Modifier.height(HfSpace.Sm))
+            Text(
+                text = listOfNotNull(
+                    report.undatedCount.takeIf { it > 0 }
+                        ?.let { "$it undated income entr${if (it == 1) "y" else "ies"} not in this FY" },
+                    report.nonInrCount.takeIf { it > 0 }
+                        ?.let { "$it non-rupee income entr${if (it == 1) "y" else "ies"} left out" },
+                ).joinToString(" · "),
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+            )
+        }
+    }
 }

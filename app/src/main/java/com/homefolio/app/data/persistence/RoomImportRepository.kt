@@ -179,7 +179,10 @@ class RoomImportRepository(
             } else {
                 row.transaction
             }
-            row.index to tx
+            val overridden = tx?.let { t ->
+                plan.quantityOverrides[row.index]?.let { q -> t.copy(quantity = q) } ?: t
+            }
+            row.index to overridden
         }
         val mappedByIndex = mutableMapOf<Int, MappingResult>()
         val seenFingerprints = mutableMapOf<String, Int>()
@@ -204,9 +207,16 @@ class RoomImportRepository(
         // with no transactions in this statement (otherwise the
         // transactions already explain the position; importing both
         // would double-count).
-        val txInstrumentKeys = preview.transactions
-            .mapNotNull { it.transaction.instrument.identityKey() }
-            .toSet()
+        // Suppression by INSERTED transactions only (decided inside
+        // the transaction below): a dedup-ignored / needs-review /
+        // excluded transaction must not suppress the opening lot that
+        // explains the position.
+        val mappedInstrumentKeys = mappedByIndex.entries
+            .filter { it.value is MappingResult.Mapped }
+            .mapNotNull { (index, _) ->
+                preview.transactions.firstOrNull { it.index == index }
+                    ?.transaction?.instrument?.identityKey()
+            }.toSet()
         val statementResolver = entry.resolver as? StatementIdentityResolver
         // Holdings that cannot become opening lots (unmatched
         // account/instrument, unknown or zero quantity) are counted
@@ -216,10 +226,8 @@ class RoomImportRepository(
         // would otherwise collide and lose all but the first.
         val holdingCandidates = preview.holdings
             .filter {
-                // Opening lots (incl. summary holdings) predate / sit
-                // outside the transactions: exempt from covered rule.
                 it.rawFields["openingLot"] == "true" ||
-                    it.instrument.identityKey() !in txInstrumentKeys
+                    it.instrument.identityKey() !in mappedInstrumentKeys
             }
         val holdingOccurrences = mutableMapOf<String, Int>()
         val holdingEvents = holdingCandidates.mapNotNull { holding ->
@@ -241,9 +249,10 @@ class RoomImportRepository(
         }
         val holdingsSkipped = holdingCandidates.size - holdingEvents.size
 
-        val eventsToInsert = mappedByIndex.values
+        val txEventsToInsert = mappedByIndex.values
             .filterIsInstance<MappingResult.Mapped>()
-            .map { it.event } + holdingEvents
+            .map { it.event }
+        val eventsToInsert = txEventsToInsert + holdingEvents
         val needsReviewSkipped = mappedByIndex.values
             .count { it is MappingResult.NeedsReview } + invalidEdits +
             holdingsSkipped
@@ -308,7 +317,20 @@ class RoomImportRepository(
             // statement row corrects, in this same transaction. A row
             // already reversed (or no longer present) needs no reversal;
             // the corrected row still inserts.
-            val replaceReversals = plan.replaceExistingIds.values.distinct()
+            // Insert transaction rows first so replace reversals and
+            // holding suppression key off what ACTUALLY inserted
+            // (not NeedsReview / dedup-ignored rows).
+            val txRowIds = if (txEventsToInsert.isEmpty()) emptyList() else
+                db.ledgerEventDao().insertAll(
+                    txEventsToInsert.map { it.toEntity(importId = batchId) })
+            val txInsertedById = txEventsToInsert.zip(txRowIds)
+                .associate { (e, r) -> e.id to (r != -1L) }
+            val insertedReplaceExistingIds = plan.replaceExistingIds
+                .filter { (index, _) ->
+                    val mapped = mappedByIndex[index] as? MappingResult.Mapped
+                    mapped != null && txInsertedById[mapped.event.id] == true
+                }.values.distinct()
+            val replaceReversals = insertedReplaceExistingIds
                 .mapNotNull { existingId ->
                     val original = db.ledgerEventDao().getById(existingId)
                         ?.let { runCatching { it.toDomain() }.getOrNull() }
@@ -333,15 +355,16 @@ class RoomImportRepository(
                             "(${preview.fileName ?: preview.source})",
                     )
                 }
-            val allToInsert = replaceReversals + eventsToInsert
-            val rowIds = if (allToInsert.isEmpty()) {
+            val secondPhase = replaceReversals + holdingEvents
+            val secondRowIds = if (secondPhase.isEmpty()) {
                 emptyList()
             } else {
                 db.ledgerEventDao().insertAll(
-                    allToInsert.map { it.toEntity(importId = batchId) },
+                    secondPhase.map { it.toEntity(importId = batchId) },
                 )
             }
-            val insertedByEventId = allToInsert.zip(rowIds)
+            val rowIds = txRowIds + secondRowIds
+            val insertedByEventId = txInsertedById + secondPhase.zip(secondRowIds)
                 .associate { (event, rowId) -> event.id to (rowId != -1L) }
             insertedIds = eventsToInsert
                 .filter { insertedByEventId[it.id] == true }
@@ -393,6 +416,9 @@ class RoomImportRepository(
                 val classification = when (row.classification) {
                     Classification.New -> ImportItemEntity.NEW
                     is Classification.Duplicate -> ImportItemEntity.DUPLICATE
+                    // Persisted with duplicates: already counted via
+                    // the broker trade it settles.
+                    is Classification.Settled -> ImportItemEntity.DUPLICATE
                     is Classification.Conflict -> ImportItemEntity.CONFLICT
                 }
                 items += ImportItemEntity(

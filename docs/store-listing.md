@@ -2,7 +2,7 @@
 
 Status: draft for coordinator review. Copy is written to match what V1
 actually does: offline-first, no account, no Homefolio server, no
-analytics, public price feeds only with consent, **no backup yet**.
+analytics, public price feeds only with consent, encrypted backup (manual + scheduled to a folder you pick).
 Do not soften the backup or tax warnings to make the listing convert
 better — they are the trust proposition.
 
@@ -64,10 +64,10 @@ HOW IT WORKS
 • See the whole household together, or one member at a time: current value, invested amount, gains, and how the portfolio is spread.
 
 WHAT LEAVES THIS PHONE
-Almost nothing, and only with your permission. To show current values, Homefolio can fetch public prices (for example AMFI mutual fund NAVs and NSE price files) after you agree, with a separate on/off switch for each source. These are public files that reveal nothing about your holdings. Optional per-symbol price history, if you turn it on, asks a public source about specific schemes or symbols, so that source can see which symbols were asked about. Homefolio keeps a plain-language log inside the app — "What left this phone" — listing every such request. There is no analytics, no advertising, no tracking, and no account to breach.
+Almost nothing, and only with your permission. To show current values, Homefolio can fetch public prices (for example AMFI mutual fund NAVs, NSE and BSE price files, NPS NAVs and a Nifty benchmark series) after you agree, with a separate on/off switch for each source. These are public files that reveal nothing about your holdings. Optional per-symbol price history, if you turn it on, asks a public source about specific schemes or symbols, so that source can see which symbols were asked about. Homefolio keeps a plain-language log inside the app — "What left this phone" — listing every such request. There is no analytics, no advertising, no tracking, and no account to breach.
 
 PLEASE READ: NO BACKUP YET
-In this first version your data lives only on this phone. There is no cloud backup and no way for us to recover your ledger if the phone is lost, reset or replaced. Encrypted backup is planned for a later version. Until then, please keep your original CAS and broker statements safe — with them, you can always rebuild your ledger by importing them again.
+Your data lives only on this phone. There is no cloud backup and no way for us to recover your ledger if the phone is lost. You can export an encrypted backup file (and schedule backups to a folder you pick) protected by a password only you know; keep that file and password safe, and keep your original CAS and broker statements too.
 
 TAX FIGURES ARE ESTIMATES
 Homefolio shows capital-gains figures worked out from the statements you imported, to help you and your tax adviser see the picture. They are estimates, not tax advice and not a tax filing. Statement gaps, corporate actions and rule changes can make them differ from your actual liability. Please confirm figures with a qualified tax professional before filing.
@@ -272,7 +272,7 @@ three in the same release.
 ## 9. Release notes (template, 500 max per language)
 
 ```
-First release. Import CAMS, KFintech, MFCentral, NSDL and CDSL statements and broker tradebooks; see your family's holdings together; optional public price updates with your permission. No account, no server — your data stays on your phone. Please note: backup is not available yet, so keep your original statements safe.
+First release. Import CAMS, KFintech, MFCentral, NSDL and CDSL statements and broker tradebooks; see your family's holdings together; optional public price updates with your permission. No account, no server — your data stays on your phone. Encrypted backup export and scheduled folder backup are included; keep the backup password safe.
 ```
 
 **321 / 500 characters.**

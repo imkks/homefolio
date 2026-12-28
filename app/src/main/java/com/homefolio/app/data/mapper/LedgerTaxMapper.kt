@@ -324,6 +324,10 @@ object LedgerTaxMapper {
                     },
                     sgbHeldFromOriginalIssue = resolved.sgbHeldFromOriginalIssue,
                     sgbRedeemedAtMaturity = resolved.sgbRedeemedAtMaturity,
+                    mfClassGuessed = resolved.classSource ==
+                        TaxClassSource.CONSERVATIVE_GUESS ||
+                        resolved.classSource == TaxClassSource.NAME_HEURISTIC,
+                    splitDate = consumption.splitDate,
                 )
             }
         }
@@ -386,6 +390,10 @@ object LedgerTaxMapper {
                     },
                     sgbHeldFromOriginalIssue = resolved.sgbHeldFromOriginalIssue,
                     sgbRedeemedAtMaturity = resolved.sgbRedeemedAtMaturity,
+                    mfClassGuessed = resolved.classSource ==
+                        TaxClassSource.CONSERVATIVE_GUESS ||
+                        resolved.classSource == TaxClassSource.NAME_HEURISTIC,
+                    splitDate = lot.splitDate,
                 )
             }
         }

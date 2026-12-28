@@ -597,11 +597,9 @@ internal fun rememberFittedTextStyle(
                 style
             } else {
                 val baseSp = if (style.fontSize.isSpecified) style.fontSize.value else 15f
-                val floorSp = if (baseSp >= 24f) 18f else 12f
-                val floorScale = (floorSp / baseSp).coerceAtLeast(minScale)
-                val rawScale = (availablePx / measuredPx).coerceIn(floorScale, 1f)
-                val quantisedSp = kotlin.math.floor(baseSp * rawScale * 2f) / 2f
-                val scale = (quantisedSp / baseSp).coerceAtLeast(floorScale)
+                val scale = com.homefolio.app.ui.components.fittedScale(
+                    baseSp, availablePx, measuredPx, minScale,
+                )
                 style.copy(
                     fontSize = style.fontSize * scale,
                     lineHeight = if (style.lineHeight.isSpecified) {

@@ -180,7 +180,12 @@ fun authenticate(
         onSuccess()
         return
     }
-    if (!promptInFlight.compareAndSet(false, true)) return
+    if (!promptInFlight.compareAndSet(false, true)) {
+        // Every path callbacks exactly once: a busy prompt must not
+        // leave the caller's authenticating flag set forever.
+        onError("Unlock is already in progress. Wait for the prompt, then try again.")
+        return
+    }
     // canAuthenticate can throw on some OEM builds; never let it crash
     // the unlock path. A throw is a temporary/unknown failure, NOT
     // "nothing enrolled" — stay locked (onError) rather than unlocking.
@@ -225,9 +230,14 @@ fun authenticate(
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 promptInFlight.set(false)
-                if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
-                    errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                // Cancel/negative-button are terminal too: callback so
+                // authenticating resets and Unlock re-enables (the
+                // dead-end lock bug).
+                if (errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
                 ) {
+                    onError("Unlock cancelled. Tap Unlock to try again.")
+                } else {
                     onError(errString.toString() + " Try Unlock again.")
                 }
             }

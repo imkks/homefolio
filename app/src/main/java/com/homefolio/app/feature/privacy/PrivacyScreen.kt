@@ -48,6 +48,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.feature.backup.BackupSection
+import com.homefolio.app.feature.backup.ScheduledBackupSection
+import com.homefolio.app.feature.diagnostics.DiagnosticsSection
 import com.homefolio.app.feature.manual.FormField
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.HfHaptics
@@ -130,7 +132,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Text(
                     text = "No account, no server and no analytics. Price requests " +
                         "are the only thing that can leave: public files from " +
-                        "AMFI and NSE, plus mfapi.in and Yahoo Finance lookups " +
+                        "AMFI, NSE and BSE, plus mfapi.in and Yahoo Finance lookups " +
                         "that send only fund or share codes — never your PAN, " +
                         "holdings or amounts. Every request is listed below; " +
                         "the newest 500 are kept.",
@@ -256,8 +258,8 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
                         Text(
                             text = "Price feeds are off until you allow them. " +
-                                "Homefolio downloads public files from AMFI and " +
-                                "NSE, and — for per-holding lookups — asks " +
+                                "Homefolio downloads public files from AMFI, " +
+                                "NSE and BSE, and — for per-holding lookups — asks " +
                                 "mfapi.in and Yahoo Finance using only scheme " +
                                 "codes or share symbols. No PAN, holdings or " +
                                 "amounts are sent.",
@@ -287,6 +289,29 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     checked = consent.canFetch(FeedSource.NSE_BHAVCOPY),
                     onCheckedChange = {
                         state.setFeedEnabled(FeedSource.NSE_BHAVCOPY, it)
+                    },
+                )
+                Hairline()
+                Hairline()
+                SwitchRow(
+                    label = "BSE equity prices (only when NSE has no price)",
+                    subtitle = FeedSource.BSE_BHAVCOPY.identifiersSent
+                        .replaceFirstChar { it.uppercase() },
+                    checked = consent.canFetch(FeedSource.BSE_BHAVCOPY),
+                    onCheckedChange = {
+                        state.setFeedEnabled(FeedSource.BSE_BHAVCOPY, it)
+                    },
+                )
+                Hairline()
+                SwitchRow(
+                    label = "NPS scheme NAV (Protean CRA)",
+                    subtitle = "Off by default: Protean's terms do not clearly " +
+                        "allow automatic downloads. " +
+                        FeedSource.NPS_NAV.identifiersSent
+                            .replaceFirstChar { it.uppercase() },
+                    checked = consent.canFetch(FeedSource.NPS_NAV),
+                    onCheckedChange = {
+                        state.setFeedEnabled(FeedSource.NPS_NAV, it)
                     },
                 )
                 Hairline()
@@ -334,7 +359,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                         Spacer(Modifier.height(HfSpace.Md))
                         Text(
                             text = "Automatic refresh runs about twice a day when " +
-                                "connected, using AMFI and NSE public files; " +
+                                "connected, using AMFI, NSE and BSE public files; " +
                                 "mfapi.in and Yahoo Finance are used only for " +
                                 "per-holding lookups.",
                             color = HfColors.MutedSlate,
@@ -414,6 +439,14 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
 
             Column {
                 BackupSection(state)
+            }
+
+            Column {
+                ScheduledBackupSection(state)
+            }
+
+            Column {
+                DiagnosticsSection(state)
             }
 
             Column {
@@ -682,7 +715,7 @@ private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
                     .semantics {
                         contentDescription =
                             "Auto-lock ${if (seconds == 0L) "immediately" else label}" +
-                                if (selected) ", selected" else ""
+                                ""
                     }
                     .padding(horizontal = HfSpace.Xs, vertical = HfSpace.Md),
                 contentAlignment = Alignment.Center,

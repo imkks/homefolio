@@ -21,6 +21,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -381,10 +386,10 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                 onError = { authenticating = false; lockError = it },
                 onUnavailable = { message ->
                     authenticating = false
-                    // Nothing enrolled to verify against: never lock the
-                    // user out of their own data; surface it honestly.
-                    lockUnavailable = message
-                    locked = false
+                    // No credential enrolled: stay locked with recovery
+                    // copy (set a device PIN, then Unlock) instead of
+                    // failing open.
+                    lockError = message
                 },
             )
         }
@@ -554,7 +559,19 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
         // Holdings, Inbox, More, Tax, Privacy, Settings, Licences,
         // DataHealth). No navigationBarsPadding here: the content box
         // ends above the tab bar, which carries that inset itself.
-        Box(Modifier.weight(1f).fillMaxWidth().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+        // Top/start/end insets only: safeDrawingPadding also added the
+        // bottom nav inset above the tab bar (dead band).
+        Box(
+            Modifier.weight(1f).fillMaxWidth()
+                .windowInsetsPadding(
+                    androidx.compose.foundation.layout.WindowInsets.safeDrawing
+                        .only(
+                            androidx.compose.foundation.layout.WindowInsetsSides.Top +
+                                androidx.compose.foundation.layout.WindowInsetsSides.Horizontal,
+                        ),
+                ),
+            contentAlignment = Alignment.TopCenter,
+        ) {
             Box(Modifier.widthIn(max = HfShape.ContentMaxWidth).fillMaxWidth()) { content() }
         }
         Hairline()
@@ -574,7 +591,7 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
                         .clip(RoundedCornerShape(HfShape.ControlRadius))
                         .selectable(selected = selected, role = Role.Tab) { onTab(t) }
                         .semantics(mergeDescendants = true) {
-                            contentDescription = t.label + if (selected) ", selected" else ""
+                            contentDescription = t.label
                         }
                         .padding(vertical = HfSpace.Sm, horizontal = HfSpace.Xs),
                     horizontalAlignment = Alignment.CenterHorizontally,

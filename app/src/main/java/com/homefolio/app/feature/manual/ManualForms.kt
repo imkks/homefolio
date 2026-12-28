@@ -41,6 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.app.feature.healthdepth.CorporateActions
+import com.homefolio.app.feature.healthdepth.InstrumentDepth
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.HfColors
@@ -204,7 +206,7 @@ fun <T> ChoiceChips(
                         }
                         .semantics(mergeDescendants = true) {
                             contentDescription = "$label: $text" +
-                                if (isSelected) ", selected" else ""
+                                ""
                         }
                         .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
                     verticalAlignment = Alignment.CenterVertically,
@@ -410,6 +412,14 @@ fun AccountFormDialog(
         },
     ) {
         FormSection("Who and what kind")
+        if (existing != null) {
+            FormNote(
+                "Changing the person reassigns this account: its " +
+                    "entries move to the new owner (NPS accounts with " +
+                    "the same masked PRAN move together). History is " +
+                    "kept as reversals plus recreated entries.",
+            )
+        }
         if (data.people.isEmpty()) {
             FormNote("Add a person first, then add their accounts.")
         } else {
@@ -479,12 +489,83 @@ fun AddHoldingFormDialog(
     var balanceText by remember { mutableStateOf("") }
     var balanceDateText by remember { mutableStateOf(state.asOf.toString()) }
     var investedText by remember { mutableStateOf("") }
+    // Instrument depth (Stream E): NPS scheme, FD terms, EPF split,
+    // SGB dirty-price inputs. Terms are composed into the visible
+    // holding name — there is no metadata column yet, and a visible
+    // suffix is honest storage, never a hidden guess.
+    var npsTier by remember { mutableStateOf("I") }
+    var npsAssetClass by remember { mutableStateOf<String?>(null) }
+    var npsManager by remember { mutableStateOf("") }
+    var npsSchemeCode by remember { mutableStateOf("") }
+    var fdRateText by remember { mutableStateOf("") }
+    var fdMaturityText by remember { mutableStateOf("") }
+    var fdReference by remember { mutableStateOf("") }
+    var employeeText by remember { mutableStateOf("") }
+    var employerText by remember { mutableStateOf("") }
+    var sgbFaceText by remember { mutableStateOf("") }
+    var sgbCouponText by remember { mutableStateOf("") }
+    var sgbIssueText by remember { mutableStateOf("") }
 
     val isBalance = assetClass in balanceClasses
     val personAccounts = data.accounts.filter { it.personId == personId }
     val quantity = parsePositiveDecimal(quantityText)
     val balance = parseNonNegativeDecimal(balanceText)
-    val valid = name.isNotBlank() &&
+    val npsValidation = if (assetClass == AssetClass.NPS &&
+        (npsManager.isNotBlank() || npsSchemeCode.isNotBlank())
+    ) {
+        InstrumentDepth.validateNps(
+            npsSchemeCode, npsManager, npsAssetClass, npsTier,
+        )
+    } else {
+        null to null
+    }
+    val fdValidation = if (assetClass == AssetClass.FIXED_DEPOSIT) {
+        InstrumentDepth.validateFdTerms(
+            fdReference, fdRateText, fdMaturityText,
+            parseOptionalDate(balanceDateText),
+        )
+    } else {
+        null to null
+    }
+    val investedAmount = parseNonNegativeDecimal(investedText)
+    val splitError = if (assetClass == AssetClass.EPF && investedAmount != null) {
+        InstrumentDepth.contributionSplitError(
+            total = investedAmount,
+            employee = parseNonNegativeDecimal(employeeText),
+            employer = parseNonNegativeDecimal(employerText),
+            voluntary = null,
+        )
+    } else {
+        null
+    }
+    val depthValid = npsValidation.second == null &&
+        fdValidation.second == null && splitError == null &&
+        isValidOptionalAmount(employeeText) &&
+        isValidOptionalAmount(employerText) &&
+        isValidOptionalAmount(sgbFaceText) &&
+        isValidOptionalAmount(sgbCouponText) &&
+        isValidOptionalDate(sgbIssueText)
+    // Visible terms suffix, e.g. "HDFC FD · matures 2027-01-01 · 7.1%".
+    val composedName = buildString {
+        append(name.trim())
+        when (assetClass) {
+            AssetClass.NPS -> npsValidation.first?.let { details ->
+                append(" · Tier ${details.tier}")
+                details.assetClass?.let { append(" · Scheme $it") }
+                append(" · ${details.manager} · ${details.schemeCode}")
+                if (details.locked) append(" · locked")
+            }
+            AssetClass.FIXED_DEPOSIT -> fdValidation.first?.let { terms ->
+                terms.maturityDate?.let { append(" · matures $it") }
+                terms.ratePct?.let {
+                    append(" · ${it.stripTrailingZeros().toPlainString()}%")
+                }
+                terms.referenceMasked?.let { append(" · $it") }
+            }
+            else -> Unit
+        }
+    }
+    val valid = name.isNotBlank() && depthValid &&
         (personId != null || newPersonName.isNotBlank() || data.people.isEmpty()) &&
         isValidOptionalAmount(costText) && isValidOptionalDate(dateText) &&
         isValidOptionalAmount(priceText) && isValidOptionalAmount(investedText) &&
@@ -507,7 +588,7 @@ fun AddHoldingFormDialog(
                     accountId = accountId,
                     newAccountLabel = newAccountLabel.ifBlank { null },
                     assetClass = assetClass,
-                    name = name,
+                    name = composedName,
                     balance = balance ?: BigDecimal.ZERO,
                     balanceAsOf = parseOptionalDate(balanceDateText) ?: state.asOf,
                     invested = parseNonNegativeDecimal(investedText),
@@ -524,12 +605,31 @@ fun AddHoldingFormDialog(
                         else -> AccountType.OTHER
                     },
                     assetClass = assetClass,
-                    name = name,
+                    name = composedName,
                     symbolOrSchemeCode = code.ifBlank { null },
                     quantity = quantity ?: BigDecimal.ZERO,
                     totalCost = parseNonNegativeDecimal(costText),
                     acquiredDate = parseOptionalDate(dateText),
-                    currentPricePerUnit = parsePositiveDecimal(priceText),
+                    // SGB exchange prices are dirty (accrued coupon
+                    // included); when face/coupon/issue are given the
+                    // stored price is the clean price.
+                    currentPricePerUnit = parsePositiveDecimal(priceText)
+                        ?.let { entered ->
+                            if (assetClass == AssetClass.SGB) {
+                                InstrumentDepth.sgbCleanPrice(
+                                    dirtyPrice = entered,
+                                    issueDate = parseOptionalDate(sgbIssueText),
+                                    faceValuePerGram =
+                                        parsePositiveDecimal(sgbFaceText),
+                                    couponPct =
+                                        parseNonNegativeDecimal(sgbCouponText),
+                                    maturityDate = null,
+                                    onDate = state.asOf,
+                                ).first
+                            } else {
+                                entered
+                            }
+                        },
                     priceAsOf = state.asOf,
                 )
             }
@@ -634,6 +734,81 @@ fun AddHoldingFormDialog(
                     null
                 },
             )
+            when (assetClass) {
+                AssetClass.NPS -> {
+                    FormSection("NPS scheme (optional)")
+                    ChoiceChips(
+                        label = "Tier",
+                        options = listOf("I" to "Tier I", "II" to "Tier II"),
+                        selected = npsTier,
+                        onSelect = { npsTier = it },
+                    )
+                    ChoiceChips(
+                        label = "Asset class",
+                        options = InstrumentDepth.NPS_ASSET_CLASSES
+                            .map { it to "Scheme $it" } +
+                            (null to "Not known"),
+                        selected = npsAssetClass,
+                        onSelect = { npsAssetClass = it },
+                    )
+                    FormField(
+                        value = npsManager,
+                        onValueChange = { npsManager = it },
+                        label = "Pension fund manager",
+                        supportingText = "For example HDFC Pension. " +
+                            InstrumentDepth.NPS_TAX_NOTE + ".",
+                    )
+                    FormField(
+                        value = npsSchemeCode,
+                        onValueChange = { npsSchemeCode = it.uppercase() },
+                        label = "Scheme code",
+                        errorText = npsValidation.second,
+                    )
+                }
+                AssetClass.FIXED_DEPOSIT -> {
+                    FormSection("Deposit terms (optional)")
+                    FormField(
+                        value = fdRateText,
+                        onValueChange = { fdRateText = it },
+                        label = "Annual interest rate %",
+                        keyboardType = KeyboardType.Decimal,
+                    )
+                    FormField(
+                        value = fdMaturityText,
+                        onValueChange = { fdMaturityText = it },
+                        label = "Maturity date",
+                        supportingText = "Format yyyy-MM-dd. Data health " +
+                            "flags a deposit still open past maturity.",
+                        placeholder = "yyyy-MM-dd",
+                    )
+                    FormField(
+                        value = fdReference,
+                        onValueChange = { fdReference = it },
+                        label = "FD reference (optional)",
+                        supportingText = "Only its last digits are kept, masked",
+                        errorText = fdValidation.second,
+                    )
+                }
+                AssetClass.EPF -> {
+                    FormSection("Contribution split (optional)")
+                    FormField(
+                        value = employeeText,
+                        onValueChange = { employeeText = it },
+                        label = "Employee share of invested ₹",
+                        keyboardType = KeyboardType.Decimal,
+                    )
+                    FormField(
+                        value = employerText,
+                        onValueChange = { employerText = it },
+                        label = "Employer share of invested ₹",
+                        keyboardType = KeyboardType.Decimal,
+                        supportingText = "The two shares must add up to " +
+                            "the invested amount above",
+                        errorText = splitError,
+                    )
+                }
+                else -> Unit
+            }
         } else {
             if (assetClass == AssetClass.MUTUAL_FUND ||
                 assetClass == AssetClass.EQUITY || assetClass == AssetClass.SGB
@@ -704,6 +879,36 @@ fun AddHoldingFormDialog(
                     null
                 },
             )
+            if (assetClass == AssetClass.SGB) {
+                FormSection("Accrued coupon (optional)")
+                FormField(
+                    value = sgbFaceText,
+                    onValueChange = { sgbFaceText = it },
+                    label = "Issue price ₹ per gram",
+                    keyboardType = KeyboardType.Decimal,
+                    supportingText = "Exchange SGB prices include accrued " +
+                        "coupon; with these three fields the price above " +
+                        "is stored clean, without the coupon part",
+                )
+                FormField(
+                    value = sgbCouponText,
+                    onValueChange = { sgbCouponText = it },
+                    label = "Coupon % per year",
+                    keyboardType = KeyboardType.Decimal,
+                )
+                FormField(
+                    value = sgbIssueText,
+                    onValueChange = { sgbIssueText = it },
+                    label = "Issue date",
+                    supportingText = "Format yyyy-MM-dd",
+                    placeholder = "yyyy-MM-dd",
+                    errorText = if (!isValidOptionalDate(sgbIssueText)) {
+                        "Enter the date as yyyy-MM-dd or leave blank"
+                    } else {
+                        null
+                    },
+                )
+            }
         }
     }
 }
@@ -711,7 +916,9 @@ fun AddHoldingFormDialog(
 // ---------------------------------------------------------------- transaction
 
 /** Choices in the add-transaction flow; bonus/split carry a ratio, not an amount. */
-private enum class TxChoice { BUY, SELL, OPENING_LOT, BONUS, SPLIT }
+private enum class TxChoice {
+    BUY, SELL, OPENING_LOT, BONUS, SPLIT, DIVIDEND, INTEREST, FEE
+}
 
 @Composable
 fun TransactionFormDialog(
@@ -740,6 +947,14 @@ fun TransactionFormDialog(
         ratioDenominator: Int,
         date: LocalDate,
     ) -> Boolean)? = null,
+    /** Repeat-monthly: same entry monthly, existing dates skipped. */
+    onConfirmRepeat: ((
+        type: HomefolioStateHolder.ManualTxType,
+        quantity: BigDecimal,
+        amount: BigDecimal?,
+        startDate: LocalDate,
+        months: Int,
+    ) -> Int)? = null,
 ) {
     var choice by remember {
         mutableStateOf(
@@ -747,6 +962,9 @@ fun TransactionFormDialog(
                 HomefolioStateHolder.ManualTxType.BUY -> TxChoice.BUY
                 HomefolioStateHolder.ManualTxType.SELL -> TxChoice.SELL
                 HomefolioStateHolder.ManualTxType.OPENING_LOT -> TxChoice.OPENING_LOT
+                HomefolioStateHolder.ManualTxType.DIVIDEND -> TxChoice.DIVIDEND
+                HomefolioStateHolder.ManualTxType.INTEREST -> TxChoice.INTEREST
+                HomefolioStateHolder.ManualTxType.FEE -> TxChoice.FEE
             },
         )
     }
@@ -755,6 +973,8 @@ fun TransactionFormDialog(
     var dateText by remember { mutableStateOf(initialDate) }
     var numeratorText by remember { mutableStateOf("") }
     var denominatorText by remember { mutableStateOf("") }
+    var purposeText by remember { mutableStateOf("") }
+    var repeatMonthsText by remember { mutableStateOf("") }
     var submitError by remember { mutableStateOf<String?>(null) }
 
     val isCorporateAction = choice == TxChoice.BONUS || choice == TxChoice.SPLIT
@@ -781,11 +1001,21 @@ fun TransactionFormDialog(
     val quantity = parsePositiveDecimal(quantityText)
     val sellTooMuch = choice == TxChoice.SELL &&
         quantity != null && quantity > heldQuantity
-    val valid = if (isCorporateAction) {
-        ratio != null && onConfirmCorporateAction != null
-    } else {
-        quantity != null && !sellTooMuch &&
-            isValidOptionalAmount(amountText) && isValidOptionalDate(dateText)
+    val isIncome = choice == TxChoice.DIVIDEND || choice == TxChoice.INTEREST ||
+        choice == TxChoice.FEE
+    val incomeAmount = parseNonNegativeDecimal(amountText)
+    val repeatMonths = repeatMonthsText.trim().toIntOrNull()
+    val repeatValid = repeatMonthsText.isBlank() ||
+        (repeatMonths != null && repeatMonths in 2..120 &&
+            onConfirmRepeat != null && parseOptionalDate(dateText) != null &&
+            choice != TxChoice.SELL && !isCorporateAction)
+    val valid = when {
+        isCorporateAction -> ratio != null && onConfirmCorporateAction != null
+        isIncome -> incomeAmount != null && isValidOptionalDate(dateText) &&
+            repeatValid
+        else -> quantity != null && !sellTooMuch &&
+            isValidOptionalAmount(amountText) && isValidOptionalDate(dateText) &&
+            repeatValid
     }
 
     FormDialog(
@@ -808,19 +1038,33 @@ fun TransactionFormDialog(
                     false
                 }
             } else {
-                onConfirm(
-                    when (choice) {
-                        TxChoice.BUY -> HomefolioStateHolder.ManualTxType.BUY
-                        TxChoice.SELL -> HomefolioStateHolder.ManualTxType.SELL
-                        TxChoice.OPENING_LOT ->
-                            HomefolioStateHolder.ManualTxType.OPENING_LOT
-                        TxChoice.BONUS, TxChoice.SPLIT ->
-                            HomefolioStateHolder.ManualTxType.BUY
-                    },
-                    quantity ?: BigDecimal.ZERO,
-                    parseNonNegativeDecimal(amountText),
-                    parseOptionalDate(dateText),
-                )
+                val type = when (choice) {
+                    TxChoice.BUY -> HomefolioStateHolder.ManualTxType.BUY
+                    TxChoice.SELL -> HomefolioStateHolder.ManualTxType.SELL
+                    TxChoice.OPENING_LOT ->
+                        HomefolioStateHolder.ManualTxType.OPENING_LOT
+                    TxChoice.DIVIDEND -> HomefolioStateHolder.ManualTxType.DIVIDEND
+                    TxChoice.INTEREST -> HomefolioStateHolder.ManualTxType.INTEREST
+                    TxChoice.FEE -> HomefolioStateHolder.ManualTxType.FEE
+                    TxChoice.BONUS, TxChoice.SPLIT ->
+                        HomefolioStateHolder.ManualTxType.BUY
+                }
+                val amount = parseNonNegativeDecimal(amountText)
+                val effectiveQuantity = if (isIncome) {
+                    amount ?: BigDecimal.ZERO
+                } else {
+                    quantity ?: BigDecimal.ZERO
+                }
+                val startDate = parseOptionalDate(dateText)
+                if (repeatMonths != null && repeatMonthsText.isNotBlank() &&
+                    startDate != null && onConfirmRepeat != null
+                ) {
+                    onConfirmRepeat.invoke(
+                        type, effectiveQuantity, amount, startDate, repeatMonths,
+                    ) > 0
+                } else {
+                    onConfirm(type, effectiveQuantity, amount, startDate)
+                }
             }
             if (!ok) {
                 submitError = if (isCorporateAction) {
@@ -855,6 +1099,9 @@ fun TransactionFormDialog(
                 add(TxChoice.SELL to "Sell")
                 add(TxChoice.OPENING_LOT to "Opening lot")
                 if (allowCorporateAction) {
+                    add(TxChoice.DIVIDEND to "Dividend")
+                    add(TxChoice.INTEREST to "Interest")
+                    add(TxChoice.FEE to "Fee")
                     add(TxChoice.BONUS to "Bonus")
                     add(TxChoice.SPLIT to "Split")
                 }
@@ -863,6 +1110,31 @@ fun TransactionFormDialog(
             onSelect = { choice = it; submitError = null },
         )
         if (isCorporateAction) {
+            FormField(
+                value = purposeText,
+                onValueChange = { text ->
+                    purposeText = text
+                    // Strict announcement parse: only an unambiguous
+                    // ratio fills the fields; anything else is a notice.
+                    val parsed = CorporateActions.parsePurpose(text)
+                    val parsedRatio = if (
+                        corporateKind == CorporateActionKind.BONUS
+                    ) {
+                        parsed.bonusRatio
+                    } else {
+                        parsed.splitRatio
+                    }
+                    if (parsedRatio != null) {
+                        numeratorText = parsedRatio.first.toString()
+                        denominatorText = parsedRatio.second.toString()
+                    }
+                },
+                label = "Paste announcement purpose (optional)",
+                supportingText = "For example BONUS 1:1, or face value " +
+                    "split from Rs 10 to Re 1. Only a strict ratio fills " +
+                    "the fields below.",
+                placeholder = "BONUS 1:1",
+            )
             Text(
                 text = if (corporateKind == CorporateActionKind.BONUS) {
                     "Bonus ratio — free shares for every share held. " +
@@ -973,13 +1245,30 @@ fun TransactionFormDialog(
                 val held = heldQuantity.stripTrailingZeros().toPlainString()
                 val after = confirmed.resultingQuantity(heldQuantity)
                     .stripTrailingZeros().toPlainString()
-                "Held now: $held → $after after this " +
-                    (if (corporateKind == CorporateActionKind.BONUS) {
-                        "bonus"
-                    } else {
-                        "split"
-                    }) +
-                    ". Total cost is unchanged."
+                val fraction = CorporateActions.fractionPreview(
+                    heldQuantity = heldQuantity,
+                    numerator = confirmed.numerator,
+                    denominator = confirmed.denominator,
+                    isBonus = corporateKind == CorporateActionKind.BONUS,
+                )
+                val unusual = CorporateActions.unusualWarning(
+                    confirmed.numerator,
+                    confirmed.denominator,
+                    corporateKind == CorporateActionKind.BONUS,
+                )
+                buildString {
+                    append(
+                        "Held now: $held → $after after this " +
+                            (if (corporateKind == CorporateActionKind.BONUS) {
+                                "bonus"
+                            } else {
+                                "split"
+                            }) +
+                            ". Total cost is unchanged.",
+                    )
+                    fraction.note?.let { append(" $it") }
+                    unusual?.let { append(" $it") }
+                }
             }
             // A fresh form is calm: the reason appears once the ratio
             // is being entered, not before anything is typed.
@@ -996,34 +1285,45 @@ fun TransactionFormDialog(
                 style = HfTextStyles.BodySmall,
             )
         } else {
-            FormField(
-                value = quantityText,
-                onValueChange = { quantityText = it },
-                label = "Quantity / units",
-                keyboardType = KeyboardType.Decimal,
-                supportingText = "Currently held: " +
-                    heldQuantity.stripTrailingZeros().toPlainString(),
-                errorText = when {
-                    quantityText.isBlank() -> "Quantity is required"
-                    quantity == null -> "Enter a quantity above zero"
-                    sellTooMuch -> "You hold less than that — a sale cannot exceed holdings"
-                    else -> null
-                },
-            )
+            if (!isIncome) {
+                FormField(
+                    value = quantityText,
+                    onValueChange = { quantityText = it },
+                    label = "Quantity / units",
+                    keyboardType = KeyboardType.Decimal,
+                    supportingText = "Currently held: " +
+                        heldQuantity.stripTrailingZeros().toPlainString(),
+                    errorText = when {
+                        quantityText.isBlank() -> "Quantity is required"
+                        quantity == null -> "Enter a quantity above zero"
+                        sellTooMuch ->
+                            "You hold less than that — a sale cannot exceed holdings"
+                        else -> null
+                    },
+                )
+            }
             FormField(
                 value = amountText,
                 onValueChange = { amountText = it },
-                label = if (choice == TxChoice.SELL) {
-                    "Sale proceeds ₹ (optional)"
-                } else {
-                    "Total cost ₹ (optional)"
+                label = when (choice) {
+                    TxChoice.SELL -> "Sale proceeds ₹ (optional)"
+                    TxChoice.DIVIDEND -> "Dividend amount ₹"
+                    TxChoice.INTEREST -> "Interest amount ₹"
+                    TxChoice.FEE -> "Fee / charge amount ₹"
+                    else -> "Total cost ₹ (optional)"
                 },
                 keyboardType = KeyboardType.Decimal,
-                supportingText = "Blank means unknown — never counted as ₹0",
-                errorText = if (!isValidOptionalAmount(amountText)) {
-                    "Enter a valid amount or leave blank"
+                supportingText = if (isIncome) {
+                    "Recorded as income on this holding; quantity does not change"
                 } else {
-                    null
+                    "Blank means unknown — never counted as ₹0"
+                },
+                errorText = when {
+                    isIncome && amountText.isBlank() -> "Amount is required"
+                    isIncome && incomeAmount == null -> "Enter a valid amount"
+                    !isIncome && !isValidOptionalAmount(amountText) ->
+                        "Enter a valid amount or leave blank"
+                    else -> null
                 },
             )
             FormField(
@@ -1038,6 +1338,28 @@ fun TransactionFormDialog(
                     null
                 },
             )
+            if (onConfirmRepeat != null && choice != TxChoice.SELL) {
+                FormField(
+                    value = repeatMonthsText,
+                    onValueChange = {
+                        repeatMonthsText = it.filter { c -> c.isDigit() }
+                    },
+                    label = "Repeat every month (optional)",
+                    keyboardType = KeyboardType.Number,
+                    supportingText = "Number of monthly entries from the " +
+                        "date above, for example 12 for a year of SIP, " +
+                        "EPF or PPF contributions. Dates that already " +
+                        "have an entry are skipped.",
+                    placeholder = "1",
+                    errorText = if (repeatMonthsText.isNotBlank() &&
+                        !repeatValid
+                    ) {
+                        "Enter 2 to 120 months and a start date"
+                    } else {
+                        null
+                    },
+                )
+            }
         }
         if (submitError != null) {
             Text(

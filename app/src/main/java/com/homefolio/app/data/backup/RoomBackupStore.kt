@@ -1,5 +1,6 @@
 package com.homefolio.app.data.backup
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.homefolio.app.data.mapper.TaxOverrideStore
 import com.homefolio.app.data.persistence.AppPreferences
@@ -19,6 +20,8 @@ data class RestoreResult(
     val newEvents: Int,
     /** Ledger entries skipped as already present (merge only). */
     val duplicateEvents: Int,
+    /** False when the pre-restore snapshot could not be saved (no undo). */
+    val preRestoreSnapshotSaved: Boolean = true,
 )
 
 /**
@@ -45,21 +48,46 @@ class RoomBackupStore(
     private val db: HomefolioDatabase,
     private val preferences: AppPreferences,
     private val taxOverrideStore: TaxOverrideStore? = null,
+    /**
+     * Enables the pre-restore snapshot / undo (see
+     * [PreRestoreSnapshot]). Null in unit tests that exercise the
+     * codec/merge paths without Android storage.
+     */
+    context: Context? = null,
 ) {
+    private val preRestoreSnapshot: PreRestoreSnapshot? =
+        context?.let { PreRestoreSnapshot(it) }
 
     /** Whole-ledger snapshot, archived rows included. */
     suspend fun snapshot(): BackupPayload = db.withTransaction { snapshotLocked() }
 
-    /** Snapshot + encode + encrypt. Wipes [password]. */
+    /**
+     * Snapshot + encode + encrypt + read-back verify. Wipes
+     * [password]. The finished file is decrypted and decoded through
+     * the same checks restore uses before it is reported as written
+     * (Chavanni `full_backup.py:_verify_new_backup`): a backup that
+     * cannot be opened must fail here, while the ledger is still on
+     * the phone, not on the new phone. Costs one extra KDF run.
+     */
     suspend fun exportEncrypted(password: CharArray): ByteArray {
         try {
             val payload = snapshot()
             val plaintext = BackupPayloadCodec.encode(payload)
-            try {
-                return BackupFormat.encrypt(plaintext, password)
+            val encrypted = try {
+                BackupFormat.encrypt(plaintext, password)
             } finally {
                 plaintext.fill(0)
             }
+            val verifyPassword = password.copyOf()
+            try {
+                val reopened = decryptPayload(encrypted, verifyPassword)
+                check(reopened.counts == payload.counts) {
+                    "backup verification failed; nothing was written"
+                }
+            } finally {
+                verifyPassword.fill('\u0000')
+            }
+            return encrypted
         } finally {
             password.fill('\u0000')
         }
@@ -87,11 +115,51 @@ class RoomBackupStore(
     suspend fun previewMerge(payload: BackupPayload): MergePlan =
         BackupMergePlanner.plan(snapshot(), payload)
 
-    suspend fun restore(payload: BackupPayload, mode: RestoreMode): RestoreResult =
-        when (mode) {
+    /**
+     * Restore, sealing the current ledger into the pre-restore
+     * snapshot first (when it holds anything and storage is
+     * available) so the restore can be undone once. A snapshot
+     * failure never blocks the restore; it only means no undo.
+     */
+    suspend fun restore(payload: BackupPayload, mode: RestoreMode): RestoreResult {
+        // Validate BEFORE sealing the snapshot: an invalid payload
+        // must not overwrite the previous restore's undo snapshot.
+        BackupPayloadCodec.validate(payload)
+        val snapshotSaved = takePreRestoreSnapshot()
+        val result = when (mode) {
             RestoreMode.REPLACE -> restoreReplace(payload)
             RestoreMode.MERGE -> restoreMerge(payload)
         }
+        return result.copy(preRestoreSnapshotSaved = snapshotSaved)
+    }
+
+    /** True when "undo last restore" has a snapshot to go back to. */
+    fun hasPreRestoreSnapshot(): Boolean = preRestoreSnapshot?.exists() == true
+
+    /**
+     * Undo the most recent restore by replace-restoring its
+     * pre-restore snapshot, then clearing it. Null when there is
+     * nothing to undo. The undo itself takes no new snapshot.
+     */
+    suspend fun undoLastRestore(): RestoreResult? {
+        val snapshot = preRestoreSnapshot?.load() ?: return null
+        val result = restoreReplace(snapshot)
+        preRestoreSnapshot.clear()
+        return result
+    }
+
+    private suspend fun takePreRestoreSnapshot(): Boolean {
+        val snapshotStore = preRestoreSnapshot ?: return false
+        return runCatching {
+            val current = snapshot()
+            if (current.events.isNotEmpty() || current.people.isNotEmpty()) {
+                snapshotStore.save(current)
+            } else {
+                snapshotStore.clear()
+                true
+            }
+        }.getOrDefault(false)
+    }
 
     private suspend fun restoreReplace(payload: BackupPayload): RestoreResult {
         BackupPayloadCodec.validate(payload)
@@ -125,6 +193,13 @@ class RoomBackupStore(
             }
             payload.prices.forEach { db.priceDao().upsert(it) }
             applyRestoredSettings(payload.settings, now)
+            // Re-read inside the transaction and compare before
+            // commit (Chavanni re-opens + integrity-checks after a
+            // restore): any disagreement rolls the whole restore
+            // back, leaving the old ledger untouched.
+            check(snapshotLocked().counts == payload.counts) {
+                "restore verification failed; nothing was changed"
+            }
         }
         // Only after the ledger commit. Each store is updated in a
         // single edit (no clear-then-save crash window); onboarded
@@ -146,7 +221,8 @@ class RoomBackupStore(
         BackupPayloadCodec.validate(payload)
         val now = Instant.now()
         val plan = db.withTransaction {
-            val plan = BackupMergePlanner.plan(snapshotLocked(), payload)
+            val before = snapshotLocked()
+            val plan = BackupMergePlanner.plan(before, payload)
             if (plan.peopleToInsert.isNotEmpty()) {
                 db.personDao().insertAllIgnore(plan.peopleToInsert)
             }
@@ -165,6 +241,23 @@ class RoomBackupStore(
             if (plan.eventsToInsert.isNotEmpty()) {
                 ensureSettingsRow(now)
                 db.settingsDao().incrementLedgerVersion(now)
+            }
+            // Same in-transaction verification as replace: row
+            // counts must move by exactly what the plan inserted
+            // (prices upsert, so they may only grow by new keys —
+            // bounded, not exact).
+            val after = snapshotLocked().counts
+            val expected = BackupCounts(
+                people = before.counts.people + plan.peopleToInsert.size,
+                accounts = before.counts.accounts + plan.accountsToInsert.size,
+                instruments = before.counts.instruments +
+                    plan.instrumentsToInsert.size,
+                events = before.counts.events + plan.eventsToInsert.size,
+                prices = after.prices,
+                imports = before.counts.imports + plan.importsToInsert.size,
+            )
+            check(after == expected && after.prices >= before.counts.prices) {
+                "merge verification failed; nothing was changed"
             }
             plan
         }
@@ -202,13 +295,34 @@ class RoomBackupStore(
 
     private suspend fun applyRestoredSettings(settings: BackupSettings, now: Instant) {
         val existing = db.settingsDao().get()
+        // Replace-restore must not weaken app lock: clamp to the
+        // stronger of current vs restored (method, timeout, hiding).
+        fun lockStrength(method: String): Int = when (method) {
+            "NONE" -> 0
+            "BIOMETRIC_OR_DEVICE_CREDENTIAL" -> 1
+            "DEVICE_CREDENTIAL" -> 2
+            else -> 1
+        }
+        val currentMethod = existing?.appLockMethod
+        val method = if (currentMethod != null &&
+            lockStrength(currentMethod) > lockStrength(settings.appLockMethod)
+        ) {
+            currentMethod
+        } else {
+            settings.appLockMethod
+        }
         val restored = SettingsEntity(
             feedConsentState = "NOT_ASKED",
             feedConsentDecidedAt = null,
-            appLockMethod = settings.appLockMethod,
-            autoLockSeconds = settings.autoLockSeconds,
-            hideInRecents = settings.hideInRecents,
-            maskAmountsWhileLocked = settings.maskAmountsWhileLocked,
+            appLockMethod = method,
+            autoLockSeconds = minOf(
+                existing?.autoLockSeconds ?: settings.autoLockSeconds,
+                settings.autoLockSeconds,
+            ),
+            hideInRecents = (existing?.hideInRecents ?: false) ||
+                settings.hideInRecents,
+            maskAmountsWhileLocked = (existing?.maskAmountsWhileLocked ?: false) ||
+                settings.maskAmountsWhileLocked,
             ledgerVersion = (existing?.ledgerVersion ?: 0) + 1,
             createdAt = existing?.createdAt ?: now,
             updatedAt = now,

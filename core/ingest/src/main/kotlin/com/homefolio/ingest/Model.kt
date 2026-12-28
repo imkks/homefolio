@@ -29,6 +29,9 @@ enum class SourceKind {
     NSDL_CAS,
     CDSL_CAS,
     XLSX,
+    COLUMN_MAPPING,
+    CHAVANNI_CSV,
+    STATEMENT_V1,
     UNKNOWN,
 }
 
@@ -148,6 +151,10 @@ data class ParsedTransaction(
             amount.norm(),
             currency?.uppercase().orEmpty(),
             printedBalance().norm(),
+            // Account/folio are part of identity: identical trades in
+            // two folios/accounts are two transactions, not duplicates.
+            accountMasked?.trim()?.uppercase().orEmpty(),
+            instrument.folioMasked?.trim()?.uppercase().orEmpty(),
         )
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(parts.joinToString("|").toByteArray(Charsets.UTF_8))
@@ -247,6 +254,22 @@ sealed interface Classification {
         val differingFields: List<String>,
         val reason: String,
     ) : Classification
+
+    /**
+     * A depository credit/debit that is the delivery of broker
+     * trades already in the ledger (or earlier in this file):
+     * importing it would double-count. [remainderQuantity] > 0 is
+     * the part no broker trade explains — the user's question,
+     * never auto-imported (see Settlement.kt).
+     */
+    data class Settled(
+        val settledQuantity: BigDecimal,
+        val remainderQuantity: BigDecimal,
+        val allocations: List<SettlementAllocation>,
+        val reason: String,
+    ) : Classification {
+        val fullySettled: Boolean get() = remainderQuantity.signum() == 0
+    }
 }
 
 data class ClassifiedTransaction(
@@ -271,4 +294,5 @@ data class ImportPreview(
     val newCount: Int get() = transactions.count { it.classification is Classification.New }
     val duplicateCount: Int get() = transactions.count { it.classification is Classification.Duplicate }
     val conflictCount: Int get() = transactions.count { it.classification is Classification.Conflict }
+    val settlesCount: Int get() = transactions.count { it.classification is Classification.Settled }
 }

@@ -71,6 +71,9 @@ data class ImportRowPlan(
     val conflictsSkipped: Int,
     val conflictsKeptBoth: Int,
     val conflictsReplaced: Int,
+    /** Settled rows released because their broker row will not insert:
+     * index -> quantity to insert (remainder + released settlement). */
+    val quantityOverrides: Map<Int, BigDecimal> = emptyMap(),
 )
 
 /**
@@ -102,6 +105,9 @@ fun planImportRows(
             }
 
             is Classification.Duplicate -> Unit // never inserted
+
+            // Settled rows handled in the release pass below.
+            is Classification.Settled -> Unit
 
             is Classification.Conflict -> {
                 val choice = choices[row.index]
@@ -142,8 +148,41 @@ fun planImportRows(
             }
         }
     }
+    // Settlement release: if the broker row(s) a settled depository
+    // row delivers will not insert (excluded/superseded in this
+    // batch), the settled quantity is released and the depository
+    // row inserts for remainder + released, so units are not lost.
+    // Allocations against pre-existing ledger trades stay settled.
+    val quantityOverrides = linkedMapOf<Int, BigDecimal>()
+    for (row in preview.transactions) {
+        val classification = row.classification as? Classification.Settled
+            ?: continue
+        if (row.index in excludedIndexes) { skipped++; continue }
+        var released = BigDecimal.ZERO
+        var stillSettled = BigDecimal.ZERO
+        for (alloc in classification.allocations) {
+            val batchRefs = alloc.refs.mapNotNull {
+                it.removePrefix("batch:").toIntOrNull()
+            }
+            if (batchRefs.isNotEmpty() &&
+                batchRefs.none { it in insert }
+            ) {
+                released += alloc.quantity
+            } else {
+                stillSettled += alloc.quantity
+            }
+        }
+        val insertQty = classification.remainderQuantity + released
+        if (released.signum() > 0 && insertQty.signum() > 0) {
+            insert += row.index
+            quantityOverrides[row.index] = insertQty
+        } else {
+            skipped++
+        }
+    }
     return ImportRowPlan(
         insertIndexes = insert,
+        quantityOverrides = quantityOverrides,
         replaceExistingIds = replaceIds,
         supersededIndexes = superseded,
         conflictsSkipped = skipped,
@@ -175,7 +214,11 @@ fun needsReviewRows(
     preview: ImportPreview,
     resolver: ImportIdentityResolver,
 ): List<NeedsReviewRow> = preview.transactions.mapNotNull { row ->
-    if (row.classification is Classification.Duplicate) return@mapNotNull null
+    if (row.classification is Classification.Duplicate ||
+        row.classification is Classification.Settled
+    ) {
+        return@mapNotNull null
+    }
     val mapped = runCatching {
         IngestLedgerMapper.map(row.transaction, resolver.resolve(row.transaction))
     }.getOrNull()

@@ -113,9 +113,12 @@ object HfHaptics {
         h.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 }
 
+val LocalReducedMotion = androidx.compose.runtime.compositionLocalOf { false }
+
 /** True when the system animator scale is 0 (reduced motion). */
 @Composable
 fun hfReducedMotion(): Boolean {
+    if (LocalReducedMotion.current) return true
     val context = LocalContext.current
     return remember {
         android.provider.Settings.Global.getFloat(
@@ -600,7 +603,7 @@ fun ScopeChips(
                         color = if (selected) HfColors.Champagne else HfColors.Outline,
                         shape = shape
                     )
-                    .selectable(selected = selected, role = Role.Tab) { onSelect(option.id) }
+                    .selectable(selected = selected, role = Role.RadioButton) { onSelect(option.id) }
                     .semantics(mergeDescendants = true) {
                         contentDescription =
                             if (option.maskedPan != null) {
@@ -875,8 +878,9 @@ fun HideAmountsButton(hidden: Boolean, onToggle: () -> Unit, modifier: Modifier 
             .semantics(mergeDescendants = true) {
                 contentDescription = if (hidden) "Show amounts" else "Hide amounts"
             }
-            .padding(vertical = HfSpace.Md)
-            .heightIn(min = 24.dp),
+            .padding(vertical = HfSpace.Md, horizontal = HfSpace.Sm)
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         HfIcon(
@@ -928,6 +932,23 @@ fun HideAmountsIconButton(hidden: Boolean, onToggle: () -> Unit) {
  * (e.g. ₹12,34,56,789 at 320dp / font_scale 1.3) is wider than the
  * card's inner width. Normal figures render at the exact token size.
  */
+/** Pure fitted-scale math. Floor never exceeds base size (MonoCaption
+ * 11.5sp with a 12sp floor threw coerceIn min>max and crashed Summary). */
+internal fun fittedScale(
+    baseSp: Float,
+    availablePx: Float,
+    measuredPx: Int,
+    minScale: Float = 0.62f,
+): Float {
+    if (baseSp <= 0f || measuredPx <= 0 || availablePx <= 0f) return 1f
+    if (measuredPx <= availablePx) return 1f
+    val floorSp = minOf(if (baseSp >= 24f) 18f else 12f, baseSp)
+    val floorScale = (floorSp / baseSp).coerceIn(minOf(minScale, 1f), 1f)
+    val rawScale = (availablePx / measuredPx).coerceIn(floorScale, 1f)
+    val quantisedSp = kotlin.math.floor(baseSp * rawScale * 2f) / 2f
+    return (quantisedSp / baseSp).coerceIn(floorScale, 1f)
+}
+
 @Composable
 fun FitFigure(
     text: String,
@@ -956,14 +977,8 @@ fun FitFigure(
         // 0.5sp steps so neighbouring rows share sizes, and scale
         // tracking with size so tight figures stay tight.
         val baseSp = if (style.fontSize.isSpecified) style.fontSize.value else 15f
-        val floorSp = if (baseSp >= 24f) 18f else 12f
-        val scaledSp = (baseSp * rawScale).coerceAtLeast(floorSp)
-        val quantisedSp = if (rawScale < 1f) {
-            (kotlin.math.floor(scaledSp * 2f) / 2f).coerceAtLeast(floorSp)
-        } else {
-            baseSp
-        }
-        val scale = quantisedSp / baseSp
+        val scale = fittedScale(baseSp, maxWidthPx, measuredWidth)
+        val quantisedSp = baseSp * scale
         Text(
             text = text,
             style = if (scale < 1f) {
@@ -1699,7 +1714,7 @@ fun HfChip(
                 if (selected) HfColors.Champagne else HfColors.Outline,
                 shape,
             )
-            .selectable(selected = selected, enabled = enabled, role = Role.Tab) { onClick() }
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) { onClick() }
             .semantics(mergeDescendants = true) { this.contentDescription = contentDescription }
             .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md)
             .heightIn(min = 24.dp),
@@ -1787,12 +1802,12 @@ fun HfTextField(
 
 /** Icon tile, kept only where a door needs a mark (FirstRun). */
 @Composable
-fun HfIconTile(icon: ImageVector, modifier: Modifier = Modifier, tint: Color = HfColors.Secondary) {
+fun HfIconTile(icon: ImageVector, modifier: Modifier = Modifier, tint: Color = HfColors.Secondary, tileColor: Color = HfColors.Higher) {
     Box(
         modifier = modifier
             .size(40.dp)
             .clip(RoundedCornerShape(HfShape.ControlRadius))
-            .background(HfColors.Higher),
+            .background(tileColor),
         contentAlignment = Alignment.Center,
     ) {
         HfIcon(icon = icon, contentDescription = null, tint = tint)
