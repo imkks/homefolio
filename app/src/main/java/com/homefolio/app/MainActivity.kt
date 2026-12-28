@@ -4,9 +4,11 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,10 +24,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,9 +47,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +72,10 @@ import com.homefolio.app.feature.settings.LicencesScreen
 import com.homefolio.app.feature.settings.SettingsScreen
 import com.homefolio.app.feature.summary.SummaryScreen
 import com.homefolio.app.feature.tax.TaxScreen
-import com.homefolio.app.ui.components.ArchMark
+import com.homefolio.app.ui.components.DoubleArchMark
+import com.homefolio.app.ui.components.HfContentWidth
+import com.homefolio.app.ui.components.LedgerLoadingState
+import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfDialog
@@ -103,29 +111,54 @@ val MutedRose = HfColors.LossRose
 
 private val HomefolioColors = darkColorScheme(
     primary = Champagne, onPrimary = HfColors.OnChampagne,
-    secondary = Champagne, onSecondary = HfColors.OnChampagne,
-    secondaryContainer = HfColors.ChampagneTint, onSecondaryContainer = Ivory,
-    tertiary = HfColors.Secondary, onTertiary = InkNavy,
+    primaryContainer = HfColors.ChampagneTint,
+    onPrimaryContainer = HfColors.OnChampagneWash,
+    inversePrimary = HfColors.OnChampagne,
+    secondary = HfColors.Secondary, onSecondary = InkNavy,
+    secondaryContainer = HfColors.Higher, onSecondaryContainer = Ivory,
+    tertiary = HfColors.SegmentMauve, onTertiary = InkNavy,
+    tertiaryContainer = HfColors.Higher, onTertiaryContainer = Ivory,
     background = InkNavy, onBackground = Ivory,
     surface = RaisedNavy, onSurface = Ivory,
-    surfaceVariant = RaisedNavy, onSurfaceVariant = HfColors.Secondary,
+    surfaceVariant = HfColors.Higher, onSurfaceVariant = HfColors.Secondary,
+    surfaceTint = RaisedNavy,
+    inverseSurface = Ivory, inverseOnSurface = InkNavy,
+    surfaceDim = InkNavy, surfaceBright = HfColors.Higher,
+    surfaceContainerLowest = InkNavy,
+    surfaceContainerLow = RaisedNavy,
     surfaceContainer = RaisedNavy,
     surfaceContainerHigh = HfColors.Higher,
     surfaceContainerHighest = HfColors.Higher,
-    outline = Hairline, outlineVariant = Hairline, error = MutedRose,
+    outline = HfColors.Outline, outlineVariant = Hairline,
+    error = MutedRose, onError = InkNavy,
+    errorContainer = HfColors.Higher, onErrorContainer = Ivory,
+    scrim = InkNavy,
+)
+
+private val HomefolioShapes = Shapes(
+    extraSmall = RoundedCornerShape(HfShape.SmallRadius),
+    small = RoundedCornerShape(HfShape.SmallRadius),
+    medium = RoundedCornerShape(HfShape.ControlRadius),
+    large = RoundedCornerShape(HfShape.CardRadius),
+    extraLarge = RoundedCornerShape(HfShape.ArchTopRadius),
 )
 
 // Material defaults (dialogs, menus, fields in every stream) speak the
 // same type scale as the design system instead of Roboto defaults.
 private val HomefolioTypography = Typography(
     displayLarge = HfTextStyles.DisplayFigure.copy(color = Ivory),
+    displayMedium = HfTextStyles.FigureLarge.copy(color = Ivory),
+    displaySmall = HfTextStyles.ScreenTitle.copy(color = Ivory),
+    headlineLarge = HfTextStyles.ScreenTitle.copy(color = Ivory),
     headlineMedium = HfTextStyles.ScreenTitle.copy(color = Ivory),
+    headlineSmall = HfTextStyles.SectionTitle.copy(color = Ivory),
     titleLarge = HfTextStyles.SectionTitle.copy(color = Ivory),
     titleMedium = HfTextStyles.CardTitle.copy(color = Ivory),
+    titleSmall = HfTextStyles.Input.copy(color = Ivory),
     bodyLarge = HfTextStyles.Body.copy(color = Ivory),
     bodyMedium = HfTextStyles.Body.copy(color = Ivory),
     bodySmall = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-    labelLarge = HfTextStyles.Label.copy(color = Ivory, fontWeight = FontWeight.SemiBold),
+    labelLarge = HfTextStyles.Label.copy(color = Ivory),
     labelMedium = HfTextStyles.Label.copy(color = Ivory),
     labelSmall = HfTextStyles.Caption.copy(color = HfColors.Secondary),
 )
@@ -133,7 +166,10 @@ private val HomefolioTypography = Typography(
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         // Read previous launch's checkpoint BEFORE overwriting it: if the
         // last launch died (even natively) before the first screen, show
         // exactly where it stopped and wait for Continue.
@@ -150,8 +186,9 @@ class MainActivity : FragmentActivity() {
             var gateDismissed by remember { mutableStateOf(!stoppedEarly) }
             var state by remember { mutableStateOf<HomefolioStateHolder?>(null) }
             var startupError by remember { mutableStateOf<Throwable?>(null) }
+            var retryKey by remember { mutableStateOf(0) }
             val liveCheckpoint by StartupCheckpoint.current.collectAsState()
-            LaunchedEffect(gateDismissed) {
+            LaunchedEffect(gateDismissed, retryKey) {
                 if (!gateDismissed || state != null || startupError != null) {
                     return@LaunchedEffect
                 }
@@ -180,18 +217,18 @@ class MainActivity : FragmentActivity() {
             val error = startupError
             val readyState = state
             when {
-                !gateDismissed -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
+                !gateDismissed -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
                     LastLaunchStoppedScreen(
                         checkpoint = previousCheckpoint ?: "unknown",
                         crashReport = previousCrash,
                     ) { gateDismissed = true }
                 }
-                error != null -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
-                    StartupErrorScreen(error, liveCheckpoint)
+                error != null -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
+                    StartupErrorScreen(error, liveCheckpoint, onRetry = { startupError = null; retryKey++ })
                 }
                 readyState != null -> HomefolioApp(readyState)
-                else -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
-                    LoadingScreen(liveCheckpoint)
+                else -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
+                    LoadingScreen()
                 }
             }
         }
@@ -226,7 +263,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
     val asyncStartupError by state.startupError.collectAsState()
     val liveCheckpoint by StartupCheckpoint.current.collectAsState()
     if (asyncStartupError != null) {
-        MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
+        MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
             StartupErrorScreen(asyncStartupError!!, liveCheckpoint)
         }
         return
@@ -234,7 +271,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
     LaunchedEffect(Unit) {
         StartupCheckpoint.write(appContext, StartupCheckpoint.FIRST_SCREEN)
     }
-    MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography) {
+    MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
         var route by remember { mutableStateOf<Route>(Route.FirstRun) }
         var routed by remember { mutableStateOf(false) }
         val onboarded by state.onboarded.collectAsState()
@@ -279,6 +316,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
         var backgroundedAt by remember { mutableStateOf<Instant?>(null) }
         var lockError by remember { mutableStateOf<String?>(null) }
         var lockUnavailable by remember { mutableStateOf<String?>(null) }
+        var authenticating by remember { mutableStateOf(false) }
         // Cold start: lock only for onboarded users with the policy
         // enabled — a fresh install goes straight to first-run, never
         // a biometric prompt. Until prefs/policy load, locked stays
@@ -335,12 +373,14 @@ fun HomefolioApp(state: HomefolioStateHolder) {
             // Never prompt before onboarding is known/complete.
             if (onboarded != true) return
             val act = activity ?: return
+            authenticating = true
             authenticate(
                 activity = act,
                 method = policy.method,
-                onSuccess = { locked = false; lockError = null },
-                onError = { lockError = it },
+                onSuccess = { authenticating = false; locked = false; lockError = null },
+                onError = { authenticating = false; lockError = it },
                 onUnavailable = { message ->
+                    authenticating = false
                     // Nothing enrolled to verify against: never lock the
                     // user out of their own data; surface it honestly.
                     lockUnavailable = message
@@ -353,9 +393,17 @@ fun HomefolioApp(state: HomefolioStateHolder) {
         }
 
         Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
-            if (locked != false) {
+            if (locked == null) {
+                RouteInsets { LedgerLoadingState("Opening your ledger") }
+                return@Surface
+            }
+            if (locked == true) {
                 RouteInsets {
-                    LockScreen(errorMessage = lockError, onUnlockClick = { tryUnlock() })
+                    LockScreen(
+                        errorMessage = lockError,
+                        authenticating = authenticating,
+                        onUnlockClick = { tryUnlock() },
+                    )
                 }
                 return@Surface
             }
@@ -363,7 +411,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                 HfDialog(
                     onDismissRequest = { lockUnavailable = null },
                     title = "App lock unavailable",
-                    confirmText = "Got it",
+                    confirmText = "Close",
                     onConfirm = { lockUnavailable = null },
                     dismissText = null,
                 ) {
@@ -492,21 +540,24 @@ private fun RouteInsets(content: @Composable () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) { content() }
+            .safeDrawingPadding(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(Modifier.widthIn(max = HfShape.ContentMaxWidth).fillMaxWidth()) { content() }
+    }
 }
 
 @Composable
 private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
-    val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxSize()) {
         // The one status-bar inset for every tab-bar route (Summary,
         // Holdings, Inbox, More, Tax, Privacy, Settings, Licences,
         // DataHealth). No navigationBarsPadding here: the content box
         // ends above the tab bar, which carries that inset itself.
-        Box(Modifier.weight(1f).statusBarsPadding()) { content() }
-        HorizontalDivider(color = Hairline)
+        Box(Modifier.weight(1f).fillMaxWidth().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.widthIn(max = HfShape.ContentMaxWidth).fillMaxWidth()) { content() }
+        }
+        Hairline()
         Row(
             Modifier
                 .fillMaxWidth()
@@ -520,10 +571,8 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
                     Modifier
                         .weight(1f)
                         .heightIn(min = 56.dp)
-                        .clickable(role = Role.Tab) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onTab(t)
-                        }
+                        .clip(RoundedCornerShape(HfShape.ControlRadius))
+                        .selectable(selected = selected, role = Role.Tab) { onTab(t) }
                         .semantics(mergeDescendants = true) {
                             contentDescription = t.label + if (selected) ", selected" else ""
                         }
@@ -544,11 +593,7 @@ private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable
                         overflow = TextOverflow.Ellipsis,
                         style = HfTextStyles.Caption.copy(
                             color = tint,
-                            fontWeight = if (selected) {
-                                FontWeight.SemiBold
-                            } else {
-                                FontWeight.Normal
-                            },
+                            fontWeight = FontWeight.SemiBold,
                         ),
                     )
                 }
@@ -592,28 +637,24 @@ private fun MoreScreen(
                 HfIcons.settings,
                 "Settings",
                 "People, accounts, display, licences, about",
-                modifier = Modifier.hfEntrance(delayMillis = 40),
                 onClick = onSettings,
             )
             MoreRow(
                 HfIcons.doc,
                 "Tax",
                 "Realised gains, 112A headroom, harvesting",
-                modifier = Modifier.hfEntrance(delayMillis = 80),
                 onClick = onTax,
             )
             MoreRow(
                 HfIcons.shield,
                 "Privacy centre",
                 "What left this phone, app lock, delete data",
-                modifier = Modifier.hfEntrance(delayMillis = 120),
                 onClick = onPrivacy,
             )
             MoreRow(
                 HfIcons.refresh,
                 "First-run options",
                 "Sample data, import, manual or restore — your holdings stay",
-                modifier = Modifier.hfEntrance(delayMillis = 160),
                 onClick = onFirstRunOptions,
             )
         }
@@ -628,16 +669,12 @@ private fun MoreRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clip(RoundedCornerShape(HfShape.ControlRadius))
-            .clickable(role = Role.Button) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .clickable(role = Role.Button) { onClick() }
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $sub"
             }
@@ -654,15 +691,7 @@ private fun MoreRow(
         // drifts when the sub wraps.
         verticalAlignment = Alignment.Top,
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(HfShape.ControlRadius))
-                .background(HfColors.Higher),
-            contentAlignment = Alignment.Center,
-        ) {
-            HfIcon(icon = icon, contentDescription = null, tint = HfColors.Secondary)
-        }
+        HfIcon(icon = icon, contentDescription = null, tint = HfColors.Secondary)
         Spacer(Modifier.width(HfSpace.Lg))
         Column(Modifier.weight(1f)) {
             Text(
@@ -693,63 +722,20 @@ private fun MoreRow(
     Hairline()
 }
 
-// One arch size for every startup surface (loading, error, stopped
-// last launch): the 48dp brand mark. Header arches stay 28dp.
-private val StartupArchSize = 48.dp
-
 @Composable
-private fun LoadingScreen(checkpoint: String = "") {
+private fun LoadingScreen() {
     Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
-        RouteInsets {
-            // Centred, but scrollable so nothing clips in landscape
-            // or at large font scales.
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(HfShape.PageMargin),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ArchMark(modifier = Modifier.size(StartupArchSize))
-                Spacer(Modifier.height(HfSpace.Xxl))
-                Text(
-                    "Homefolio",
-                    style = HfTextStyles.FigureLarge.copy(color = Ivory),
-                )
-                Spacer(Modifier.height(HfSpace.Sm))
-                Text(
-                    "Opening your ledger",
-                    style = HfTextStyles.Body.copy(color = HfColors.Secondary),
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(HfSpace.Xxl))
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .width(128.dp)
-                        .height(HfSpace.Xs)
-                        .clip(RoundedCornerShape(HfShape.PillRadius)),
-                    color = Champagne,
-                    trackColor = Hairline,
-                )
-                Spacer(Modifier.height(HfSpace.Lg))
-                Text(
-                    "v" + BuildConfig.VERSION_NAME,
-                    style = HfTextStyles.MonoCaption.copy(color = Champagne),
-                )
-                Spacer(Modifier.height(HfSpace.Sm))
-                Text(
-                    "Step: " + checkpoint,
-                    style = HfTextStyles.Caption.copy(color = MutedSlate),
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
+        RouteInsets { LedgerLoadingState("Opening your ledger") }
     }
 }
 
 @Composable
-private fun StartupErrorScreen(error: Throwable, checkpoint: String = "") {
+private fun StartupErrorScreen(
+    error: Throwable,
+    checkpoint: String = "",
+    onRetry: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
     Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
         RouteInsets {
             Column(
@@ -758,20 +744,47 @@ private fun StartupErrorScreen(error: Throwable, checkpoint: String = "") {
                     .verticalScroll(rememberScrollState())
                     .padding(HfShape.PageMargin),
             ) {
-                ArchMark(modifier = Modifier.size(StartupArchSize))
+                DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkLarge))
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(
                     "Homefolio could not start",
+                    modifier = Modifier.semantics { heading(); liveRegion = LiveRegionMode.Assertive },
                     style = HfTextStyles.ScreenTitle.copy(color = Ivory),
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(HfSpace.Md))
                 Text(
-                    "Your data has not been deleted. Please screenshot this screen.\n\n" +
-                        "Stopped at step: " + checkpoint + "\n\n" +
-                        error.javaClass.simpleName + ": " + (error.message ?: ""),
+                    "Your data has not been deleted. Try again, and if it " +
+                        "keeps happening, copy the details below and share " +
+                        "them with whoever helps you with Homefolio.",
                     style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                )
+                Spacer(Modifier.height(HfSpace.Lg))
+                Text(
+                    "Stopped at step: " + checkpoint + "\\n" +
+                        error.javaClass.simpleName + ": " + (error.message ?: ""),
+                    style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
+                )
+                Spacer(Modifier.height(HfSpace.Xl))
+                if (onRetry != null) {
+                    PrimaryButton(text = "Try again", onClick = onRetry)
+                    Spacer(Modifier.height(HfSpace.Sm))
+                }
+                SecondaryButton(
+                    text = "Copy details",
+                    onClick = {
+                        val clipboard = context.getSystemService(
+                            android.content.ClipboardManager::class.java,
+                        )
+                        clipboard?.setPrimaryClip(
+                            android.content.ClipData.newPlainText(
+                                "Homefolio startup error",
+                                "Step: $checkpoint\\n" +
+                                    error.javaClass.name + ": " + (error.message ?: ""),
+                            ),
+                        )
+                    },
                 )
             }
         }
@@ -794,7 +807,7 @@ private fun LastLaunchStoppedScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(HfShape.PageMargin),
             ) {
-                ArchMark(modifier = Modifier.size(StartupArchSize))
+                DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkLarge))
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(
                     if (checkpoint == StartupCheckpoint.FIRST_SCREEN) {
@@ -816,7 +829,6 @@ private fun LastLaunchStoppedScreen(
                     checkpoint,
                     style = HfTextStyles.SectionTitle.copy(
                         color = Champagne,
-                        fontFeatureSettings = HfTabularFigures,
                     ),
                 )
                 Spacer(Modifier.height(HfSpace.Md))
@@ -836,7 +848,7 @@ private fun LastLaunchStoppedScreen(
                 Spacer(Modifier.height(HfSpace.Md))
                 Text(
                     "v" + BuildConfig.VERSION_NAME,
-                    style = HfTextStyles.MonoCaption.copy(color = Champagne),
+                    style = HfTextStyles.MonoCaption.copy(color = MutedSlate),
                 )
             }
         }

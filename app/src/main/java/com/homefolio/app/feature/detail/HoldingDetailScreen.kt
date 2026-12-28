@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -24,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +33,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.feature.manual.TransactionFormDialog
 import com.homefolio.app.ui.components.BackHeader
+import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.FitFigure
@@ -42,6 +41,9 @@ import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.QuietAction
+import com.homefolio.app.ui.components.LedgerLoadingState
+import com.homefolio.app.ui.components.FitText
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
@@ -97,6 +99,7 @@ fun HoldingDetailScreen(
     val familySnapshot by state.familySnapshot.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
     val taxOverrides by state.taxOverrides.collectAsState()
+    val loaded by state.loaded.collectAsState()
     val haptics = LocalHapticFeedback.current
     var range by remember { mutableStateOf("1Y") }
     var showAddTransaction by remember { mutableStateOf(false) }
@@ -114,6 +117,15 @@ fun HoldingDetailScreen(
             .fillMaxSize()
             .background(HfColors.Background),
     ) {
+        if (detail == null && !loaded) {
+            BackHeader(title = "Holding", onBack = onBack)
+            Hairline()
+            LedgerLoadingState(
+                message = "Loading your ledger",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            return@Column
+        }
         if (detail == null) {
             BackHeader(title = "Holding", onBack = onBack)
             Hairline()
@@ -122,7 +134,8 @@ fun HoldingDetailScreen(
                 body = "It may have been removed by an undo or a delete. " +
                     "Your other holdings are unchanged.",
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .hfEntrance(),
                 actionLabel = "Back to holdings",
                 onAction = onBack,
@@ -199,7 +212,7 @@ fun HoldingDetailScreen(
             modifier = Modifier
                 .padding(
                     // Title edge: BackHeader's start pad + back-button target.
-                    start = HfSpace.Sm + HfShape.MinTouchTarget,
+                    start = HfSpace.Md + HfShape.MinTouchTarget,
                     end = HfShape.PageMargin,
                     bottom = HfSpace.Md,
                 )
@@ -227,7 +240,7 @@ fun HoldingDetailScreen(
             HeroCard {
                 Text(
                     text = if (closed != null) {
-                        "Closed position — current value"
+                        "Fully sold — current value"
                     } else {
                         "Current value"
                     },
@@ -274,7 +287,7 @@ fun HoldingDetailScreen(
                         ?: familySnapshot.asOf
                     Spacer(Modifier.height(HfSpace.Xs))
                     Text(
-                        text = "Price as of ${priceDate.dateShortText()}",
+                        text = "Latest price: ${priceDate.dateShortText()}",
                         style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                     )
                 } else {
@@ -329,7 +342,7 @@ fun HoldingDetailScreen(
                     supporting = if (row.currentPrice != null && !amountsHidden) {
                         val priceDate = data.prices[row.instrumentId]?.asOfDate
                             ?: familySnapshot.asOf
-                        "as of ${priceDate.dateShortText()}"
+                        "Latest price: ${priceDate.dateShortText()}"
                     } else {
                         null
                     },
@@ -359,14 +372,14 @@ fun HoldingDetailScreen(
                             amountsHidden || realisedGain == null ->
                                 realisedGain
                                     .signedMoneyText(hidden = amountsHidden)
-                            realisedGain.signum() >= 0 ->
+                            realisedGain.signum() > 0 ->
                                 "▲ " + realisedGain.signedMoneyText()
                             else ->
                                 "▼ " + realisedGain.signedMoneyText()
                         },
                         valueColor = when {
-                            realisedGain == null -> HfColors.Ivory
-                            realisedGain.signum() >= 0 ->
+                            realisedGain == null || realisedGain.signum() == 0 -> HfColors.Ivory
+                            realisedGain.signum() > 0 ->
                                 HfColors.Champagne
                             else -> HfColors.LossRose
                         },
@@ -387,7 +400,7 @@ fun HoldingDetailScreen(
                 Hairline()
                 val xirr = detail.xirrPercent
                 // Sub-year history: simple return, never labelled p.a.
-                val xirrSuffix = if (detail.xirrAnnualised) " p.a." else ""
+                val xirrSuffix = if (detail.xirrAnnualised) " a year" else ""
                 KeyValueRow(
                     label = "Your money (XIRR)",
                     supporting = if (!detail.xirrAnnualised && xirr != null) {
@@ -398,12 +411,12 @@ fun HoldingDetailScreen(
                     value = when {
                         amountsHidden || xirr == null ->
                             xirr.percentText(hidden = amountsHidden, suffix = xirrSuffix)
-                        xirr >= 0 -> "▲ " + xirr.percentText(suffix = xirrSuffix)
+                        xirr > 0 -> "▲ " + xirr.percentText(suffix = xirrSuffix)
                         else -> "▼ " + xirr.percentText(suffix = xirrSuffix)
                     },
                     valueColor = when {
-                        xirr == null -> HfColors.Ivory
-                        xirr >= 0 -> HfColors.Champagne
+                        xirr == null || xirr == 0.0 -> HfColors.Ivory
+                        xirr > 0 -> HfColors.Champagne
                         else -> HfColors.LossRose
                     },
                 )
@@ -466,7 +479,7 @@ fun HoldingDetailScreen(
             if (detail.events.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
                     SectionTitle(
-                        if (showAllEvents) "All events" else "Recent events",
+                        if (showAllEvents) "All transactions" else "Recent transactions",
                     )
                     SectionCard(
                         contentPadding = PaddingValues(
@@ -488,6 +501,7 @@ fun HoldingDetailScreen(
                                     eventRatioText(event) != null -> HfColors.Ivory
                                     eventAmount(event) == null -> HfColors.MutedSlate
                                     eventAmount(event)!!.signum() < 0 -> HfColors.LossRose
+                                    eventAmount(event)!!.signum() == 0 -> HfColors.Ivory
                                     else -> HfColors.Champagne
                                 },
                                 amountSpoken = when {
@@ -506,33 +520,14 @@ fun HoldingDetailScreen(
                         }
                         if (detail.events.size > 10) {
                             Hairline()
-                            TextButton(
+                            QuietAction(
+                                text = if (showAllEvents) {
+                                    "Show fewer transactions"
+                                } else {
+                                    "Show all ${detail.events.size} transactions"
+                                },
                                 onClick = { showAllEvents = !showAllEvents },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = HfShape.MinTouchTarget),
-                                // Ledger edge, not centred: the action
-                                // starts where every label starts.
-                                contentPadding = PaddingValues(
-                                    horizontal = 0.dp,
-                                    vertical = HfSpace.Sm,
-                                ),
-                            ) {
-                                Row(modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = if (showAllEvents) {
-                                            "Show fewer events"
-                                        } else {
-                                            "Show all ${detail.events.size} events"
-                                        },
-                                        style = HfTextStyles.Label.copy(
-                                            color = HfColors.Champagne,
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
+                            )
                         }
                     }
                 }
@@ -546,7 +541,7 @@ fun HoldingDetailScreen(
                         color = if (row.isIncomplete) {
                             HfColors.LossRose
                         } else {
-                            HfColors.Champagne
+                            HfColors.Secondary
                         },
                     ),
                 )
@@ -597,7 +592,6 @@ fun HoldingDetailScreen(
                 onConfirm = { type, quantity, amount, date ->
                     val ok = state.addManualTransaction(row, type, quantity, amount, date)
                     if (ok) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showAddTransaction = false
                     }
                     ok
@@ -607,7 +601,6 @@ fun HoldingDetailScreen(
                         row, kind, numerator, denominator, date,
                     )
                     if (ok) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showAddTransaction = false
                     }
                     ok
@@ -657,7 +650,6 @@ fun HoldingDetailScreen(
                 onConfirm = { type, quantity, amount, date ->
                     val ok = state.editManualEvent(row, event, type, quantity, amount, date)
                     if (ok) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         editingEvent = null
                     }
                     ok
@@ -668,14 +660,13 @@ fun HoldingDetailScreen(
             HfDialog(
                 onDismissRequest = { deletingEvent = null },
                 title = "Remove this entry?",
-                confirmText = "Remove",
+                confirmText = "Remove entry",
                 onConfirm = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     state.reverseEvent(event)
                     deletingEvent = null
                 },
                 destructive = true,
-                dismissText = "Keep",
+                dismissText = "Keep entry",
             ) {
                 Text(
                     text = "${eventLabel(event)} · ${event.meta.businessDate.dateText()} " +
@@ -704,7 +695,7 @@ fun HoldingDetailScreen(
                 Spacer(Modifier.height(HfSpace.Md))
                 if (detail.events.isEmpty()) {
                     Text(
-                        text = "No ledger events recorded for this holding yet.",
+                        text = "No transactions recorded for this holding yet.",
                         style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                     )
                 } else {
@@ -737,7 +728,7 @@ fun HoldingDetailScreen(
                 Spacer(Modifier.height(HfSpace.Md))
                 Text(
                     text = "Original statement files are not kept by Homefolio; " +
-                        "the ledger events above are the record.",
+                        "the transactions above are the record.",
                     style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                 )
             }
@@ -785,7 +776,7 @@ private fun LotRow(
                     withStyle(
                         HfTextStyles.Caption.copy(
                             color = if (termText == "long-term") {
-                                HfColors.Champagne
+                                HfColors.Secondary
                             } else {
                                 HfColors.Secondary
                             },
@@ -798,13 +789,11 @@ private fun LotRow(
             )
         }
         Spacer(Modifier.width(HfSpace.Lg))
-        Text(
+        FitText(
             text = costText,
             modifier = Modifier.alignByBaseline(),
             style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
             textAlign = TextAlign.End,
-            maxLines = 1,
-            softWrap = false,
         )
     }
 }
@@ -843,15 +832,13 @@ private fun EventRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(HfSpace.Lg))
-            Text(
+            FitText(
                 text = amountText,
                 modifier = Modifier
                     .alignByBaseline()
                     .semantics { contentDescription = amountSpoken },
                 style = HfTextStyles.Figure.copy(color = amountColor),
                 textAlign = TextAlign.End,
-                maxLines = 1,
-                softWrap = false,
             )
         }
         Row(
@@ -866,40 +853,10 @@ private fun EventRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (canEdit) {
-                TextButton(
-                    onClick = onEdit,
-                    modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                    contentPadding = PaddingValues(
-                        horizontal = HfSpace.Md,
-                        vertical = HfSpace.Sm,
-                    ),
-                ) {
-                    Text(
-                        text = "Edit",
-                        style = HfTextStyles.Label.copy(color = HfColors.Secondary),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                QuietAction(text = "Edit", onClick = onEdit)
+                Spacer(Modifier.width(HfSpace.Sm))
             }
-            TextButton(
-                onClick = onRemove,
-                modifier = Modifier.heightIn(min = HfShape.MinTouchTarget),
-                // No end padding: "Remove" ends on the figure column.
-                contentPadding = PaddingValues(
-                    start = HfSpace.Md,
-                    end = 0.dp,
-                    top = HfSpace.Sm,
-                    bottom = HfSpace.Sm,
-                ),
-            ) {
-                Text(
-                    text = "Remove",
-                    style = HfTextStyles.Label.copy(color = HfColors.LossRose),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+            QuietAction(text = "Remove", onClick = onRemove)
         }
     }
 }

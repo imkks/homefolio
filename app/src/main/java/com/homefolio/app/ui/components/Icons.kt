@@ -280,7 +280,7 @@ private fun hfIcon(name: String, block: PathBuilder.() -> Unit): ImageVector =
     ).addPath(
         pathData = PathData(block),
         fill = null,
-        stroke = SolidColor(Color.Black),
+        stroke = SolidColor(HfColors.Ivory),
         strokeLineWidth = 1.5f,
         strokeLineCap = StrokeCap.Round,
         strokeLineJoin = StrokeJoin.Round,

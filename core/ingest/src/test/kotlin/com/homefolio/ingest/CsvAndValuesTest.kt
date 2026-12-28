@@ -72,6 +72,12 @@ class CsvAndValuesTest {
         assertEquals(BigDecimal("5000.00"), parseDecimal("₹5,000.00"))
         assertEquals(BigDecimal("-2200.00"), parseDecimal("(2,200.00)"))
         assertEquals(BigDecimal("2200.00"), parseMagnitude("(2,200.00)"))
+        // Double-negative accounting forms stay negative, never flip back.
+        assertEquals(BigDecimal("-5000.00"), parseDecimal("(-5,000.00)"))
+        assertEquals(BigDecimal("-5000.00"), parseDecimal("-(5,000.00)"))
+        // Explicit minus is a signed quantity, not a magnitude.
+        assertNull(parseMagnitude("-10"))
+        assertNull(parseMagnitude("(-10)"))
         assertNull(parseDecimal(""))
         assertNull(parseDecimal("-"))
         assertNull(parseDecimal("NA"))
@@ -94,6 +100,16 @@ class CsvAndValuesTest {
         assertNull(parseDate("32-13-2024"))
         assertNull(parseDate("30-02-2024"))
         assertNull(parseDate(null))
+    }
+
+    @Test
+    fun `dotted pan is masked and coffee is not a fee`() {
+        assertEquals("holder XXXXX1234F", maskPansInText("holder ABCDE.1234.F"))
+        assertEquals(SYNTHETIC_PAN_MASKED, maskPan("ABCDE.1234.F"))
+        assertNull(mapTxType("Coffee"))
+        assertNull(mapTxType("Recharge"))
+        assertEquals(TxType.CHARGE, mapTxType("Annual fee"))
+        assertEquals(TxType.CHARGE, mapTxType("Charges"))
     }
 
     @Test

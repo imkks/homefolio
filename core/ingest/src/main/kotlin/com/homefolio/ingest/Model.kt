@@ -115,8 +115,26 @@ data class ParsedTransaction(
     val rawFields: Map<String, String> = emptyMap(),
 ) {
     /**
+     * Printed running balance after this row, when the source states
+     * one (MF CAS balance column, carried in [rawFields]). This is the
+     * evidence that separates a page-break duplicate print (same
+     * balance) from two identical same-day SIP mandates (balance
+     * progresses 50 -> 100): both are real in the second case.
+     */
+    fun printedBalance(): BigDecimal? {
+        val raw = rawFields.entries.firstOrNull { (key, _) ->
+            key.lowercase().replace(Regex("""[^a-z]"""), "") in
+                setOf("balance", "unitbalance", "balanceunits", "runningbalance")
+        }?.value ?: return null
+        return parseDecimal(raw)
+    }
+
+    /**
      * Deterministic content fingerprint for exact-duplicate detection.
      * BigDecimals are normalised so 10, 10.0 and 10.00 fingerprint equally.
+     * The printed balance is part of the fingerprint: identical SIPs
+     * whose balance progresses are distinct transactions, while a
+     * page-break repeat prints the same balance and dedups.
      */
     fun fingerprint(): String {
         val parts = listOf(
@@ -129,6 +147,7 @@ data class ParsedTransaction(
             price.norm(),
             amount.norm(),
             currency?.uppercase().orEmpty(),
+            printedBalance().norm(),
         )
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(parts.joinToString("|").toByteArray(Charsets.UTF_8))
@@ -186,6 +205,8 @@ data class ExistingTransaction(
      *  different folios/accounts are not mistaken for duplicates. */
     val accountMasked: String? = null,
     val panMasked: String? = null,
+    /** Printed running balance after this row, when known (batch rows). */
+    val balance: BigDecimal? = null,
     /** Fingerprint captured at commit time, if the ledger stored one. */
     val fingerprint: String? = null,
 ) {
@@ -199,6 +220,8 @@ data class ExistingTransaction(
         price = price,
         amount = amount,
         currency = currency,
+        rawFields = balance?.let { mapOf("balance" to it.toPlainString()) }
+            ?: emptyMap(),
     )
 
     fun effectiveFingerprint(): String = fingerprint ?: asParsed().fingerprint()

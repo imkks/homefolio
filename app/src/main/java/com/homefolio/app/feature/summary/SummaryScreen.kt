@@ -52,6 +52,7 @@ import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.KeyValueRow
 import com.homefolio.app.ui.components.LegendDot
+import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.LineChart
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.QuietAction
@@ -119,10 +120,17 @@ fun SummaryScreen(
         if (built != null) analytics = built
     }
 
-    // The figure tweens between scopes in 300ms; first paint shows the
+    // The figure tweens between scopes in 240ms; first paint shows the
     // real value at once, and hidden amounts never animate.
     var displayedNetWorth by remember { mutableStateOf(snapshot.netWorth) }
+    var hasSnapped by remember { mutableStateOf(false) }
     LaunchedEffect(snapshot.netWorth, amountsHidden) {
+        if (!hasSnapped) {
+            // First real value snaps in; never count up from zero/empty.
+            displayedNetWorth = snapshot.netWorth
+            if (loaded) hasSnapped = true
+            return@LaunchedEffect
+        }
         if (amountsHidden) {
             displayedNetWorth = snapshot.netWorth
             return@LaunchedEffect
@@ -132,7 +140,7 @@ fun SummaryScreen(
         if (start.compareTo(target) == 0) return@LaunchedEffect
         Animatable(0f).animateTo(
             targetValue = 1f,
-            animationSpec = tween(300, easing = HfMotion.Easing),
+            animationSpec = tween(HfMotion.DurationMs, easing = HfMotion.Easing),
         ) {
             displayedNetWorth =
                 start + (target - start) * BigDecimal.valueOf(value.toDouble())
@@ -183,9 +191,9 @@ fun SummaryScreen(
                     text = buildString {
                         append(
                             if (pricesAsOf != null) {
-                                "Prices as of ${pricesAsOf.dateShortText()}"
+                                "Latest price: ${pricesAsOf.dateShortText()}"
                             } else {
-                                "Prices as of ${snapshot.asOf.dateShortText()}"
+                                "No prices stored yet"
                             },
                         )
                         if (snapshot.isSample) {
@@ -234,30 +242,24 @@ fun SummaryScreen(
                     dismissText = "Not now",
                 ) {
                     Text(
-                        text = "Homefolio downloads bulk public files — AMFI " +
-                            "mutual fund NAVs and NSE closing prices — plus " +
-                            "Nifty 50 benchmark history under one fixed public " +
-                            "scheme code, the same for every user. Nothing " +
-                            "about you is sent: no PAN, holdings or amounts. " +
-                            "Every request is listed in Privacy centre. " +
-                            "Per-holding lookups stay off unless you turn " +
-                            "them on there.",
+                        text = "Homefolio downloads public price files from AMFI " +
+                            "and NSE, and asks mfapi.in for mutual fund prices " +
+                            "and Yahoo Finance for share prices. It sends only " +
+                            "the fund or share codes being priced — never your " +
+                            "PAN, holdings or amounts. Every request is listed " +
+                            "in Privacy centre (newest 500 kept).",
                         style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                     )
                 }
             }
 
             Spacer(Modifier.height(HfSpace.Md))
-            if (snapshot.holdings.isEmpty()) {
-                // EmptyState owns its page margin (callers must not pad
-                // it); only the buttons sit in the page-padded column.
+            if (!loaded) {
+                LedgerLoadingState("Loading your ledger")
+            } else if (snapshot.holdings.isEmpty()) {
                 Column(modifier = Modifier.hfEntrance()) {
                     EmptyState(
-                        title = if (loaded) {
-                            "Nothing here yet"
-                        } else {
-                            "Loading your ledger"
-                        },
+                        title = "Nothing here yet",
                         body = "Add a holding by hand, import a statement from the " +
                             "Inbox, or explore the sample family portfolio. " +
                             "Everything stays on this phone.",
@@ -284,7 +286,7 @@ fun SummaryScreen(
                     // Net worth hero: double-arch top, serif figure, one chart.
                     HeroCard(modifier = Modifier.hfEntrance()) {
                         Text(
-                            text = "Net worth · $scopeName",
+                            text = "Portfolio value · $scopeName",
                             style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
                             maxLines = 1,
                             softWrap = false,
@@ -298,9 +300,9 @@ fun SummaryScreen(
                                 text = heroText,
                                 modifier = Modifier.semantics {
                                     contentDescription = if (amountsHidden) {
-                                        "Net worth hidden"
+                                        "Portfolio value hidden"
                                     } else {
-                                        "Net worth ${snapshot.netWorth.moneyText()}"
+                                        "Portfolio value ${snapshot.netWorth.moneyText()}"
                                     }
                                 },
                                 style = rememberFittedTextStyle(
@@ -312,6 +314,18 @@ fun SummaryScreen(
                                 ),
                                 maxLines = 1,
                                 softWrap = false,
+                            )
+                        }
+                        if (snapshot.incompleteCount > 0) {
+                            Spacer(Modifier.height(HfSpace.Xs))
+                            Text(
+                                text = "Excludes ${snapshot.incompleteCount} " +
+                                    if (snapshot.incompleteCount == 1) {
+                                        "holding with no price yet"
+                                    } else {
+                                        "holdings with no price yet"
+                                    },
+                                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
                             )
                         }
                         Spacer(Modifier.height(HfSpace.Sm))
@@ -328,13 +342,13 @@ fun SummaryScreen(
                                 DeltaText(
                                     amount = dayAmount,
                                     percent = dayPercent,
-                                    suffix = " today",
+                                    suffix = " since previous prices",
                                     hidden = amountsHidden,
                                     style = rememberFittedTextStyle(
                                         text = deltaPlainText(
                                             amount = dayAmount,
                                             percent = dayPercent,
-                                            suffix = " today",
+                                            suffix = " since previous prices",
                                             hidden = amountsHidden,
                                         ),
                                         style = HfTextStyles.FigureSmall,
@@ -344,7 +358,7 @@ fun SummaryScreen(
                             }
                         } else {
                             Text(
-                                text = "Day change —",
+                                text = "Change since previous prices —",
                                 style = HfTextStyles.Body.copy(color = HfColors.MutedSlate),
                             )
                         }
@@ -456,7 +470,7 @@ fun SummaryScreen(
                     // hero above stays the only arch card; data health
                     // below keeps its own card (it is an action row).
                     SectionCard(
-                        modifier = Modifier.hfEntrance(delayMillis = 40),
+                        
                         contentPadding = PaddingValues(
                             horizontal = HfSpace.CardPadding,
                             vertical = HfSpace.Sm,
@@ -464,6 +478,7 @@ fun SummaryScreen(
                     ) {
                         KeyValueRow(
                             label = "Invested",
+                            supporting = "What you put in, at purchase cost",
                             value = snapshot.invested.moneyText(hidden = amountsHidden),
                         )
                         Hairline()
@@ -556,7 +571,7 @@ fun SummaryScreen(
                             value = snapshot.xirrPercent.percentText(
                                 hidden = amountsHidden,
                                 suffix = if (snapshot.xirrAnnualised) {
-                                    " p.a."
+                                    " a year"
                                 } else {
                                     ""
                                 },
@@ -593,6 +608,7 @@ fun SummaryScreen(
                             valueColor = when {
                                 twrRate == null -> HfColors.Ivory
                                 twrRate.signum() < 0 -> HfColors.LossRose
+                                twrRate.signum() == 0 -> HfColors.Ivory
                                 else -> HfColors.Champagne
                             },
                         )
@@ -605,6 +621,7 @@ fun SummaryScreen(
                             valueColor = when {
                                 benchmarkRate == null -> HfColors.Ivory
                                 benchmarkRate.signum() < 0 -> HfColors.LossRose
+                                benchmarkRate.signum() == 0 -> HfColors.Ivory
                                 else -> HfColors.Champagne
                             },
                         )
@@ -617,11 +634,12 @@ fun SummaryScreen(
                                 excessRate
                                     ?.multiply(BigDecimal(100))
                                     .percentPointsText()
-                                    .let { if (it == "—") it else it.removeSuffix("%") + " pts" }
+                                    .let { if (it == "—") it else it.removeSuffix("%") + " percentage points" }
                             },
                             valueColor = when {
                                 excessRate == null -> HfColors.Ivory
                                 excessRate.signum() < 0 -> HfColors.LossRose
+                                excessRate.signum() == 0 -> HfColors.Ivory
                                 else -> HfColors.Champagne
                             },
                         )
@@ -666,12 +684,14 @@ fun SummaryScreen(
                                 HfColors.Champagne,
                                 HfColors.SegmentSlate,
                                 HfColors.SegmentMauve,
+                                HfColors.SegmentRose,
+                                HfColors.SegmentPlum,
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(HfSpace.Md)
-                                    .clip(RoundedCornerShape(HfSpace.Xs))
+                                    .clip(RoundedCornerShape(HfShape.BarRadius))
                                     .semantics {
                                         contentDescription = "Asset mix: " +
                                             snapshot.assetMix.joinToString(", ") { slice ->
@@ -776,7 +796,7 @@ fun SummaryScreen(
                     // shown: tax classification, identifiers and duplicates
                     // can need review even when every holding is complete.
                     SectionCard(
-                        modifier = Modifier.hfEntrance(delayMillis = 120),
+                        
                         contentPadding = PaddingValues(
                             horizontal = HfSpace.CardPadding,
                             vertical = HfSpace.Sm,
@@ -816,7 +836,7 @@ fun SummaryScreen(
                                             tint = if (snapshot.incompleteCount > 0) {
                                                 HfColors.LossRose
                                             } else {
-                                                HfColors.Champagne
+                                                HfColors.Secondary
                                             },
                                         )
                                         Spacer(Modifier.width(HfSpace.Md))
@@ -848,7 +868,7 @@ fun SummaryScreen(
                                         tint = if (snapshot.incompleteCount > 0) {
                                             HfColors.LossRose
                                         } else {
-                                            HfColors.Champagne
+                                            HfColors.Secondary
                                         },
                                     )
                                     Spacer(Modifier.width(HfSpace.Md))
@@ -900,8 +920,9 @@ private fun deltaPlainText(
     suffix: String,
     hidden: Boolean,
 ): String {
-    val reference = amount?.toDouble() ?: percent ?: 0.0
-    val arrow = if (reference >= 0) "▲" else "▼"
+    val reference = amount?.toDouble() ?: percent
+    val neutral = hidden || reference == null || reference == 0.0
+    val arrow = if (neutral) "" else if ((reference ?: 0.0) > 0) "▲ " else "▼ "
     val body = when {
         hidden && amount != null -> "₹ •••••"
         hidden -> "•••••"
@@ -911,5 +932,5 @@ private fun deltaPlainText(
         percent != null -> formatSignedPercent(percent)
         else -> "—"
     }
-    return "$arrow $body$suffix"
+    return "$arrow$body$suffix"
 }

@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,10 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -50,13 +51,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.homefolio.app.data.importing.CAS_PASSWORD_HINT
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.repository.ImportBatch
 import com.homefolio.app.data.repository.ImportBatchStatus
-import com.homefolio.app.ui.components.ArchMark
+import com.homefolio.app.ui.components.DoubleArchMark
+import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.hfFieldColors
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
@@ -75,10 +79,17 @@ import com.homefolio.app.ui.state.instantText
 /** Statement mime types offered in the system file picker. */
 val STATEMENT_MIME_TYPES = arrayOf(
     "application/pdf",
+    // Registrars/brokers and mail apps mislabel attachments in every
+    // direction; format is detected by content after picking, so the
+    // picker must not hide a real statement behind a wrong mime type.
+    "application/x-pdf",
     "text/csv",
     "text/comma-separated-values",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/zip",
+    "application/x-zip-compressed",
     "application/octet-stream",
+    "binary/octet-stream",
 )
 
 /**
@@ -111,9 +122,10 @@ fun StatementImportHost(
         HfDialog(
             onDismissRequest = { state.cancelPasswordPrompt() },
             title = "Statement password",
-            confirmText = if (current.busy) "Opening…" else "Open",
+            confirmText = if (current.busy) "Opening statement" else "Open statement",
+            busy = current.busy,
             onConfirm = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                HfHaptics.confirm(haptics)
                 state.submitImportPassword(
                     password.toCharArray(),
                     rememberPassword,
@@ -137,7 +149,10 @@ fun StatementImportHost(
                     Text(
                         text = "This statement is password-protected. " +
                             "The password is used on this phone only and " +
-                            "never leaves it.",
+                            "never leaves it. " +
+                            // On error the hint rides with the error
+                            // below instead, so it is shown once.
+                            (if (current.error == null) CAS_PASSWORD_HINT else ""),
                         color = HfColors.Secondary,
                         style = HfTextStyles.BodySmall,
                     )
@@ -146,34 +161,20 @@ fun StatementImportHost(
                     Text(
                         text = "PDF password",
                         color = HfColors.Ivory,
-                        style = HfTextStyles.Label.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                        style = HfTextStyles.Label,
                     )
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
                         singleLine = true,
-                        textStyle = HfTextStyles.CardTitle.copy(
-                            fontWeight = FontWeight.Normal,
-                            color = HfColors.Ivory,
+                        textStyle = HfTextStyles.Input.copy(color = HfColors.Ivory,
                         ),
                         shape = RoundedCornerShape(HfShape.ControlRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
                         ),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = HfColors.Background,
-                            unfocusedContainerColor = HfColors.Background,
-                            focusedTextColor = HfColors.Ivory,
-                            unfocusedTextColor = HfColors.Ivory,
-                            focusedBorderColor = HfColors.Champagne,
-                            unfocusedBorderColor = HfColors.Hairline,
-                            focusedLabelColor = HfColors.Champagne,
-                            unfocusedLabelColor = HfColors.MutedSlate,
-                            cursorColor = HfColors.Champagne,
-                        ),
+                        colors = hfFieldColors(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
@@ -184,13 +185,13 @@ fun StatementImportHost(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .offset(x = (-12).dp)
                         .heightIn(min = HfShape.MinTouchTarget)
                         .clip(RoundedCornerShape(HfShape.ControlRadius))
-                        .clickable(role = Role.Checkbox) {
-                            rememberPassword = !rememberPassword
-                        }
-                        .semantics {
+                        .toggleable(
+                            value = rememberPassword,
+                            role = Role.Checkbox,
+                        ) { rememberPassword = it }
+                        .semantics(mergeDescendants = true) {
                             contentDescription =
                                 "Remember password on this phone, encrypted"
                         }
@@ -198,7 +199,7 @@ fun StatementImportHost(
                 ) {
                     Checkbox(
                         checked = rememberPassword,
-                        onCheckedChange = { rememberPassword = it },
+                        onCheckedChange = null,
                         colors = CheckboxDefaults.colors(
                             checkedColor = HfColors.Champagne,
                             checkmarkColor = HfColors.OnChampagne,
@@ -216,7 +217,14 @@ fun StatementImportHost(
                 }
                 if (current.error != null) {
                     Text(
-                        text = current.error,
+                        text = if (CAS_PASSWORD_HINT in current.error) {
+                            current.error
+                        } else {
+                            "${current.error} $CAS_PASSWORD_HINT"
+                        },
+                        modifier = Modifier.semantics {
+                            liveRegion = LiveRegionMode.Assertive
+                        },
                         color = HfColors.LossRose,
                         style = HfTextStyles.BodySmall,
                     )
@@ -260,7 +268,7 @@ fun InboxScreen(
                     .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
             ) {
                 HeroCard(modifier = Modifier.hfEntrance()) {
-                    ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
+                    DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                     Spacer(Modifier.height(HfSpace.Lg))
                     Text(
                         text = "Import a statement",
@@ -279,7 +287,7 @@ fun InboxScreen(
                     Spacer(Modifier.height(HfSpace.Lg))
                     PrimaryButton(
                         text = if (importState.busy) {
-                            "Reading statement…"
+                            "Reading statement"
                         } else {
                             "Choose statement file"
                         },
@@ -292,9 +300,12 @@ fun InboxScreen(
                     importState.phase != ImportPhase.PREVIEW
                 ) {
                     Spacer(Modifier.height(HfSpace.SectionGap))
-                    SectionCard(modifier = Modifier.hfEntrance(delayMillis = 40)) {
+                    SectionCard() {
                         Text(
                             text = importState.message!!,
+                            modifier = Modifier.semantics {
+                                liveRegion = LiveRegionMode.Polite
+                            },
                             color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
                         )
@@ -306,11 +317,11 @@ fun InboxScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .hfEntrance(delayMillis = 120)
+                                
                                 .padding(vertical = HfSpace.Xxl),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
+                            DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                             Spacer(Modifier.height(HfSpace.Lg))
                             Text(
                                 text = "No imports yet",
@@ -320,7 +331,7 @@ fun InboxScreen(
                             )
                             Spacer(Modifier.height(HfSpace.Sm))
                             Text(
-                                text = "Statements you commit will appear here, " +
+                                text = "Statements you add will appear here, " +
                                     "and each one can be undone.",
                                 color = HfColors.Secondary,
                                 style = HfTextStyles.BodySmall,
@@ -335,7 +346,6 @@ fun InboxScreen(
                         }
                     } else {
                         SectionCard(
-                            modifier = Modifier.hfEntrance(delayMillis = 120),
                             contentPadding = PaddingValues(
                                 horizontal = HfSpace.Xl,
                                 vertical = HfSpace.Sm,
@@ -352,7 +362,7 @@ fun InboxScreen(
                                     .semantics(mergeDescendants = true) {
                                         contentDescription =
                                             "$addedTotal transactions added from " +
-                                            "${committed.size} committed imports"
+                                            "${committed.size} imports"
                                     },
                             ) {
                                 Text(
@@ -368,7 +378,7 @@ fun InboxScreen(
                                 )
                                 Spacer(Modifier.height(HfSpace.Xs))
                                 Text(
-                                    text = "from ${committed.size} committed " +
+                                    text = "from ${committed.size} " +
                                         if (committed.size == 1) "import" else "imports",
                                     color = HfColors.Secondary,
                                     style = HfTextStyles.BodySmall,
@@ -380,9 +390,7 @@ fun InboxScreen(
                                     batch = batch,
                                     busy = importState.busy,
                                     onUndo = {
-                                        haptics.performHapticFeedback(
-                                            HapticFeedbackType.LongPress,
-                                        )
+                                        HfHaptics.confirm(haptics)
                                         state.undoImportBatch(batch.id)
                                     },
                                 )
@@ -404,12 +412,12 @@ private fun ImportHistoryRow(
 ) {
     val sourceLabel = StatementIdentityResolver.sourceLabel(batch.source)
     val statusText = when (batch.status) {
-        ImportBatchStatus.COMMITTED -> "Committed"
+        ImportBatchStatus.COMMITTED -> "Added"
         ImportBatchStatus.UNDONE -> "Undone"
         ImportBatchStatus.PREVIEW -> "In review"
     }
     val statusColor = when (batch.status) {
-        ImportBatchStatus.COMMITTED -> HfColors.Champagne
+        ImportBatchStatus.COMMITTED -> HfColors.Ivory
         ImportBatchStatus.UNDONE -> HfColors.MutedSlate
         ImportBatchStatus.PREVIEW -> HfColors.Ivory
     }
@@ -449,7 +457,6 @@ private fun ImportHistoryRow(
                     append(" · ${batch.createdAt.instantText()}")
                 },
                 style = HfTextStyles.BodySmall.copy(
-                    fontFeatureSettings = HfTabularFigures,
                     color = HfColors.MutedSlate,
                 ),
             )
@@ -463,12 +470,13 @@ private fun ImportHistoryRow(
                     }
                     append(
                         " · ${batch.insertedCount} added · " +
-                            "${batch.duplicateCount} duplicate · " +
-                            "${batch.conflictCount} conflict",
+                            "${batch.duplicateCount} " +
+                            (if (batch.duplicateCount == 1) "duplicate" else "duplicates") +
+                            " · ${batch.conflictCount} " +
+                            (if (batch.conflictCount == 1) "conflict" else "conflicts"),
                     )
                 },
                 style = HfTextStyles.BodySmall.copy(
-                    fontFeatureSettings = HfTabularFigures,
                     color = HfColors.Secondary,
                 ),
             )

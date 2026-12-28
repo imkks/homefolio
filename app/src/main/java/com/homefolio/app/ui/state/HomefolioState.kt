@@ -23,7 +23,10 @@ import com.homefolio.app.data.persistence.AppPreferences
 import com.homefolio.app.data.persistence.RoomPortfolioDataSource
 import com.homefolio.app.data.persistence.RoomImportRepository
 import com.homefolio.app.data.persistence.RoomPrivacyRepository
+import com.homefolio.app.data.importing.CAS_PASSWORD_HINT
 import com.homefolio.app.data.importing.CasPasswordStore
+import com.homefolio.app.data.importing.ImportStage
+import com.homefolio.app.data.importing.StatementImportException
 import com.homefolio.app.data.importing.PdfBoxTextExtractor
 import com.homefolio.app.data.importing.StatementFormatDetector
 import com.homefolio.app.data.importing.StatementIdentityResolver
@@ -37,6 +40,7 @@ import com.homefolio.app.data.importing.planImportRows
 import com.homefolio.app.data.importing.validateNeedsReviewEdit
 import com.homefolio.app.data.repository.ImportBatchStatus
 import com.homefolio.app.data.repository.ImportCommitOptions
+import com.homefolio.ingest.PdfExtractionException
 import com.homefolio.ingest.WrongPdfPasswordException
 import com.homefolio.ingest.sanitizeFileName
 import kotlinx.coroutines.Dispatchers
@@ -1607,10 +1611,28 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 tryParsePending(password = null, useSavedPassword = true)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
+            } catch (error: StatementImportException) {
+                // Staged, plain-language read failure (too large,
+                // permission lost, unreadable stream) — show it as
+                // written instead of flattening it to a generic line.
+                _importState.value = ImportUiState(
+                    message = error.message?.takeIf { it.isNotBlank() }
+                        ?: "That file could not be read (stage: read). " +
+                        "Pick the original statement file and try again. " +
+                        "Nothing was added.",
+                )
+            } catch (error: SecurityException) {
+                _importState.value = ImportUiState(
+                    message = "Homefolio no longer has permission to " +
+                        "read that file (stage: read). Pick the " +
+                        "statement file again and try again. " +
+                        "Nothing was added.",
+                )
             } catch (error: Exception) {
                 _importState.value = ImportUiState(
-                    message = "That file could not be read. " +
-                        "Pick the original statement file and try again.",
+                    message = "That file could not be read (stage: read). " +
+                        "Pick the original statement file and try again. " +
+                        "Nothing was added.",
                 )
             }
         }
@@ -1624,8 +1646,34 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             try {
                 val parsed = tryParsePending(password = password, useSavedPassword = false)
                 if (parsed && remember) {
-                    withContext(Dispatchers.IO) { casPasswordStore.save(password) }
-                    _hasSavedCasPassword.value = true
+                    // save() reports failure as false instead of
+                    // throwing; honour it — claiming a password is
+                    // remembered when the keystore write failed would
+                    // strand the user at the next import.
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching { casPasswordStore.save(password) }
+                            .getOrDefault(false)
+                    }
+                    if (saved) {
+                        _hasSavedCasPassword.value = true
+                    } else {
+                        _hasSavedCasPassword.value =
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    casPasswordStore.hasSavedPassword()
+                                }.getOrDefault(false)
+                            }
+                        _importState.update { state ->
+                            val note = "The statement opened, but the " +
+                                "password could not be remembered on " +
+                                "this phone. You can enter it again " +
+                                "next time."
+                            state.copy(
+                                message = listOfNotNull(state.message, note)
+                                    .joinToString(" "),
+                            )
+                        }
+                    }
                 }
             } finally {
                 password.fill('\u0000')
@@ -1646,27 +1694,102 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * Read the picked file's bytes. Every failure is a staged
+     * [StatementImportException] with a plain message: the picker
+     * grant can expire (SecurityException), some providers return a
+     * null stream or a cursor without the display-name column, and
+     * an oversized pick must say so instead of dying on a require().
+     */
     private suspend fun readPickedFile(uri: android.net.Uri): PendingStatementFile {
         val resolver = getApplication<Application>().contentResolver
         var displayName: String? = null
-        resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    displayName = cursor.getString(0)
+        try {
+            resolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                // Guard the column: providers are not obliged to
+                // return DISPLAY_NAME, and getString(0) on a cursor
+                // without it (or with a different first column)
+                // crashes or mislabels the file.
+                val nameColumn = cursor.getColumnIndex(
+                    android.provider.OpenableColumns.DISPLAY_NAME,
+                )
+                if (nameColumn >= 0 && cursor.moveToFirst()) {
+                    displayName = runCatching {
+                        cursor.getString(nameColumn)
+                    }.getOrNull()
                 }
             }
-        val bytes = resolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buf)
-                if (read < 0) break
-                out.write(buf, 0, read)
-                require(out.size() <= MAX_STATEMENT_BYTES) { "Statement file is too large" }
+        } catch (error: SecurityException) {
+            throw StatementImportException(
+                ImportStage.READ,
+                "Homefolio no longer has permission to read that " +
+                    "file (stage: read). Pick the statement file " +
+                    "again and try again. Nothing was added.",
+                error,
+            )
+        } catch (error: Exception) {
+            // A name lookup failure must not block the import; the
+            // format is detected from content, not the file name.
+            displayName = null
+        }
+        val bytes = try {
+            val input = resolver.openInputStream(uri)
+                ?: throw StatementImportException(
+                    ImportStage.READ,
+                    "That file could not be opened (stage: read). " +
+                        "It may have moved, or the app that shared " +
+                        "it is no longer available. Pick the " +
+                        "original statement file and try again. " +
+                        "Nothing was added.",
+                )
+            input.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    if (out.size() + read > MAX_STATEMENT_BYTES) {
+                        throw StatementImportException(
+                            ImportStage.READ,
+                            "That file is larger than " +
+                                "${MAX_STATEMENT_BYTES / (1024 * 1024)} MB " +
+                                "(stage: read), so it is unlikely to " +
+                                "be a statement. Pick the original " +
+                                "statement attachment and try again. " +
+                                "Nothing was added.",
+                        )
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
             }
-            out.toByteArray()
-        } ?: error("Could not open picked file")
-        return PendingStatementFile(bytes, displayName, resolver.getType(uri))
+        } catch (error: StatementImportException) {
+            throw error
+        } catch (error: SecurityException) {
+            throw StatementImportException(
+                ImportStage.READ,
+                "Homefolio no longer has permission to read that " +
+                    "file (stage: read). Pick the statement file " +
+                    "again and try again. Nothing was added.",
+                error,
+            )
+        } catch (error: Exception) {
+            throw StatementImportException(
+                ImportStage.READ,
+                "That file could not be read (stage: read). Pick " +
+                    "the original statement file and try again. " +
+                    "Nothing was added.",
+                error,
+            )
+        }
+        val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+        return PendingStatementFile(bytes, displayName, mimeType)
     }
 
     /**
@@ -1750,19 +1873,53 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             _passwordPrompt.value = PasswordPromptState(
                 fileName = sanitizeFileName(picked.fileName) ?: "Statement PDF",
                 error = if (password != null || savedPassword != null) {
-                    "That password did not open the statement. Nothing was added."
+                    "That password did not open the statement. " +
+                        "$CAS_PASSWORD_HINT Nothing was added."
                 } else {
                     null
                 },
                 busy = false,
             )
             return false
+        } catch (error: StatementImportException) {
+            // The parser already wrote a staged, actionable message
+            // (empty file, web page saved instead of attachment,
+            // password-protected ZIP, unreadable spreadsheet...).
+            // Surface it verbatim; a generic line would throw away
+            // the one clue the user can act on.
+            pendingFile = null
+            _passwordPrompt.value = null
+            _importState.value = ImportUiState(
+                message = error.message?.takeIf { it.isNotBlank() }
+                    ?: "That statement could not be read " +
+                    "(stage: ${error.stage.name.lowercase()}). Check " +
+                    "it is a supported CAMS, KFintech, MFCentral, " +
+                    "NSDL, CDSL or broker statement, then try " +
+                    "again. Nothing was added.",
+            )
+            return true
+        } catch (error: PdfExtractionException) {
+            // Wrong-password is handled above; this is the staged
+            // extraction/decrypt failure (unsupported encryption,
+            // corrupt PDF, permissions block, reader failed to
+            // start), whose message names its stage already.
+            pendingFile = null
+            _passwordPrompt.value = null
+            _importState.value = ImportUiState(
+                message = error.message?.takeIf { it.isNotBlank() }
+                    ?: "That PDF could not be read (stage: extract). " +
+                    "Download the original statement attachment " +
+                    "and pick that file. Nothing was added.",
+            )
+            return true
         } catch (error: Exception) {
             pendingFile = null
             _passwordPrompt.value = null
             _importState.value = ImportUiState(
-                message = error.message
-                    ?: "That statement could not be read. Nothing was added.",
+                message = "That statement could not be read " +
+                    "(stage: parse). Check it is a supported CAMS, " +
+                    "KFintech, MFCentral, NSDL, CDSL or broker " +
+                    "statement, then try again. Nothing was added.",
             )
             return true
         } finally {
@@ -1810,6 +1967,39 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * Reject / un-reject one normal new row in review. Only plain
+     * [Classification.New] rows that need no review answer qualify:
+     * duplicates never insert anyway, conflicts follow their
+     * keep-existing/keep-both/replace choice, and needs-review rows
+     * have their own include toggle on the edit. The excluded set
+     * flows to commit through [ImportCommitOptions.excludedIndexes]
+     * (via [ImportUiState.excludedIndexes]), which the repository
+     * already honours in its row plan.
+     */
+    fun toggleRowExcluded(index: Int) {
+        _importState.update { state ->
+            if (state.phase != ImportPhase.PREVIEW || state.busy) {
+                return@update state
+            }
+            val row = state.preview?.transactions
+                ?.firstOrNull { it.index == index }
+                ?: return@update state
+            if (row.classification !is Classification.New ||
+                state.needsReview.any { it.index == index }
+            ) {
+                return@update state
+            }
+            state.copy(
+                excludedRowIndexes = if (index in state.excludedRowIndexes) {
+                    state.excludedRowIndexes - index
+                } else {
+                    state.excludedRowIndexes + index
+                },
+            )
+        }
+    }
+
+    /**
      * Commit the reviewed preview in one Room transaction. Duplicates
      * are skipped; each conflict follows its per-row choice (undecided
      * keeps the existing row); needs-review rows insert only with a
@@ -1841,19 +2031,48 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     batch = result.batch,
                     commitResult = result,
                     busy = false,
-                    message = when {
-                        result.needsReviewSkipped > 0 ->
-                            "${result.needsReviewSkipped} rows need review and were not added."
-                        result.conflictsSkipped > 0 ->
-                            "${result.conflictsSkipped} conflicts kept the existing ledger row."
-                        else -> null
-                    },
+                    // Show every skip reason, not just the first:
+                    // needs-review rows must not hide conflicts (or
+                    // the reverse), or the committed counts cannot
+                    // be checked against the approved preview.
+                    message = listOfNotNull(
+                        result.needsReviewSkipped.takeIf { it > 0 }?.let {
+                            "$it " + if (it == 1) {
+                                "row needs review and was not added."
+                            } else {
+                                "rows need review and were not added."
+                            }
+                        },
+                        result.conflictsSkipped.takeIf { it > 0 }?.let {
+                            "$it " + if (it == 1) {
+                                "conflict kept the existing ledger row."
+                            } else {
+                                "conflicts kept the existing ledger row."
+                            }
+                        },
+                        // Until the repository populates
+                        // supersededCount, the review plan the user
+                        // approved is the honest count.
+                        maxOf(result.supersededCount, state.supersededCount)
+                            .takeIf { it > 0 }?.let {
+                                "$it earlier statement " +
+                                    if (it == 1) {
+                                        "row was superseded by a " +
+                                            "corrected row and was " +
+                                            "not added."
+                                    } else {
+                                        "rows were superseded by " +
+                                            "corrected rows and were " +
+                                            "not added."
+                                    }
+                            },
+                    ).joinToString(" ").ifEmpty { null },
                 )
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
                 _importState.update {
-                    it.copy(busy = false, message = "Import could not be committed: ${error.message}")
+                    it.copy(busy = false, message = "Those transactions could not be added (stage: commit). Nothing was changed — try Add again.")
                 }
             }
         }
@@ -1891,7 +2110,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 throw error
             } catch (error: Exception) {
                 _importState.update {
-                    it.copy(busy = false, message = "Undo failed: ${error.message}")
+                    it.copy(busy = false, message = "That import could not be undone (stage: undo). Your ledger is unchanged — try Undo again.")
                 }
             }
         }
@@ -2020,6 +2239,8 @@ data class ImportUiState(
     val needsReview: List<NeedsReviewRow> = emptyList(),
     /** Per preview index edit of a needs-review row (pre-filled). */
     val reviewEdits: Map<Int, NeedsReviewEdit> = emptyMap(),
+    /** Normal new rows the user rejected in review (toggle off). */
+    val excludedRowIndexes: Set<Int> = emptySet(),
     /** The ledger row each conflict row clashes with, when known. */
     val conflictExisting: Map<Int, ExistingTransaction> = emptyMap(),
     val resolver: StatementIdentityResolver? = null,
@@ -2027,13 +2248,26 @@ data class ImportUiState(
     val busy: Boolean = false,
     val message: String? = null,
 ) {
-    /** Preview indexes excluded in review (toggle off). */
+    /**
+     * Every preview index excluded in review: rejected normal rows
+     * plus needs-review rows whose edit toggle is off. This is the
+     * set carried into commit as
+     * [ImportCommitOptions.excludedIndexes].
+     */
     val excludedIndexes: Set<Int>
-        get() = reviewEdits.filterValues { !it.included }.keys
+        get() = excludedRowIndexes +
+            reviewEdits.filterValues { !it.included }.keys
 
     private fun rowPlan() = preview?.let {
         planImportRows(it, conflictChoices, excludedIndexes = excludedIndexes)
     }
+
+    /**
+     * Earlier statement rows a batch-internal replace decision
+     * supersedes, per the current review plan.
+     */
+    val supersededCount: Int
+        get() = rowPlan()?.supersededIndexes?.size ?: 0
 
     /**
      * Included needs-review rows that still cannot be added. Commit
@@ -2057,11 +2291,23 @@ data class ImportUiState(
         get() {
             val current = preview ?: return 0
             val plan = rowPlan() ?: return 0
+            // Mirror the repository's opening-lot rule exactly, or
+            // the preview promises rows commit then skips: a holding
+            // becomes an opening lot only when its identity is known
+            // (identity != null — an unidentified holding cannot be
+            // resolved to an account/instrument), that identity has
+            // no transactions in this statement (identity !in the
+            // transaction identity keys), and its quantity is stated
+            // and above zero (null/<=0 quantities are skipped).
+            val txIdentityKeys = current.transactions
+                .mapNotNull { it.transaction.instrument.identityKey() }
+                .toSet()
             val holdingsOnly = current.holdings.count { holding ->
-                current.transactions.none {
-                    it.transaction.instrument.identityKey() ==
-                        holding.instrument.identityKey()
-                }
+                val identity = holding.instrument.identityKey()
+                identity != null &&
+                    (holding.rawFields["openingLot"] == "true" ||
+                        identity !in txIdentityKeys) &&
+                    (holding.quantity?.signum() ?: 0) > 0
             }
             val reviewByIndex = needsReview.associateBy { it.index }
             val insertable = plan.insertIndexes.count { index ->

@@ -25,7 +25,8 @@ class EdgeCasesTest {
     fun `cas sip instalments switch pair idcw payout reinvest tds bonus`() {
         val result = CasTextParsers.parseText(fixtureText("cas_edge_cases.txt"))
         assertEquals(9, result.transactions.size)
-        assertEquals(2, result.holdings.size)
+        // Closing snapshots + distinct opening-lot holding(s)
+        assertEquals(3, result.holdings.size)
         val tx = result.transactions
 
         // Three SIP instalments, same amount, different dates/NAVs.
@@ -110,8 +111,13 @@ class EdgeCasesTest {
         assertEquals(5, overlap.newCount)
     }
 
+    // Two identical same-day SIP rows whose printed balance progresses
+    // 50 -> 100 are two real mandates, not a duplicate print. (A repeat
+    // with the SAME balance is the page-break duplicate; see
+    // AdversarialCasTest.) This expectation was corrected in round 2:
+    // the old assertion encoded the fingerprint collision as intended.
     @Test
-    fun `identical sip row twice in one cas is a batch duplicate`() {
+    fun `identical sip rows with progressing balance are both new`() {
         val text = """
             CAMS Consolidated Account Statement
             PAN: ABCDE1234F
@@ -122,8 +128,8 @@ class EdgeCasesTest {
             Closing Unit Balance: 100.000
         """.trimIndent()
         val preview = buildPreview(CasTextParsers.parseText(text), "cas.pdf")
-        assertEquals(1, preview.newCount)
-        assertEquals(1, preview.duplicateCount)
+        assertEquals(2, preview.newCount)
+        assertEquals(0, preview.duplicateCount)
     }
 
     // ------------------------------------------------------ depository CAS

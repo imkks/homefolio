@@ -19,7 +19,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
@@ -53,6 +52,7 @@ import com.homefolio.app.data.backup.RestoreMode
 import com.homefolio.app.ui.components.BodyText
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.hfFieldColors
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
@@ -176,7 +176,7 @@ fun BackupSection(state: HomefolioStateHolder) {
             }
             Spacer(Modifier.height(HfSpace.Lg))
             PrimaryButton(
-                text = if (busy) "Working…" else "Save encrypted backup",
+                text = if (busy) "Working" else "Save encrypted backup",
                 onClick = { exportDialogShown = true },
                 enabled = !busy,
             )
@@ -267,7 +267,7 @@ fun BackupSection(state: HomefolioStateHolder) {
                         pickedBackup = null
                         restorePreview = RestorePreview(payload, plan)
                     } catch (e: BackupException) {
-                        reportError(e.message ?: "That backup could not be opened.")
+                        reportError(plainBackupError(e))
                     } catch (e: Exception) {
                         reportError(
                             "That backup could not be opened. Nothing on " +
@@ -311,7 +311,7 @@ fun BackupSection(state: HomefolioStateHolder) {
                                     "here and skipped. Your settings were kept."
                         }
                     } catch (e: BackupException) {
-                        status = e.message
+                        status = plainBackupError(e)
                     } catch (e: Exception) {
                         status = "Restore failed, so nothing was changed. " +
                             "Your ledger is as it was."
@@ -362,7 +362,7 @@ fun BackupRestoreHost(
                     pickedBackup = bytes
                 }
             } catch (e: BackupException) {
-                status = e.message
+                status = plainBackupError(e)
             } catch (e: Exception) {
                 status = "That file could not be read. Nothing on this phone was changed."
             } finally {
@@ -394,7 +394,7 @@ fun BackupRestoreHost(
                         pickedBackup = null
                         restorePreview = RestorePreview(payload, plan)
                     } catch (e: BackupException) {
-                        reportError(e.message ?: "That backup could not be opened.")
+                        reportError(plainBackupError(e))
                     } catch (e: Exception) {
                         reportError(
                             "That backup could not be opened. Nothing on " +
@@ -427,7 +427,7 @@ fun BackupRestoreHost(
                         restorePreview = null
                         onRestored()
                     } catch (e: BackupException) {
-                        status = e.message
+                        status = plainBackupError(e)
                     } catch (e: Exception) {
                         status = "Restore failed, so nothing was changed. " +
                             "Your ledger is as it was."
@@ -479,7 +479,8 @@ private fun ExportDialog(
     HfDialog(
         onDismissRequest = onDismiss,
         title = "Backup password",
-        confirmText = if (busy) "Working…" else "Save",
+        confirmText = if (busy) "Saving backup" else "Save backup",
+        busy = busy,
         onConfirm = { validated(onSave) },
         confirmEnabled = !busy,
     ) {
@@ -503,7 +504,7 @@ private fun ExportDialog(
             )
             if (error != null) ErrorText(error!!)
             SecondaryButton(
-                text = "Share",
+                text = "Share backup",
                 onClick = { validated(onShare) },
                 enabled = !busy,
             )
@@ -522,7 +523,8 @@ private fun RestorePasswordDialog(
     HfDialog(
         onDismissRequest = onDismiss,
         title = "Open backup",
-        confirmText = if (busy) "Opening…" else "Open",
+        confirmText = if (busy) "Opening backup" else "Open backup",
+        busy = busy,
         onConfirm = {
             if (password.isEmpty()) {
                 error = "Enter the backup password."
@@ -576,13 +578,14 @@ private fun RestorePreviewDialog(
         onDismissRequest = onDismiss,
         title = "Restore this backup",
         confirmText = when {
-            busy -> "Restoring…"
-            mode == RestoreMode.REPLACE -> "Replace"
-            else -> "Merge"
+            busy -> "Restoring backup"
+            mode == RestoreMode.REPLACE -> "Replace with backup"
+            else -> "Merge backup"
         },
         onConfirm = { onRestore(mode) },
         confirmEnabled = !busy,
         destructive = mode == RestoreMode.REPLACE,
+        busy = busy,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
@@ -669,7 +672,7 @@ private fun ModeRow(
             Text(
                 text = title,
                 color = HfColors.Ivory,
-                style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+                style = HfTextStyles.Label,
             )
             Spacer(Modifier.height(HfSpace.Xs))
             MutedText(body)
@@ -708,30 +711,18 @@ private fun PasswordField(
         Text(
             text = label,
             color = HfColors.Ivory,
-            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+            style = HfTextStyles.Label,
         )
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            textStyle = HfTextStyles.CardTitle.copy(
-                fontWeight = FontWeight.Normal,
-                color = HfColors.Ivory,
+            textStyle = HfTextStyles.Input.copy(color = HfColors.Ivory,
             ),
             shape = RoundedCornerShape(HfShape.ControlRadius),
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = HfColors.Background,
-                unfocusedContainerColor = HfColors.Background,
-                focusedTextColor = HfColors.Ivory,
-                unfocusedTextColor = HfColors.Ivory,
-                focusedBorderColor = HfColors.Champagne,
-                unfocusedBorderColor = HfColors.Hairline,
-                focusedLabelColor = HfColors.Champagne,
-                unfocusedLabelColor = HfColors.MutedSlate,
-                cursorColor = HfColors.Champagne,
-            ),
+            colors = hfFieldColors(),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
@@ -791,4 +782,16 @@ private fun shareBackupFile(context: android.content.Context, bytes: ByteArray) 
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(intent, "Share encrypted backup"))
+}
+
+/** Plain, actionable backup errors — never a raw exception message. */
+private fun plainBackupError(e: BackupException): String = when (e) {
+    is BackupException.WrongPasswordOrTampered ->
+        "That password did not open this backup, or the file is damaged. " +
+            "Check the password and try again. Nothing on this phone was changed."
+    is BackupException.InvalidFile ->
+        "That file could not be read as a Homefolio backup. Pick the " +
+            ".hfbackup file you saved from Homefolio. Nothing was changed."
+    else ->
+        "That backup could not be opened. Nothing on this phone was changed."
 }

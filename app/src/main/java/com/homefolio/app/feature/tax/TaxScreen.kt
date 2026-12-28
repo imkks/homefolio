@@ -36,7 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -50,6 +49,9 @@ import androidx.compose.ui.unit.dp
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HideAmountsIconButton
+import com.homefolio.app.ui.components.FitText
+import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.FitFigure
 import com.homefolio.app.ui.components.HfDialog
@@ -59,7 +61,7 @@ import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HfShape
-import com.homefolio.app.ui.components.HideAmountsButton
+import com.homefolio.app.ui.components.HfMotion
 import com.homefolio.app.ui.components.KeyValueRow
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.ScopeChips
@@ -72,6 +74,7 @@ import com.homefolio.app.ui.state.PersonTaxState
 import com.homefolio.app.ui.state.TaxUiState
 import com.homefolio.app.ui.state.dateText
 import com.homefolio.app.ui.state.moneyText
+import com.homefolio.app.ui.state.toLongRupeesOrNull
 import com.homefolio.app.ui.state.shareText
 import com.homefolio.tax.FiscalYear
 import java.math.BigDecimal
@@ -115,7 +118,7 @@ fun TaxScreen(state: HomefolioStateHolder) {
         ScreenHeader(
             title = "Tax",
             trailing = {
-                HideAmountsButton(
+                HideAmountsIconButton(
                     hidden = amountsHidden,
                     onToggle = { state.toggleAmountsHidden() },
                 )
@@ -152,9 +155,8 @@ fun TaxScreen(state: HomefolioStateHolder) {
                     val stacked = maxWidth < 340.dp ||
                         LocalDensity.current.fontScale >= 1.25f
                     val pricesText = state.pricesAsOf(data)?.let {
-                        "Prices as of ${it.dateText()}"
-                    } ?: "Prices as of " +
-                        state.effectiveAsOf(data.isSample).dateText()
+                        "Latest price: ${it.dateText()}"
+                    } ?: "No prices stored yet"
                     if (stacked) {
                         Column {
                             FySelector(
@@ -163,9 +165,6 @@ fun TaxScreen(state: HomefolioStateHolder) {
                                 menuOpen = yearMenuOpen,
                                 onMenuOpenChange = { yearMenuOpen = it },
                                 onSelect = { year ->
-                                    haptics.performHapticFeedback(
-                                        HapticFeedbackType.TextHandleMove,
-                                    )
                                     state.selectFinancialYear(year)
                                 },
                             )
@@ -190,9 +189,6 @@ fun TaxScreen(state: HomefolioStateHolder) {
                                 menuOpen = yearMenuOpen,
                                 onMenuOpenChange = { yearMenuOpen = it },
                                 onSelect = { year ->
-                                    haptics.performHapticFeedback(
-                                        HapticFeedbackType.TextHandleMove,
-                                    )
                                     state.selectFinancialYear(year)
                                 },
                             )
@@ -214,14 +210,14 @@ fun TaxScreen(state: HomefolioStateHolder) {
 
                 if (tax.people.isEmpty()) {
                     EmptyState(
-                        title = "No one in this scope yet",
+                        title = "No people shown yet",
                         body = "Add holdings, or explore the sample data, and tax " +
                             "figures will appear here — worked out per PAN.",
                         // EmptyState owns a PageMargin; this column already
                         // pads by PageMargin, so expand back out or the
                         // empty state sits at double margin (40dp).
                         modifier = Modifier
-                            .hfEntrance(delayMillis = 40)
+                            
                             .layout { measurable, constraints ->
                                 val extra = (HfShape.PageMargin * 2).roundToPx()
                                 val placeable = measurable.measure(
@@ -238,21 +234,27 @@ fun TaxScreen(state: HomefolioStateHolder) {
                     RealisedLedger(
                         tax = tax,
                         amountsHidden = amountsHidden,
-                        modifier = Modifier.hfEntrance(delayMillis = 40),
+                        
+                    )
+                    Text(
+                        text = "Estimate only, based on rules checked " +
+                            "${tax.rulesCheckedDate.dateText()}. Not tax advice. " +
+                            "Confirm with your CA before filing.",
+                        style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                     )
                     HeadroomPanel(
                         tax = tax,
                         amountsHidden = amountsHidden,
-                        modifier = Modifier.hfEntrance(delayMillis = 80),
+                        
                     )
                     HarvestingLedger(
                         tax = tax,
                         amountsHidden = amountsHidden,
-                        modifier = Modifier.hfEntrance(delayMillis = 120),
+                        
                     )
 
                     Column(
-                        modifier = Modifier.hfEntrance(delayMillis = 160),
+                        
                         verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
                     ) {
                         PrimaryButton(
@@ -283,12 +285,6 @@ fun TaxScreen(state: HomefolioStateHolder) {
                             "tax details on its page.",
                         style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                     )
-                    Text(
-                        text = "Estimate only, based on rules checked " +
-                            "${tax.rulesCheckedDate.dateText()}. Not tax advice. " +
-                            "Confirm with your CA before filing.",
-                        style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                    )
                 }
             }
         }
@@ -298,7 +294,7 @@ fun TaxScreen(state: HomefolioStateHolder) {
         HfDialog(
             onDismissRequest = { exportPreview = null },
             title = title,
-            confirmText = "Share CSV",
+            confirmText = "Share " + title.removePrefix("Homefolio ").lowercase(),
             onConfirm = {
                 shareText(context, title, csv)
                 exportPreview = null
@@ -306,9 +302,10 @@ fun TaxScreen(state: HomefolioStateHolder) {
             dismissText = "Close",
         ) {
             Column(
+                // No verticalScroll here: HfDialog content already
+                // scrolls vertically (bounded); nesting a second
+                // vertical scrollable is the v0.4.0 crash class.
                 modifier = Modifier
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState())
                     .horizontalScroll(rememberScrollState()),
             ) {
                 // CSV columns only line up unwrapped; wrapping broke
@@ -361,18 +358,10 @@ private fun RealisedLedger(
             style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
         )
         Spacer(Modifier.height(HfSpace.Md))
-        FitFigure(
-            text = deltaText(tax.realisedTotal, amountsHidden),
-            modifier = Modifier.semantics {
-                contentDescription = if (amountsHidden) {
-                    "Realised gains hidden"
-                } else {
-                    "Realised gains this year ${tax.realisedTotal.moneyText()}"
-                }
-            },
-            style = HfTextStyles.FigureLarge.copy(
-                color = deltaColor(tax.realisedTotal, amountsHidden),
-            ),
+        DeltaText(
+            amount = tax.realisedTotal.toLongRupeesOrNull(),
+            hidden = amountsHidden,
+            style = HfTextStyles.FigureLarge,
         )
         Spacer(Modifier.height(HfSpace.Md))
         Hairline()
@@ -409,7 +398,7 @@ private fun RealisedLedger(
                     // breakdown read at the same weight as its parent.
                     subRow = true,
                     value = tax.exemptIncome.moneyText(hidden = amountsHidden),
-                    valueColor = HfColors.Champagne,
+                    valueColor = HfColors.Ivory,
                 )
             }
             if (tax.conditionalIncome.signum() > 0) {
@@ -426,11 +415,11 @@ private fun RealisedLedger(
                 )
             }
         }
-        if (tax.estimatedKnownTax.signum() > 0) {
+        if (true) {
             Hairline()
             KeyValueRow(
-                label = "Estimated tax",
-                supporting = "special-rate gains only",
+                label = "Estimated tax (special-rate gains)",
+                supporting = "Excludes slab-rate tax and surcharge",
                 value = tax.estimatedKnownTax.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.Ivory,
             )
@@ -473,33 +462,30 @@ private fun RealisedLedger(
 
 @Composable
 private fun GainRow(label: String, amount: BigDecimal, amountsHidden: Boolean) {
-    KeyValueRow(
-        label = label,
-        value = deltaText(amount, amountsHidden),
-        modifier = Modifier.semantics(mergeDescendants = true) {
-            contentDescription = "$label, " +
-                if (amountsHidden) "hidden" else amount.moneyText()
-        },
-        valueColor = deltaColor(amount, amountsHidden),
-    )
-}
-
-/** ▲/▼ plus the signed figure; colour is never the only signal. */
-private fun deltaText(amount: BigDecimal, hidden: Boolean): String {
-    if (hidden) return amount.moneyText(hidden = true)
-    val arrow = when {
-        amount.signum() > 0 -> "▲ "
-        amount.signum() < 0 -> "▼ "
-        else -> ""
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = HfSpace.Md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(HfSpace.Lg))
+        DeltaText(
+            amount = amount.toLongRupeesOrNull(),
+            hidden = amountsHidden,
+            style = HfTextStyles.Figure,
+            textAlign = TextAlign.End,
+        )
+        Spacer(Modifier.width(HfSpace.Sm + HfShape.IconSize))
     }
-    return arrow + amount.moneyText()
 }
 
-private fun deltaColor(amount: BigDecimal, hidden: Boolean): Color = when {
-    hidden || amount.signum() == 0 -> HfColors.Ivory
-    amount.signum() > 0 -> HfColors.Champagne
-    else -> HfColors.LossRose
-}
 
 // ---------------------------------------------------------------- headroom
 
@@ -516,7 +502,7 @@ private fun HeadroomPanel(
             text = if (tax.isFamilyScope && tax.people.size > 1) {
                 "The exemption is per PAN, so each person has their own headroom"
             } else {
-                "Long-term equity gains that can still be booked tax-free"
+                "Long-term equity gains still within this year's exemption"
             },
             style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
         )
@@ -542,7 +528,7 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
     }
     val animatedFraction by animateFloatAsState(
         targetValue = remainingFraction,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = HfMotion.DurationMs, easing = HfMotion.Easing),
         label = "headroom",
     )
     Column {
@@ -578,10 +564,10 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
                 } else {
                     "${person.personName} can still book " +
                         "${person.effectiveHeadroom.moneyText()} of long-term " +
-                        "gains tax-free this year"
+                        "gains within the exemption this year"
                 }
             },
-            style = HfTextStyles.FigureLarge.copy(
+            style = HfTextStyles.SectionTitle.copy(
                 color = if (amountsHidden || person.effectiveHeadroom.signum() == 0) {
                     HfColors.Ivory
                 } else {
@@ -592,9 +578,9 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = if (person.effectiveHeadroom.signum() == 0) {
-                "No tax-free long-term gain left to book this year"
+                "No exemption headroom left this year"
             } else {
-                "still tax-free to book this year"
+                "still within the exemption this year"
             },
             style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
         )
@@ -604,7 +590,7 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(HfSpace.Sm)
-                .clip(RoundedCornerShape(HfSpace.Xs))
+                .clip(RoundedCornerShape(HfShape.BarRadius))
                 .background(HfColors.Higher)
                 .semantics {
                     contentDescription = if (amountsHidden) {
@@ -622,7 +608,7 @@ private fun PersonHeadroom(person: PersonTaxState, amountsHidden: Boolean) {
                     modifier = Modifier
                         .fillMaxWidth(animatedFraction)
                         .height(HfSpace.Sm)
-                        .clip(RoundedCornerShape(HfSpace.Xs))
+                        .clip(RoundedCornerShape(HfShape.BarRadius))
                         .background(HfColors.Champagne),
                 )
             }
@@ -690,8 +676,7 @@ private fun HarvestingLedger(
                 first = false
                 CandidateRow(
                     name = candidate.name,
-                    figure = deltaText(candidate.unrealisedGain, amountsHidden),
-                    figureColor = deltaColor(candidate.unrealisedGain, amountsHidden),
+                    figure = { DeltaText(amount = candidate.unrealisedGain.toLongRupeesOrNull(), hidden = amountsHidden, style = HfTextStyles.Figure, textAlign = TextAlign.End) },
                     detail = "Book " +
                         "${candidate.suggestedHarvestGain.moneyText(hidden = amountsHidden)} " +
                         "within ${person.personName}'s headroom",
@@ -709,8 +694,7 @@ private fun HarvestingLedger(
                 first = false
                 CandidateRow(
                     name = candidate.name,
-                    figure = deltaText(candidate.unrealisedLoss, amountsHidden),
-                    figureColor = deltaColor(candidate.unrealisedLoss, amountsHidden),
+                    figure = { DeltaText(amount = candidate.unrealisedLoss.toLongRupeesOrNull(), hidden = amountsHidden, style = HfTextStyles.Figure, textAlign = TextAlign.End) },
                     detail = buildString {
                         append("Can offset ${candidate.canOffset}")
                         candidate.maxPotentialSaving?.let { saving ->
@@ -734,8 +718,13 @@ private fun HarvestingLedger(
                 first = false
                 CandidateRow(
                     name = soon.name,
-                    figure = soon.longTermFrom.dateText(),
-                    figureColor = HfColors.Secondary,
+                    figure = {
+                        FitText(
+                            text = soon.longTermFrom.dateText(),
+                            style = HfTextStyles.Figure.copy(color = HfColors.Secondary),
+                            textAlign = TextAlign.End,
+                        )
+                    },
                     detail = "Becomes long-term in ${soon.daysUntilLongTerm} days",
                     spoken = "${soon.name} becomes long-term on " +
                         "${soon.longTermFrom.dateText()}, in " +
@@ -761,8 +750,7 @@ private fun HarvestingLedger(
 @Composable
 private fun CandidateRow(
     name: String,
-    figure: String,
-    figureColor: Color,
+    figure: @Composable () -> Unit,
     detail: String,
     spoken: String,
 ) {
@@ -772,32 +760,40 @@ private fun CandidateRow(
             .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) { contentDescription = spoken },
     ) {
-        Row {
-            Text(
-                text = name,
-                modifier = Modifier
-                    .weight(1f)
-                    .alignByBaseline(),
-                style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
-                // Two lines for a long scheme name, then ellipsis;
-                // the full name is in the merged spoken description.
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.width(HfSpace.Lg))
-            Text(
-                text = figure,
-                modifier = Modifier.alignByBaseline(),
-                style = HfTextStyles.Figure.copy(color = figureColor),
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                softWrap = false,
-            )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            if (maxWidth < 300.dp) {
+                Column {
+                    Text(
+                        text = name,
+                        style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        figure()
+                    }
+                }
+            } else {
+                Row {
+                    Text(
+                        text = name,
+                        modifier = Modifier.weight(1f).alignByBaseline(),
+                        style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(HfSpace.Lg))
+                    Box(modifier = Modifier.alignByBaseline()) { figure() }
+                }
+            }
         }
         Spacer(Modifier.height(HfSpace.Xs))
         Text(
             text = detail,
             style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -836,7 +832,7 @@ private fun FySelector(
                 .background(HfColors.Raised)
                 .border(
                     1.dp,
-                    HfColors.Hairline,
+                    HfColors.Outline,
                     RoundedCornerShape(HfShape.ControlRadius),
                 )
                 .clickable(role = Role.Button) { onMenuOpenChange(true) }
@@ -863,12 +859,14 @@ private fun FySelector(
         DropdownMenu(
             expanded = menuOpen,
             onDismissRequest = { onMenuOpenChange(false) },
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .clip(RoundedCornerShape(HfShape.CardRadius))
                 .background(HfColors.Higher)
                 .border(
                     1.dp,
-                    HfColors.Hairline,
+                    HfColors.Outline,
                     RoundedCornerShape(HfShape.CardRadius),
                 ),
         ) {

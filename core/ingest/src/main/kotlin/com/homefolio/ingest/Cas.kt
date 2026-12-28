@@ -1,6 +1,7 @@
 package com.homefolio.ingest
 
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 
 /**
@@ -64,11 +65,51 @@ object CasTextParsers {
         all.maxByOrNull { it.detectionConfidence(text) } ?: MutualFundCasParser
 
     fun parseText(text: String): ParseResult {
-        val result = detect(text).parse(text)
+        val normalized = normalizeCasText(text)
+        // Hybrid statements (e.g. an MFCentral summary that mentions
+        // NSDL/DP/holdings) can score higher on header markers for the
+        // wrong parser. When both parsers claim the text strongly,
+        // choose by row yield/identity quality instead of markers:
+        // a folio-bearing MF holding beats the same row read as a
+        // folio-less depository holding, and vice versa for demat rows.
+        val scored = all.map { it to it.detectionConfidence(normalized) }
+            .sortedByDescending { it.second }
+        val result = if (scored.size > 1 && scored[0].second >= 0.7 &&
+            scored[1].second >= 0.7 && scored[0].second - scored[1].second <= 0.15
+        ) {
+            fun rowScore(parsed: ParseResult): Double {
+                var score = parsed.transactions.size * 2.0 +
+                    parsed.holdings.size * 2.0 - parsed.skippedRows * 0.5
+                for (tx in parsed.transactions) {
+                    if (tx.instrument.folioMasked != null) score += 1.5
+                    if (tx.accountMasked != null) score += 0.5
+                    if (tx.instrument.isin?.let(::isinCheckDigitValid) == true) {
+                        score += 1.0
+                    }
+                }
+                for (holding in parsed.holdings) {
+                    if (holding.instrument.folioMasked != null) score += 1.5
+                    if (holding.accountMasked != null) score += 0.5
+                    if (holding.instrument.isin?.let(::isinCheckDigitValid) == true) {
+                        score += 1.0
+                    }
+                }
+                return score
+            }
+            val candidates = scored.take(2).map { it.first.parse(normalized) }
+            // Tie keeps the marker winner (first candidate).
+            if (rowScore(candidates[1]) > rowScore(candidates[0])) {
+                candidates[1]
+            } else {
+                candidates[0]
+            }
+        } else {
+            scored.first().first.parse(normalized)
+        }
         // Some extractors/viewers return a "password protected" notice page
         // as text instead of failing. Name that explicitly instead of a
         // generic "nothing recognised" so the UI can ask for the password.
-        val marker = PASSWORD_MARKER.containsMatchIn(text)
+        val marker = PASSWORD_MARKER.containsMatchIn(normalized)
         return if (marker && result.transactions.isEmpty() && result.holdings.isEmpty()) {
             result.copy(
                 warnings = result.warnings +
@@ -159,46 +200,286 @@ private val ISIN_PATTERN = Regex("""(?i)(?<![A-Z0-9])IN[A-Z0-9]{10}(?![A-Z0-9])"
 // Depository statements can hold foreign securities too; a non-IN ISIN
 // line must not be silently ignored just because it is not Indian.
 private val ANY_ISIN_PATTERN = Regex("""(?i)(?<![A-Z0-9])[A-Z]{2}[A-Z0-9]{9}[0-9](?![A-Z0-9])""")
-private val DATE_TOKEN = """\d{1,2}[-/ ][A-Za-z]{3,9}[-/ ]\d{2,4}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}-\d{2}-\d{2}"""
-private val PERIOD_PATTERN = Regex(
-    """(?i)(?:from|period:?)\s*($DATE_TOKEN)\s*(?:to|-|–)\s*($DATE_TOKEN)""",
+private val DATE_TOKEN =
+    """\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/ ][A-Za-z]{3,9}[-/ ]\d{2,4}|""" +
+        """[A-Za-z]{3,9} \d{1,2},? \d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}"""
+
+/**
+ * PDF text extraction is not clean ASCII: NBSP/narrow spaces between
+ * columns, a Unicode minus, en-dashes in dates, zero-width characters and
+ * form feeds at page breaks all appear in real email CAS PDFs. Normalise
+ * once so every pattern below sees one alphabet. Form feeds become a
+ * sentinel line so page-break logic can see them; the sentinel never
+ * reaches a model (boilerplate lines are skipped, raw fields come from
+ * transaction lines only).
+ */
+internal fun normalizeCasText(text: String): String = text
+    .replace("\u000C", "\n\u0001\n")
+    .replace(Regex("""[\u00A0\u2000-\u200A\u202F\u205F\u3000]"""), " ")
+    .replace(Regex("""[\u200B-\u200D\uFEFF]"""), "")
+    .replace('\u2212', '-')
+    .replace(Regex("""[\u2010-\u2015]"""), "-")
+    .replace(Regex("""[\u2018\u2019]"""), "'")
+    .replace(Regex("""[\u201C\u201D]"""), "\"")
+
+private val PERIOD_PATTERNS = listOf(
+    // MFCentral: "(From Date: 01-Apr-2023 To Date: 31-Mar-2024)"
+    Regex("""(?i)from\s+date\s*[:\-]?\s*($DATE_TOKEN)\s+to\s+date\s*[:\-]?\s*($DATE_TOKEN)"""),
+    // CAMS/KFintech: "Period: 01-Apr-2023 to 31-Mar-2024",
+    // "Statement Period 01/04/2023 - 31/03/2024", "From 01-Apr-2023 To ..."
+    Regex("""(?i)(?:statement\s+)?period\s*[:\-]?\s*($DATE_TOKEN)\s*(?:to|-|–)\s*($DATE_TOKEN)"""),
+    Regex("""(?i)\bfrom\s+($DATE_TOKEN)\s+to\s+($DATE_TOKEN)"""),
+)
+private val AS_ON_PATTERN = Regex(
+    """(?i)(?:as\s+on(?:\s+date)?|statement\s+date)\s*[:\-]?\s*($DATE_TOKEN)""",
 )
 
 private fun parsePeriod(text: String): Pair<LocalDate?, LocalDate?> {
-    val match = PERIOD_PATTERN.find(text) ?: return null to null
-    return parseDate(match.groupValues[1]) to parseDate(match.groupValues[2])
+    for (pattern in PERIOD_PATTERNS) {
+        val match = pattern.find(text) ?: continue
+        val start = parseCasDate(match.groupValues[1], null)
+        val end = parseCasDate(match.groupValues[2], null)
+        if (start != null && end != null) return start to end
+    }
+    // Summary CAS: only an "as on" date. That is the statement/NAV date,
+    // never a purchase date, so it fills periodEnd only.
+    val asOn = AS_ON_PATTERN.find(text)?.groupValues?.get(1)
+    return null to parseCasDate(asOn, null)
+}
+
+/**
+ * CAS date parsing on top of [parseDate]: dotted dates, `yyyy/MM/dd`,
+ * `MMM dd, yyyy`, and two-digit years with a pivot. A detailed CAS can
+ * reach back to inception, so `01-Apr-99` is 1999, not 2099; when the
+ * statement period is known, a two-digit year that would land after the
+ * period end is read as 19xx. Day-first for numeric dates (Indian
+ * registrars); ambiguous MM/dd is never guessed.
+ */
+internal fun parseCasDate(raw: String?, periodEnd: LocalDate?): LocalDate? {
+    var value = raw?.trim()?.trim(',', '(', ')')?.trim() ?: return null
+    if (value.isEmpty()) return null
+    val twoDigitYear = Regex(
+        """^(\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ])(\d{2})$""",
+    ).find(value)
+    if (twoDigitYear != null) {
+        val yy = twoDigitYear.groupValues[2].toInt()
+        val century = when {
+            periodEnd != null && 2000 + yy > periodEnd.year + 1 -> 1900
+            periodEnd == null && yy >= 70 -> 1900
+            else -> 2000
+        }
+        value = twoDigitYear.groupValues[1] + (century + yy).toString()
+    }
+    // parseDate covers dd.MM.yyyy / MMM dd, yyyy / dd-MMM-yyyy etc., but
+    // not yyyy/MM/dd; normalise that one shape to ISO first.
+    val isoSlash = Regex("""^(\d{4})/(\d{1,2})/(\d{1,2})$""").find(value)
+    if (isoSlash != null) {
+        value = "%04d-%02d-%02d".format(
+            isoSlash.groupValues[1].toInt(),
+            isoSlash.groupValues[2].toInt(),
+            isoSlash.groupValues[3].toInt(),
+        )
+    }
+    return parseDate(value)
+}
+
+/**
+ * CAS number parsing on top of [parseDecimal]: trailing-minus negatives
+ * (`5,000.00-`, printed by some registrar layouts), an attached currency
+ * prefix inside accounting parentheses (`(₹1,000.00)`), and dash
+ * placeholders for "no value in this column" (`--`). Indian grouping
+ * (`1,00,000.00`) is handled by [parseDecimal]'s comma stripping;
+ * grouping *shape* is validated separately so a misread column warns.
+ */
+internal fun parseCasDecimal(raw: String?): BigDecimal? {
+    var value = raw?.trim() ?: return null
+    if (value in setOf("-", "--", "---", "–", "—")) return null
+    // Space-grouped Indian figures ("1 00 000.00", "50 000.00",
+    // "1 000.000") are one number, not a first group plus noise.
+    if (Regex("""^\(?[+-]?\d{1,2}(?: \d{2})* \d{3}(?:\.\d+)?\)?-?$""")
+            .matches(value)
+    ) {
+        value = value.replace(" ", "")
+    }
+    var negative = false
+    if (value.length > 1 && value.endsWith("-") && value[value.length - 2].isDigit()) {
+        negative = true
+        value = value.dropLast(1)
+    }
+    // "(-5,000.00)" is an accounting negative printed twice, not a
+    // positive: parseDecimal would negate the inner minus back.
+    val doubleNegative = value.startsWith("(") && value.endsWith(")") &&
+        value.substring(1).trimStart().startsWith("-")
+    val parsed = parseDecimal(value) ?: return null
+    val signed = if (doubleNegative) parsed.abs().negate() else parsed
+    return if (negative) signed.negate() else signed
+}
+
+/** True when comma grouping is neither Indian (1,00,000) nor western. */
+internal fun hasMalformedGrouping(raw: String): Boolean {
+    val core = raw.trim().trim('(', ')', '+', '-')
+        .replace(Regex("""(?i)^(₹|rs\.?|inr)"""), "")
+        .substringBefore('.')
+    if (',' !in core) return false
+    val groups = core.split(',')
+    if (groups.any { it.isEmpty() || !it.all { c -> c.isDigit() } }) return true
+    val western = groups.first().length in 1..3 && groups.drop(1).all { it.length == 3 }
+    val indian = groups.last().length == 3 &&
+        groups.drop(1).dropLast(1).all { it.length == 2 } &&
+        groups.first().length in 1..2
+    return !western && !indian
+}
+
+/** ISIN Luhn check digit. Synthetic fixtures fail this; real CAS ISINs pass. */
+internal fun isinCheckDigitValid(isin: String): Boolean {
+    if (isin.length != 12) return false
+    val digits = StringBuilder()
+    for (ch in isin.uppercase()) {
+        when {
+            ch.isDigit() -> digits.append(ch)
+            ch in 'A'..'Z' -> digits.append(ch - 'A' + 10)
+            else -> return false
+        }
+    }
+    var sum = 0
+    for ((index, ch) in digits.toString().reversed().withIndex()) {
+        var digit = ch - '0'
+        if (index % 2 == 1) {
+            digit *= 2
+            if (digit > 9) digit -= 9
+        }
+        sum += digit
+    }
+    return sum % 10 == 0
+}
+
+/**
+ * PAN labels that are never the holder of record for the folio that
+ * follows: nominee, co-holder, second/joint applicant or holder.
+ * Guardian is handled separately (it may be the only PAN printed for
+ * a minor folio, but must not override the minor's own PAN).
+ */
+internal fun isNonHolderPanLine(lowerLine: String): Boolean =
+    "nominee" in lowerLine || "co-holder" in lowerLine ||
+        "coholder" in lowerLine || "co holder" in lowerLine ||
+        "second applicant" in lowerLine || "applicant 2" in lowerLine ||
+        "second holder" in lowerLine || "holder 2" in lowerLine ||
+        "joint holder" in lowerLine || "joint applicant" in lowerLine
+
+/** First holder PAN in the text, skipping nominee/co-holder labels. */
+internal fun firstHolderPanMasked(text: String): String? {
+    for (rawLine in text.lines()) {
+        val line = rawLine.trim()
+        if (line.isEmpty()) continue
+        val lower = line.lowercase()
+        if (isNonHolderPanLine(lower)) continue
+        findMaskedPan(line)?.let { return it }
+    }
+    return findMaskedPan(text)
 }
 
 private fun cleanSchemeName(raw: String): String? {
-    val cleaned = maskPansInText(raw)
+    // Scheme headers carry registrar furniture that is not part of the
+    // name: ISIN, PAN/KYC status, advisor, registrar/RTA, folio, and
+    // "(formerly ...)" old names. A raw PAN must never survive into a
+    // stored name either, so PAN-shaped tokens are removed outright
+    // (masking would leave a recognisable fragment glued to the name).
+    var cleaned = maskPansInText(raw)
+    cleaned = cleaned
+        .replace(Regex("""(?i)\(\s*advisor\s*:[^)]*\)"""), " ")
+        .replace(Regex("""(?i)\(\s*(?:formerly|erstwhile)\b[^)]*\)"""), " ")
+        .replace(Regex("""(?i)\b(?:registrar|rta)\s*[:\-]\s*[A-Za-z0-9 &.\-]+$"""), " ")
+        .replace(Regex("""(?i)\bpan\s*kyc\s*[:\-]?\s*(?:ok|not\s+ok)?\b"""), " ")
+        .replace(Regex("""(?i)\bkyc\s*[:\-]?\s*(?:ok|not\s+ok)?\b"""), " ")
+        .replace(Regex("""(?i)\bpan\s*[:\-]?\s*X{5}[0-9]{4}[A-Z]\b"""), " ")
+        .replace(Regex("""(?i)\bX{5}[0-9]{4}[A-Z]\b"""), " ")
+        .replace(Regex("""(?i)\bfolio\s*(?:no\.?|number)\s*[:\-]?\s*[0-9A-Za-z][0-9A-Za-z/\-]*"""), " ")
+        .replace(Regex("""(?i)\bfolio\s*[:\-]\s*\d[0-9A-Za-z/\-]*"""), " ")
         .replace(ISIN_PATTERN, " ")
+        .replace(ANY_ISIN_PATTERN, " ")
         .replace(Regex("""(?i)\bISIN\b\s*:?"""), " ")
+        .replace(Regex("""(?i)^\s*scheme(?:\s+name)?\s*[:\-]\s*"""), "")
         .replace(Regex("""^\s*[-–:]\s*"""), "")
         .replace(Regex("""\s+"""), " ")
-        .trim(' ', '-', ':', '(', ')')
-    return cleaned.ifEmpty { null }
+        .trim(' ', '-', ':', '(', ')', ',')
+    // A leftover fragment of pure punctuation/registrar words is not a name.
+    if (cleaned.length < 3 || cleaned.none { it.isLetter() }) return null
+    return cleaned
 }
 
 // ---------------------------------------------------------------------------
-// CAMS / KFintech / MFCentral detailed CAS (mutual funds)
+// CAMS / KFintech / MFCentral detailed + summary CAS (mutual funds)
 // ---------------------------------------------------------------------------
 
 /**
- * Detailed MF CAS from extracted text. Assumed layout (see README):
- * folio header lines, a scheme line carrying the ISIN, opening/closing unit
- * balances, and transaction rows `date  description  amount  units  NAV
- * [balance]` with redemption amounts/units in parentheses. MFCentral,
- * CAMS and KFintech statements share this broad shape; the registrar is
- * detected from header keywords.
+ * MF CAS from extracted text (email CAS PDFs from CAMS, KFintech and
+ * MFCentral). The layout family, cross-checked against the Chavanni
+ * oracle parsers (casparser for CAMS/KFintech, a positioned-text parser
+ * for MFCentral):
+ *
+ * ```
+ * AMC heading
+ * Folio No: 12345678   PAN: XXXXX1234F   KYC: OK
+ * Scheme Name (Advisor: ...)  ISIN: INF...
+ * Opening Unit Balance: 100.000
+ * Date  Transaction  Amount (INR)  Units  Price (INR)  Balance Units
+ * 01-Apr-2023  Purchase - SIP  5,000.00  50.000  100.0000  150.000
+ * Closing Unit Balance: 150.000
+ * NAV on 31-Mar-2024: INR 120.5000   Valuation on 31-Mar-2024: INR ...
+ * ```
+ *
+ * Extracted text loses column positions, so this parser reconstructs
+ * what it can and flags the rest instead of guessing:
+ *  - column order comes from the printed table header when present
+ *    (registrars do swap Units/NAV/Amount), otherwise from arithmetic
+ *    (amount ~ units x NAV), decimal-place shape (amount 2dp, units
+ *    3dp, NAV 4dp) and balance continuity; a remap always warns;
+ *  - scheme names and transaction narrations wrap across lines and
+ *    page breaks, with headers/footers/page markers in between;
+ *  - opening + signed units is reconciled against every printed
+ *    balance and the closing balance; a mismatch warns on the row and
+ *    lowers confidence (NeedsReview downstream), never silently passes;
+ *  - unknown narrations import as type=null rows for review, never
+ *    dropped and never guessed; only administrative zero rows,
+ *    balance/total rows and page-break duplicate prints are skipped,
+ *    each counted in [ParseResult.skippedRows] with a warning;
+ *  - summary CAS (holdings only, no transactions) imports holdings
+ *    with an explicit holdings-only warning: cost and acquisition
+ *    date are unknown, so the opening lot needs review.
  */
 object MutualFundCasParser : CasTextParser {
     override val source: SourceKind = SourceKind.CAMS_CAS
 
     fun detectSource(text: String): SourceKind {
         val upper = text.uppercase()
+        // Registrar web-service markers are decisive and beat mentions
+        // of the other registrar in disclaimers/footers (the oracle's
+        // negative guards): a CAMS CAS that mentions KFintech in a note
+        // is still CAMS, and an MFCentral-branded reprint of a CAMS
+        // statement is CAMS.
+        if ("CAMSCASWS" in upper) return SourceKind.CAMS_CAS
+        if ("KFINCASWS" in upper) return SourceKind.KFINTECH_CAS
+        // The registrar named in the statement header wins; a footer
+        // mention of another registrar ("schemes serviced by
+        // KFintech...") must not relabel the source.
+        for ((index, rawLine) in text.lines().withIndex()) {
+            if (index > 12) break
+            val line = rawLine.uppercase()
+            val isHeader = index < 3 || "CONSOLIDATED ACCOUNT" in line ||
+                "ACCOUNT STATEMENT" in line || "ACCOUNT SUMMARY" in line
+            if (!isHeader) continue
+            when {
+                "MFCENTRAL" in line || "MF CENTRAL" in line ->
+                    return SourceKind.MFCENTRAL_CAS
+                "KFINTECH" in line || "KFIN TECHNOLOGIES" in line ||
+                    "KARVY" in line -> return SourceKind.KFINTECH_CAS
+                "CAMS" in line -> return SourceKind.CAMS_CAS
+            }
+        }
         return when {
             "MFCENTRAL" in upper || "MF CENTRAL" in upper -> SourceKind.MFCENTRAL_CAS
-            "KFINTECH" in upper || "KFIN TECHNOLOGIES" in upper || "KARVY" in upper -> SourceKind.KFINTECH_CAS
+            "KFINTECH" in upper || "KFIN TECHNOLOGIES" in upper || "KARVY" in upper ->
+                SourceKind.KFINTECH_CAS
             else -> SourceKind.CAMS_CAS
         }
     }
@@ -206,354 +487,2342 @@ object MutualFundCasParser : CasTextParser {
     override fun detectionConfidence(text: String): Double {
         val upper = text.uppercase()
         var score = 0.0
-        if ("CONSOLIDATED ACCOUNT STATEMENT" in upper) score += 0.3
-        if ("CAMS" in upper || "KFINTECH" in upper || "MFCENTRAL" in upper || "MF CENTRAL" in upper) score += 0.3
+        if ("CONSOLIDATED ACCOUNT STATEMENT" in upper ||
+            "CONSOLIDATED ACCOUNT SUMMARY" in upper
+        ) score += 0.3
+        if ("CAMS" in upper || "KFINTECH" in upper || "KFIN TECHNOLOGIES" in upper ||
+            "MFCENTRAL" in upper || "MF CENTRAL" in upper
+        ) score += 0.3
         if ("FOLIO" in upper) score += 0.2
         if ("OPENING UNIT BALANCE" in upper || "CLOSING UNIT BALANCE" in upper) score += 0.2
         return score.coerceAtMost(1.0)
     }
 
-    private val folioPattern = Regex(
-        """(?i)Folio\s*(?:No\.?|Number)?\s*[:\-]?\s*([0-9A-Za-z][0-9A-Za-z/\-]*(?:\s*/\s*[0-9A-Za-z]+)?)""",
+    private enum class Col { AMOUNT, UNITS, NAV, BALANCE, CHARGES }
+    private enum class SummaryCol { UNITS, NAV, VALUE, COST }
+
+    // A structural figure, including space-grouped Indian grouping
+    // ("1 000.000", "1 00 000.00") as a single capture.
+    private val casNumber =
+        """\(?[+-]?(?:\d{1,2}(?: \d{2})* \d{3}|\d[\d,]*)(?:\.\d+)?\)?-?"""
+    private val folioLabelPattern = Regex(
+        """(?i)\bFolio\s*(?:No\.?|Number)?\s*(?:[:\-]\s*|\s+)(.*)$""",
     )
     private val schemeLabelPattern = Regex("""(?i)^Scheme(?:\s+Name)?\s*[:\-]\s*(.+)$""")
     private val dateStartPattern = Regex("""^\s*($DATE_TOKEN)\b""")
-    private val numericToken = Regex("""^\(?-?[\d,]+(?:\.\d+)?\)?$""")
+    private val numericToken = Regex(
+        """^\(?(?:₹|Rs\.?|INR)?[+-]?[\d,]+(?:\.\d+)?\)?-?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val dashToken = Regex("""^[-–—]{1,3}$""")
+    private val openingPattern = Regex(
+        """(?i)Opening\s+(?:Unit\s+)?Balance\s*[:\-]?\s*($casNumber)""",
+    )
+    private val closingPattern = Regex(
+        """(?i)Closing\s+(?:Unit\s+)?Balance\s*[:\-]?\s*($casNumber)""",
+    )
+    private val navPattern = Regex(
+        """(?i)\bNAV\s*(?:(?:as\s+)?on\s+($DATE_TOKEN))?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*""" +
+            """($casNumber)(?:\s*\(\s*($DATE_TOKEN)\s*\))?""",
+    )
+    private val valuationPattern = Regex(
+        """(?i)(?:Valuation|Market\s+Value|Current\s+Value|Closing\s+Value)\s*""" +
+            """(?:(?:as\s+)?on\s+($DATE_TOKEN))?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*""" +
+            """($casNumber)""",
+    )
+    private val costPattern = Regex(
+        """(?i)(?:Total\s+Cost(?:\s+Value)?|Cost\s+Value|Acquisition\s+Cost)\s*""" +
+            """(?:(?:as\s+)?on\s+(?:$DATE_TOKEN))?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*""" +
+            """($casNumber)""",
+    )
+    private val avgCostPattern = Regex(
+        """(?i)(?:Average\s+Cost|Avg\.?\s+(?:Cost|NAV)|Average\s+NAV)\s*[:\-]?\s*""" +
+            """(?:INR|Rs\.?|₹)?\s*($casNumber)""",
+    )
+    private val noTxnPattern = Regex(
+        """(?i)No\s+Transactions?\s+during\s+this\s+statement\s+period""",
+    )
+    private val pagePattern = Regex("""(?i)^Page\s*\d+\s*(?:of|/)\s*\d+$""")
+    private val totalLinePattern = Regex(
+        """(?i)^(?:grand\s+|portfolio\s+|folio\s+|sub\s*-?\s*)?total\b""",
+    )
+    private val amcPattern = Regex(
+        """(?i)^.+\b(?:Mutual\s+Fund|Fund\s+House|Asset\s+Management(?:\s+Company)?(?:\s+Ltd\.?)?)\s*$""",
+    )
 
-    private data class CasTxRow(
+    private class CasTxRow(
         val dateText: String,
-        val description: String,
-        val amountText: String,
-        val unitsText: String,
-        val navText: String,
-        val balanceText: String,
+        var description: String,
+        val slots: Map<Col, String?>,
+        var rawLine: String,
+        val lineNumber: Int,
+        val columnWarning: String? = null,
+        var boilerplateBefore: Boolean = false,
+        val orderUsed: List<Col>? = null,
+    ) {
+        fun slot(col: Col): String? = slots[col]
+        fun signature(): String = listOf(
+            dateText, description.lowercase().replace(Regex("""\s+"""), " "),
+            slot(Col.AMOUNT), slot(Col.UNITS), slot(Col.NAV), slot(Col.BALANCE),
+        ).joinToString("|")
+    }
+
+    /** Printed table header -> column order, or null when not a header. */
+    private fun parseColumnHeader(line: String): List<Col>? {
+        val lower = line.lowercase()
+            .replace(Regex("""\(\s*(?:inr|rs\.?|₹)\s*\)"""), " ")
+        if (!Regex("""\bdate\b""").containsMatchIn(lower)) return null
+        if (!Regex("""\b(?:transaction|description|narration|particulars)\b""")
+                .containsMatchIn(lower)
+        ) return null
+        val found = mutableListOf<Pair<Int, Col>>()
+        fun add(pattern: String, col: Col) {
+            Regex(pattern).find(lower)?.let { found += it.range.first to col }
+        }
+        add("""\bamount\b""", Col.AMOUNT)
+        // "Balance Units" / "Unit Balance" is the balance column, not units.
+        val withoutBalanceUnits = lower
+            .replace(Regex("""\bbalance\s+units?\b"""), "balance")
+            .replace(Regex("""\bunits?\s+balance\b"""), "balance")
+        Regex("""\bunits?\b""").find(withoutBalanceUnits)?.let {
+            found += it.range.first to Col.UNITS
+        }
+        add("""\b(?:nav|price)\b""", Col.NAV)
+        add("""\bbalance\b""", Col.BALANCE)
+        add("""\b(?:stamp\s+duty|charges?)\b""", Col.CHARGES)
+        val cols = found.sortedBy { it.first }.map { it.second }.distinct()
+        // A usable header names amount + units + at least one of NAV/balance.
+        if (Col.AMOUNT !in cols || Col.UNITS !in cols ||
+            (Col.NAV !in cols && Col.BALANCE !in cols)
+        ) return null
+        return cols
+    }
+
+    private fun isHeaderFragment(line: String): Boolean {
+        val lower = line.lowercase()
+        val keywords = listOf(
+            "date", "transaction", "description", "narration", "amount",
+            "units", "unit", "nav", "price", "balance", "inr", "rs",
+        )
+        return keywords.count { Regex("""\b$it\b""").containsMatchIn(lower) } >= 2 &&
+            !dateStartPattern.containsMatchIn(line) &&
+            line.split(Regex("""\s+""")).none { numericToken.matches(it) }
+    }
+
+    /** Summary-table header (no date/transaction/amount): units/NAV/value/cost. */
+    private fun parseSummaryHeader(line: String): List<SummaryCol>? {
+        val lower = line.lowercase()
+            .replace(Regex("""\(\s*(?:inr|rs\.?|₹)\s*\)"""), " ")
+        if (Regex("""\b(?:date|transaction|description|narration|amount)\b""")
+                .containsMatchIn(lower)
+        ) return null
+        val found = mutableListOf<Pair<Int, SummaryCol>>()
+        fun add(pattern: String, col: SummaryCol) {
+            Regex(pattern).find(lower)?.let { found += it.range.first to col }
+        }
+        add("""\b(?:closing\s+)?(?:units?|balance)\b""", SummaryCol.UNITS)
+        add("""\b(?:nav|price)\b""", SummaryCol.NAV)
+        add("""\b(?:valuation|market\s+value|current\s+value|value)\b""", SummaryCol.VALUE)
+        add("""\b(?:total\s+cost|cost\s+value|cost)\b""", SummaryCol.COST)
+        val cols = found.sortedBy { it.first }.map { it.second }.distinct()
+        return if (SummaryCol.UNITS in cols && SummaryCol.VALUE in cols) cols else null
+    }
+
+    private fun isBoilerplate(line: String): Boolean {
+        val lower = line.lowercase().trim()
+        if (line == "\u0001") return true
+        if (pagePattern.matches(line)) return true
+        if (lower in setOf(
+            "consolidated account statement", "consolidated account summary",
+            "statement of account", "soa holdings", "demat holdings",
+            "soa holdings demat holdings", "demat holdings soa holdings",
+        )) return true
+        if (Regex("""^-*\s*no\b.*\bfolios?\s+found\s*-*$""").matches(lower)) return true
+        if (Regex("""^(?:\(\s*(?:inr|rs\.?|₹)\s*\)\s*|(?:inr|rs\.?|₹)\s*)+$""")
+                .matches(lower)
+        ) return true
+        val prefixes = listOf(
+            "this is a system generated", "this is a computer generated",
+            "system generated statement", "computer generated statement",
+            "powered by mfcentral", "disclaimer", "for any query",
+            "please verify", "generated on", "note:", "notes:",
+            "computer age management services", "kfin technologies",
+            "kfintech", "cams investor services",
+        )
+        if (prefixes.any { lower.startsWith(it) }) return true
+        if (Regex("""(?i)^(?:e-?mail|website|web|phone|tel|mobile)\s*[:\-]""")
+                .containsMatchIn(line)
+        ) return true
+        if (Regex("""(?i)^mfcentral(?:detailcas|cassummary)""").containsMatchIn(line)) {
+            return true
+        }
+        return false
+    }
+
+    private fun decimalPlaces(token: String): Int =
+        token.trim('(', ')').substringAfter('.', "").trimEnd('-').length
+
+    /**
+     * Merge spaced accounting parentheses and space-grouped Indian
+     * figures ("1 00 000.00", "50 000.00", "1 000.000") into single
+     * tokens. Indian grouping: first group 1-2 digits, optional
+     * 2-digit middle groups, final 3-digit group (decimal allowed).
+     * The merge is greedy, so callers that can arbitrate by
+     * arithmetic should also try the unmerged tokens (narration
+     * numbers like "12 34" before a 567.890 amount must not merge).
+     */
+    private fun regroupTokens(tokens: List<String>): List<String> {
+        val regrouped = mutableListOf<String>()
+        var j = 0
+        while (j < tokens.size) {
+            val token = tokens[j]
+            when {
+                token == "(" && j + 2 < tokens.size &&
+                    numericToken.matches(tokens[j + 1]) && tokens[j + 2] == ")" -> {
+                    regrouped += "(" + tokens[j + 1] + ")"
+                    j += 3
+                }
+                token == "(" && j + 1 < tokens.size &&
+                    numericToken.matches(tokens[j + 1]) &&
+                    tokens[j + 1].endsWith(")") -> {
+                    regrouped += "(" + tokens[j + 1]
+                    j += 2
+                }
+                Regex("""^\d{1,2}$""").matches(token) -> {
+                    var k = j + 1
+                    while (k < tokens.size &&
+                        Regex("""^\d{2}$""").matches(tokens[k])
+                    ) k++
+                    val last = tokens.getOrNull(k)
+                    if (last != null &&
+                        Regex("""^\d{3}(?:\.\d+)?$""").matches(last) &&
+                        (k + 1 >= tokens.size ||
+                            numericToken.matches(tokens[k + 1]) ||
+                            dashToken.matches(tokens[k + 1]))
+                    ) {
+                        regrouped += tokens.subList(j, k + 1).joinToString("")
+                        j = k + 1
+                    } else {
+                        regrouped += token
+                        j++
+                    }
+                }
+                else -> {
+                    regrouped += token
+                    j++
+                }
+            }
+        }
+        return regrouped
+    }
+
+    /** Penalty for a slot assignment; lower is more consistent. */
+    private fun slotScore(
+        slots: Map<Col, String?>,
+        runningBalance: BigDecimal?,
+    ): Double {
+        fun value(col: Col): BigDecimal? =
+            slots[col]?.let(::parseCasDecimal)?.abs()
+        val amount = value(Col.AMOUNT)
+        val units = value(Col.UNITS)
+        val nav = value(Col.NAV)
+        val balance = slots[Col.BALANCE]?.let(::parseCasDecimal)
+        var penalty = 0.0
+        if (amount != null && units != null && nav != null &&
+            amount.signum() > 0 && units.signum() > 0 && nav.signum() > 0
+        ) {
+            penalty += amount.subtract(units.multiply(nav)).abs()
+                .divide(amount, 6, RoundingMode.HALF_UP).toDouble()
+                .coerceAtMost(2.0)
+        }
+        if (amount != null && amount.signum() == 0 &&
+            (units?.signum() ?: 0) > 0
+        ) penalty += 0.5
+        val expectedDp = mapOf(Col.AMOUNT to 2, Col.UNITS to 3, Col.NAV to 4)
+        for ((col, dp) in expectedDp) {
+            val token = slots[col] ?: continue
+            if (decimalPlaces(token) != dp) penalty += 0.01
+        }
+        if (runningBalance != null && balance != null && units != null) {
+            val deltaIn = runningBalance.add(units).subtract(balance).abs()
+            val deltaOut = runningBalance.subtract(units).subtract(balance).abs()
+            if (minOf(deltaIn, deltaOut) > BigDecimal("0.005")) penalty += 0.05
+        }
+        return penalty
+    }
+
+    /**
+     * Split a dated line into description + trailing numeric slots.
+     * [order] is the printed header order when known; otherwise the
+     * default Amount/Units/NAV/Balance is assumed and then challenged
+     * by arithmetic + decimal shape + balance continuity, because some
+     * registrar layouts print Units/NAV/Amount. A printed header is
+     * challengeable too (PDF extraction scrambles header order), but
+     * only when arithmetic AND balance continuity uniquely prove a
+     * permutation. Balance mismatch alone never remaps a row whose
+     * product and decimal shape already fit: that warns instead.
+     */
+    private fun parseTxRow(
+        line: String,
+        lineNumber: Int,
+        order: List<Col>?,
+        runningBalance: BigDecimal?,
+    ): CasTxRow? {
+        val dateMatch = dateStartPattern.find(line) ?: return null
+        val rest = line.substring(dateMatch.range.last + 1).trim()
+        if (rest.isEmpty()) return null
+        var tokens = rest.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        // Merge a detached currency token into the number after it
+        // ("₹ 5,000.00"). A detached sign is NOT merged: "Purchase -
+        // 5,000.00" uses the dash as a separator, not a minus.
+        val merged = mutableListOf<String>()
+        var i = 0
+        while (i < tokens.size) {
+            val token = tokens[i]
+            if (Regex("""(?i)^(₹|rs\.?|inr)$""").matches(token) &&
+                i + 1 < tokens.size && numericToken.matches(tokens[i + 1])
+            ) {
+                merged += token + tokens[i + 1]
+                i += 2
+            } else {
+                merged += token
+                i++
+            }
+        }
+        tokens = merged
+        val regrouped = regroupTokens(tokens)
+        val attempt = parseTxTokens(
+            regrouped, dateMatch.groupValues[1], line, lineNumber,
+            order, runningBalance,
+        )
+        if (regrouped == tokens) return attempt
+        // Greedy regrouping may have swallowed narration numbers into
+        // the amount; arithmetic/balance arbitrate between readings.
+        val plain = parseTxTokens(
+            tokens, dateMatch.groupValues[1], line, lineNumber,
+            order, runningBalance,
+        ) ?: return attempt
+        if (attempt == null) return plain
+        val regroupedScore = slotScore(attempt.slots, runningBalance)
+        val plainScore = slotScore(plain.slots, runningBalance)
+        return if (plainScore < regroupedScore - 0.02) plain else attempt
+    }
+
+    private fun parseTxTokens(
+        tokens: List<String>,
+        dateText: String,
+        line: String,
+        lineNumber: Int,
+        order: List<Col>?,
+        runningBalance: BigDecimal?,
+    ): CasTxRow? {
+        // Trailing numeric/dash slots are the columns. Dash = printed
+        // "no value" (IDCW payout units, bonus amount, stamp-duty NAV).
+        var split = tokens.size
+        val trailing = mutableListOf<String>()
+        while (split > 0 && trailing.size < 5) {
+            val token = tokens[split - 1]
+            if (numericToken.matches(token) || dashToken.matches(token)) {
+                trailing.add(0, token)
+                split--
+            } else {
+                break
+            }
+        }
+        if (trailing.size < 3) return null
+        if (trailing.all { dashToken.matches(it) }) return null
+        val description = tokens.take(split).joinToString(" ")
+            .trim(' ', '-', ':', ',')
+        var effectiveOrder = order ?: listOf(Col.AMOUNT, Col.UNITS, Col.NAV, Col.BALANCE)
+        if (order == null && trailing.size == 5) {
+            // Unlabelled fifth column between amount and units is the
+            // stamp-duty/charges column some layouts print; accept it
+            // only when amount ~ units x NAV and charges are small.
+            val amount = parseCasDecimal(trailing[0])?.abs()
+            val charges = parseCasDecimal(trailing[1])?.abs()
+            val units = parseCasDecimal(trailing[2])?.abs()
+            val nav = parseCasDecimal(trailing[3])?.abs()
+            if (amount != null && charges != null && units != null && nav != null &&
+                amount.signum() > 0 &&
+                amount.subtract(units.multiply(nav)).abs() <=
+                maxOf(BigDecimal("2.00"), amount.multiply(BigDecimal("0.02"))) &&
+                charges <= amount.multiply(BigDecimal("0.05"))
+            ) {
+                effectiveOrder = listOf(
+                    Col.AMOUNT, Col.CHARGES, Col.UNITS, Col.NAV, Col.BALANCE,
+                )
+            }
+        }
+        // More trailing numbers than columns: the extras belong to the
+        // narration (instalment numbers, rates), keep the last ones.
+        val slotTokens = if (trailing.size > effectiveOrder.size) {
+            trailing.takeLast(effectiveOrder.size)
+        } else {
+            trailing
+        }
+        val descWithExtras = if (trailing.size > effectiveOrder.size) {
+            (tokens.take(split) + trailing.dropLast(effectiveOrder.size))
+                .joinToString(" ").trim(' ', '-', ':', ',')
+        } else {
+            description
+        }
+        var columnWarning: String? = null
+        val slots: MutableMap<Col, String?>
+        if (order != null && slotTokens.size < effectiveOrder.size &&
+            slotTokens.size >= 3
+        ) {
+            // Fewer numbers than the printed header has columns (a dash
+            // column lost in extraction): arbitrate which column is
+            // missing by arithmetic/balance/shape instead of shifting
+            // the balance into NAV by position.
+            val candidates = effectiveOrder.indices.map { drop ->
+                val cols = effectiveOrder.filterIndexed { index, _ -> index != drop }
+                val map = mutableMapOf<Col, String?>()
+                cols.forEachIndexed { index, col ->
+                    map[col] = slotTokens.getOrNull(index)
+                        ?.takeUnless { dashToken.matches(it) }
+                }
+                // Only single-column drops are arbitrated; a row short
+                // by more than one column keeps leading mapping below.
+                if (cols.size == slotTokens.size) map else null
+            }.filterNotNull()
+            val scored = candidates
+                .map { it to slotScore(it, runningBalance) }
+                .sortedBy { it.second }
+            val leading = mutableMapOf<Col, String?>()
+            effectiveOrder.forEachIndexed { index, col ->
+                leading[col] = slotTokens.getOrNull(index)
+                    ?.takeUnless { dashToken.matches(it) }
+            }
+            val best = scored.firstOrNull()
+            if (best != null && best.first != leading &&
+                best.second < slotScore(leading, runningBalance) - 0.02 &&
+                (scored.size < 2 || scored[1].second - best.second >= 0.005)
+            ) {
+                slots = best.first
+                columnWarning = "Row has fewer numeric columns than the printed " +
+                    "header; missing column inferred by arithmetic/balance " +
+                    "check - verify in review"
+            } else {
+                slots = leading
+            }
+        } else {
+            slots = mutableMapOf()
+            effectiveOrder.forEachIndexed { index, col ->
+                slots[col] = slotTokens.getOrNull(index)
+                    ?.takeUnless { dashToken.matches(it) }
+            }
+        }
+        // Challenge Amount/Units/NAV assignment. With no header the
+        // default order is challenged on product/shape/balance; with
+        // a header, only arithmetic+balance together can overrule it.
+        val threeCols = listOf(Col.AMOUNT, Col.UNITS, Col.NAV)
+        val threeTokens = threeCols.map { slots[it] }
+        if (threeTokens.all { it != null } &&
+            effectiveOrder.containsAll(threeCols)
+        ) {
+            val remapped = challengeColumnOrder(
+                threeTokens.filterNotNull(), runningBalance, slots,
+                headerOrder = order != null,
+            )
+            if (remapped != null) {
+                slots.putAll(remapped)
+                columnWarning = if (order != null) {
+                    "Printed column header order contradicts amount/units/NAV " +
+                        "arithmetic and balance continuity; columns reordered " +
+                        "by arithmetic/balance check - verify in review"
+                } else {
+                    "Amount/Units/NAV columns did not match the usual " +
+                        "order; reordered by arithmetic/balance check - verify in review"
+                }
+            }
+        }
+        return CasTxRow(
+            dateText = dateText,
+            description = descWithExtras,
+            slots = slots,
+            rawLine = line,
+            lineNumber = lineNumber,
+            columnWarning = columnWarning,
+            orderUsed = order,
+        )
+    }
+
+    /**
+     * Returns a corrected Amount/Units/NAV assignment when the
+     * assumed one is inconsistent and exactly one permutation is
+     * consistent (product, decimal shape, balance continuity).
+     * Null = keep assumed (either it already fits, or no unique fix
+     * exists - the row then warns instead of being guessed).
+     * [three] is in assumed Amount/Units/NAV order.
+     */
+    private fun challengeColumnOrder(
+        three: List<String>,
+        runningBalance: BigDecimal?,
+        slots: Map<Col, String?>,
+        headerOrder: Boolean,
+    ): Map<Col, String?>? {
+        val values = three.map { parseCasDecimal(it) }
+        if (values.any { it == null }) return null
+        val magnitudes = values.map { it!!.abs() }
+        // Degenerate rows (bonus 0 amount, IDCW 0 units) fit every
+        // permutation; never remap them.
+        if (magnitudes.any { it.signum() == 0 }) return null
+        val balance = slots[Col.BALANCE]?.let(::parseCasDecimal)
+        fun productError(perm: List<Int>): Double {
+            val amount = magnitudes[perm[0]]
+            val units = magnitudes[perm[1]]
+            val nav = magnitudes[perm[2]]
+            return amount.subtract(units.multiply(nav)).abs()
+                .divide(amount, 6, RoundingMode.HALF_UP).toDouble()
+        }
+        fun shapePenalty(perm: List<Int>): Double {
+            val expectedDp = listOf(2, 3, 4)
+            var penalty = 0.0
+            for (position in 0..2) {
+                if (decimalPlaces(three[perm[position]]) != expectedDp[position]) {
+                    penalty += 0.01
+                }
+            }
+            return penalty
+        }
+        fun balanceFits(perm: List<Int>): Boolean? {
+            if (runningBalance == null || balance == null) return null
+            val units = magnitudes[perm[1]]
+            val deltaIn = runningBalance.add(units).subtract(balance).abs()
+            val deltaOut = runningBalance.subtract(units).subtract(balance).abs()
+            return minOf(deltaIn, deltaOut) <= BigDecimal("0.005")
+        }
+        fun score(perm: List<Int>): Double {
+            var penalty = productError(perm) + shapePenalty(perm)
+            if (balanceFits(perm) == false) penalty += 0.05
+            return penalty
+        }
+        val assumed = listOf(0, 1, 2)
+        // Product and decimal shape already fit the assumed order:
+        // a balance mismatch alone must warn, never swap Units/NAV
+        // (the product is commutative, so balance is the only thing
+        // a swap would "fix" - by rewriting quantity and price).
+        if (productError(assumed) <= 0.02 && shapePenalty(assumed) == 0.0) {
+            return null
+        }
+        val permutations = listOf(
+            listOf(0, 1, 2), listOf(0, 2, 1), listOf(1, 0, 2),
+            listOf(1, 2, 0), listOf(2, 0, 1), listOf(2, 1, 0),
+        )
+        val scored = permutations.map { it to score(it) }.sortedBy { it.second }
+        val assumedScore = score(assumed)
+        val best = scored.first()
+        if (best.first == assumed) return null
+        if (headerOrder) {
+            // Overruling a printed header needs both proofs: product
+            // fits the permutation (and not the header), and balance
+            // continuity fits the permutation (and not the header).
+            if (productError(best.first) > 0.02) return null
+            if (productError(assumed) <= 0.02 &&
+                shapePenalty(assumed) <= shapePenalty(best.first)
+            ) return null
+            if (balanceFits(best.first) != true) return null
+            if (balanceFits(assumed) == true) return null
+        } else {
+            if (best.second > 0.02) return null
+            if (assumedScore - best.second < 0.02) return null
+        }
+        if (scored[1].second - best.second < 0.005) return null
+        return mapOf(
+            Col.AMOUNT to three[best.first[0]],
+            Col.UNITS to three[best.first[1]],
+            Col.NAV to three[best.first[2]],
+        )
+    }
+
+    private data class Classification(
+        val type: TxType?,
+        val warnings: List<String> = emptyList(),
+        val skipAsAdministrative: Boolean = false,
     )
 
     /**
-     * Fallback for rows the strict decimal pattern misses: integer
-     * amount/units/NAV ("Bonus 0 10 100", "Purchase 5,000 50 100.0000").
-     * Takes the last 4 (amount, units, NAV, balance) or last 3 numeric
-     * tokens, whichever is arithmetically sane, and only when the
-     * description carries a recognisable transaction verb - otherwise
-     * the row is reported as unrecognised instead of guessed.
+     * Narration classification with CAS-specific overrides on top of
+     * [mapTxType] (which is shared with broker CSVs and cannot see the
+     * signed units/amount). Ordering follows the oracle classifier:
+     * zero-unit tax/admin first, IDCW reinvestment before generic
+     * dividend, trade verbs before the scheme's IDCW option, merger /
+     * gift / transmission as transfers, direction of switch/STP from
+     * explicit in/out wording then signed units. Unknown stays null
+     * (NeedsReview); nothing is guessed.
      */
-    private fun fallbackTxRow(line: String): CasTxRow? {
-        val dateMatch = dateStartPattern.find(line) ?: return null
-        val rest = line.substring(dateMatch.range.last + 1).trim()
-        val tokens = rest.split(Regex("""\s+""")).filter { it.isNotEmpty() }
-        for (take in listOf(4, 3)) {
-            if (tokens.size <= take) continue
-            val numbers = tokens.takeLast(take)
-            if (!numbers.all { numericToken.matches(it) }) continue
-            val description = tokens.dropLast(take).joinToString(" ")
-            if (mapTxType(description) == null) continue
-            val amount = parseMagnitude(numbers[0]) ?: continue
-            val units = parseMagnitude(numbers[1]) ?: continue
-            val nav = parseDecimal(numbers[2]) ?: continue
-            val sane = amount.signum() == 0 || units.signum() == 0 ||
-                amount.subtract(units.multiply(nav)).abs() <=
-                maxOf(BigDecimal("2.00"), amount.multiply(BigDecimal("0.02")))
-            if (!sane) continue
-            return CasTxRow(
-                dateMatch.groupValues[1], description, numbers[0], numbers[1],
-                numbers[2], if (take == 4) numbers[3] else "",
-            )
+    private fun classifyCas(
+        description: String,
+        signedUnits: BigDecimal?,
+        signedAmount: BigDecimal?,
+    ): Classification {
+        val lower = description.lowercase()
+            .replace(Regex("""[\s_\-/()]+"""), " ")
+            .replace(Regex("""\s+"""), " ").trim()
+        val unitsZero = signedUnits == null || signedUnits.signum() == 0
+        val amountZero = signedAmount == null || signedAmount.signum() == 0
+        val hasOut = Regex("""\bout\b""").containsMatchIn(lower)
+        val isIdcw = "idcw" in lower || "dividend" in lower ||
+            "income distribution" in lower
+        val warnings = mutableListOf<String>()
+
+        // Administrative zero rows move no units and no money.
+        val administrative = listOf(
+            "sip cancelled", "sip canceled", "sipcancelled", "nominee",
+            "kyc", "mandate", "address updated", "change of address",
+            "change of bank", "bank mandate", "contact updated",
+            "email updated", "mobile updated", "registration of nominee",
+            "sip registration", "stp registration", "swp registration",
+            "registration of sip",
+        ).any { it in lower }
+        if (administrative && unitsZero && amountZero && !isIdcw) {
+            return Classification(null, skipAsAdministrative = true)
         }
-        return null
+        // Pledge/lien/earmark change encumbrance, not ownership.
+        if (listOf("pledge", "unpledge", "earmark", "lien").any { it in lower }) {
+            return if (unitsZero && amountZero) {
+                Classification(null, skipAsAdministrative = true)
+            } else {
+                Classification(
+                    null,
+                    listOf(
+                        "Pledge/lien/earmark row: ownership does not change; " +
+                            "classify manually or exclude in review",
+                    ),
+                )
+            }
+        }
+        // Cancelled/rejected/reversed rows: zero figures moved nothing;
+        // non-zero figures are the opposite leg of the named trade.
+        val reversalWording = listOf(
+            "reversal", "reversed", "rejection", "rejected", "dishonour",
+            "dishonor", "bounced", "cancellation", "cancelled", "canceled",
+        ).any { it in lower }
+        if (reversalWording && unitsZero && amountZero) {
+            return Classification(null, skipAsAdministrative = true)
+        }
+
+        var type = mapTxType(description)
+        // Transmission/gift with units moving is a transfer even when
+        // the narration names a nominee (mapTxType's administrative
+        // list would otherwise null it).
+        if (!unitsZero &&
+            ("transmission" in lower || Regex("""\bgift\b""").containsMatchIn(lower))
+        ) {
+            type = if (hasOut || (signedUnits?.signum() ?: 0) < 0) {
+                TxType.TRANSFER_OUT
+            } else {
+                TxType.TRANSFER_IN
+            }
+        }
+
+        // Bare switch/STP/systematic-transfer/lateral-shift: direction
+        // from signed units, then signed amount; never guessed.
+        val switchLike = "switch" in lower || Regex("""\bstp\b""").containsMatchIn(lower) ||
+            "systematic transfer" in lower || "lateral shift" in lower
+        if (switchLike && type !in setOf(TxType.SWITCH_IN, TxType.SWITCH_OUT) &&
+            "merger" !in lower && "amalgamation" !in lower
+        ) {
+            type = when {
+                hasOut -> TxType.SWITCH_OUT
+                Regex("""\bin\b""").containsMatchIn(lower) -> TxType.SWITCH_IN
+                (signedUnits?.signum() ?: 0) < 0 -> TxType.SWITCH_OUT
+                (signedUnits?.signum() ?: 0) > 0 -> TxType.SWITCH_IN
+                (signedAmount?.signum() ?: 0) < 0 -> TxType.SWITCH_OUT
+                (signedAmount?.signum() ?: 0) > 0 -> TxType.SWITCH_IN
+                else -> null
+            }
+            if (type != null) {
+                warnings += "Switch/STP direction inferred from signed units/amount " +
+                    "for narration '${maskPansInText(description.trim())}'; verify in review"
+            }
+        }
+        // Merger/gift/transmission direction: signed units beat a stray
+        // "out" inside the other scheme's name, and vice versa.
+        if (type in setOf(TxType.TRANSFER_IN, TxType.TRANSFER_OUT) &&
+            listOf("merger", "amalgamation", "gift", "transmission")
+                .any { it in lower }
+        ) {
+            val bySign = when {
+                (signedUnits?.signum() ?: 0) < 0 -> TxType.TRANSFER_OUT
+                (signedUnits?.signum() ?: 0) > 0 -> TxType.TRANSFER_IN
+                else -> null
+            }
+            if (bySign != null && bySign != type) {
+                warnings += "Transfer direction taken from signed units over " +
+                    "narration wording; verify in review"
+                type = bySign
+            }
+            if ("merger" in lower || "amalgamation" in lower) {
+                warnings += "Scheme merger leg imported as a transfer; " +
+                    "original cost/acquisition date carry over - verify in review"
+            } else {
+                warnings += "Gift/transmission leg: cost and acquisition date " +
+                    "belong to the previous owner - verify in review"
+            }
+        }
+        // Generic IDCW/dividend: units credited = reinvestment (a
+        // purchase leg), no units = payout income. Trade verbs already
+        // won inside mapTxType ("Redemption - IDCW Option").
+        if (isIdcw && type == TxType.DIVIDEND && !unitsZero) {
+            type = if ((signedUnits?.signum() ?: 0) > 0) {
+                warnings += "IDCW/dividend row credits units; imported as " +
+                    "reinvestment purchase - verify in review"
+                TxType.PURCHASE
+            } else {
+                warnings += "IDCW/dividend row has negative units; " +
+                    "classify manually in review"
+                null
+            }
+        }
+        // Standalone tax rows are charges whatever sign the registrar
+        // prints (TDS is often parenthesised). A tax word with units
+        // moving is not a standalone charge.
+        if (type == TxType.CHARGE && !unitsZero) {
+            warnings += "Tax/charge narration with units moving; " +
+                "classify manually in review"
+            type = null
+        }
+        // Bonus/split with negative units is a corporate-action
+        // reversal; direction cannot be represented, so review it.
+        if (type == TxType.CORPORATE_ACTION && (signedUnits?.signum() ?: 0) < 0) {
+            warnings += "Corporate-action row has negative units " +
+                "(reversal?); classify manually in review"
+            type = null
+        }
+        // Reversal wording / negative inflow: opposite leg, once.
+        val negativeInflow = (signedUnits?.signum() ?: 0) < 0 && type in setOf(
+            TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN, TxType.TRANSFER_IN,
+        )
+        if (reversalWording || negativeInflow) {
+            val flipped = type?.reversed()
+            when {
+                flipped != null -> {
+                    warnings += "Row is a reversal/cancellation/negative inflow; " +
+                        "imported as opposite leg ($type -> $flipped) - verify " +
+                        "it is not double-counted against the original in review"
+                    type = flipped
+                }
+                type != null -> {
+                    warnings += "Row has reversal wording/negative amount but no " +
+                        "reversible type; classify manually in review"
+                    type = null
+                }
+                else -> warnings +=
+                    "Bare reversal/cancellation with no named trade; " +
+                        "classify manually in review"
+            }
+        }
+        // A negative dividend/interest is a clawback, not income.
+        // (Negative charges stay charges: see above.)
+        if ((signedAmount?.signum() ?: 0) < 0 &&
+            type in setOf(TxType.DIVIDEND, TxType.INTEREST)
+        ) {
+            warnings += "Negative $type amount; classify manually in review"
+            type = null
+        }
+        // Zero-unit SIP/purchase with money but no units allotted is
+        // not a purchase lot; surface it instead of inventing units.
+        // IDCW reinvestment is the exception: the amount is known,
+        // units were simply not printed; keep the purchase leg with
+        // unknown quantity for review instead of dropping income.
+        if (unitsZero && !amountZero && type in setOf(TxType.PURCHASE, TxType.BUY)) {
+            if (isIdcw && ("reinvest" in lower || "re invest" in lower)) {
+                warnings += "IDCW reinvestment row with amount but no units " +
+                    "printed; quantity unknown - verify in review"
+            } else {
+                warnings += "Purchase/SIP row with amount but no units; " +
+                    "classify manually in review"
+                type = null
+            }
+        }
+        if (unitsZero && amountZero && type in setOf(TxType.PURCHASE, TxType.BUY)) {
+            warnings += "Zero-amount zero-unit purchase row; " +
+                "classify manually in review"
+            type = null
+        }
+        return Classification(type, warnings)
     }
-    private val txPattern = Regex(
-        """^\s*($DATE_TOKEN)\s+(.+?)\s+(\(?-?[\d,]+\.\d+\)?)\s+(\(?-?[\d,]+\.\d+\)?)\s+([\d,]+\.\d+)(?:\s+(\(?-?[\d,]+\.\d+\)?))?\s*$""",
-    )
-    private val closingPattern = Regex("""(?i)Closing\s+(?:Unit\s+)?Balance\s*[:\-]?\s*(\(?-?[\d,]+\.?\d*\)?)""")
-    private val navPattern = Regex(
-        """(?i)NAV\s*(?:on\s+($DATE_TOKEN))?\s*[:\-]?\s*(?:INR|Rs\.?)?\s*([\d,]+\.\d+)""",
-    )
-    private val valuationPattern = Regex(
-        """(?i)(?:Valuation|Market\s+Value|Current\s+Value)\s*(?:on\s+$DATE_TOKEN)?\s*[:\-]?\s*(?:INR|Rs\.?)?\s*([\d,]+\.\d+)""",
-    )
+
+    private fun isSchemeFragment(line: String): Boolean {
+        val lower = line.lowercase()
+        if (line.firstOrNull()?.isLowerCase() == true) return true
+        val starters = listOf(
+            "growth", "idcw", "dividend", "direct", "regular", "plan",
+            "option", "payout", "reinvestment", "bonus",
+        )
+        return starters.any { lower == it || lower.startsWith("$it ") || lower.startsWith("$it-") }
+    }
+
+    private fun looksLikeSchemeName(line: String): Boolean {
+        val lower = line.lowercase()
+        if (line.length > 140) return false
+        val words = listOf(
+            "fund", "plan", "growth", "idcw", "direct", "regular",
+            "index", "equity", "debt", "liquid", "flexi", "hybrid",
+            "elss", "etf", "fof", "option", "scheme",
+        )
+        return words.any { Regex("""\b$it\b""").containsMatchIn(lower) }
+    }
 
     override fun parse(text: String): ParseResult {
-        val detectedSource = detectSource(text)
-        val (periodStart, periodEnd) = parsePeriod(text)
-        val firstPanMasked = findMaskedPan(text)
+        val normalized = normalizeCasText(text)
+        val detectedSource = detectSource(normalized)
+        val (periodStart, periodEnd) = parsePeriod(normalized)
+        val firstPanMasked = firstHolderPanMasked(normalized)
         val warnings = mutableListOf<String>()
-        if (detectionConfidence(text) < 0.5) {
+        if (detectionConfidence(normalized) < 0.5) {
             warnings += "Statement does not clearly look like a CAMS/KFintech/MFCentral CAS; parsed best-effort"
         }
+        val isSummaryMarker = Regex(
+            """(?i)mfcentralcassummary|consolidated\s+account\s+summary|summary\s+cas""",
+        ).containsMatchIn(normalized)
 
         val transactions = mutableListOf<ParsedTransaction>()
         val holdings = mutableListOf<ParsedHolding>()
 
         // A CAS can cover more than one PAN (joint holders, family
-        // statements, merged downloads). Attribute each folio/scheme block
-        // to the nearest preceding PAN instead of stamping the first PAN
-        // on every row; ParseResult.panMasked stays the first PAN.
+        // statements, merged downloads). Attribute each folio/scheme
+        // block to the nearest preceding PAN; ParseResult.panMasked
+        // stays the first PAN.
         var currentPanMasked: String? = null
         var blockPanMasked: String? = null
         val pansSeen = linkedSetOf<String>()
         var folioMasked: String? = null
+        // Raw folio identity, compared internally only and never
+        // stored in output: two folios can share the same last four
+        // digits (same mask) yet be different accounts.
+        var folioRawKey: String? = null
+        val folioMaskByRawKey = mutableMapOf<String, String>()
         var schemeName: String? = null
         var schemeIsin: String? = null
+        var schemeStartLine: Int? = null
+        var openingUnits: BigDecimal? = null
         var closingUnits: BigDecimal? = null
         var lastBalance: BigDecimal? = null
+        var runningBalance: BigDecimal? = null
         var nav: BigDecimal? = null
         var navDate: LocalDate? = null
         var valuation: BigDecimal? = null
-        var schemeStartLine: Int? = null
-        var pendingSchemeName: String? = null
+        var valuationDate: LocalDate? = null
+        var costValue: BigDecimal? = null
+        var averageCost: BigDecimal? = null
+        var noTransactions = false
+        var blockSummaryRow = false
+        var inDematSection = false
+        var blockTxnCount = 0
+        var balanceMismatches = 0
+        var blockWarnings = mutableListOf<String>()
+        var pendingNameLines = mutableListOf<String>()
+        var columnOrder: List<Col>? = null
+        // A header already consumed by a previous scheme's rows is
+        // stale for the next folio/scheme/AMC block; an unconsumed
+        // header printed just before its scheme is kept.
+        var columnOrderUsed = false
+        var summaryOrder: List<SummaryCol>? = null
+        var pendingTx: CasTxRow? = null
+        var pendingDated: CasTxRow? = null
+        var lastTxSignature: String? = null
+        var boilerplateSinceTx = false
+        var blankSinceTx = false
+        var footerMode = false
+        var folioLabelPending = false
         var skippedRows = 0
         var unrecognisedTxLines = 0
 
+        fun resetBlock() {
+            openingUnits = null; closingUnits = null; lastBalance = null
+            runningBalance = null; nav = null; navDate = null
+            valuation = null; valuationDate = null; costValue = null
+            averageCost = null; noTransactions = false; blockSummaryRow = false
+            blockTxnCount = 0
+            balanceMismatches = 0; blockWarnings = mutableListOf()
+            lastTxSignature = null
+        }
+
         fun flushHolding() {
-            val quantity = (closingUnits ?: lastBalance)?.takeIf { it.signum() >= 0 }
-            if (schemeName != null || schemeIsin != null) {
-                if (quantity != null || valuation != null) {
+            val quantity = (closingUnits ?: lastBalance ?: openingUnits)
+                ?.takeIf { it.signum() >= 0 }
+            if (schemeName == null && schemeIsin == null &&
+                (openingUnits != null || closingUnits != null ||
+                    valuation != null || blockTxnCount > 0)
+            ) {
+                warnings += "Balance/valuation lines found without a scheme " +
+                    "header and not imported; verify the statement layout in review"
+            }
+            if ((schemeName != null || schemeIsin != null) &&
+                (quantity != null || valuation != null)
+            ) {
+                val opening = openingUnits
+                val closing = closingUnits
+                val running = runningBalance
+                holdings += ParsedHolding(
+                    source = detectedSource,
+                    sourceRow = schemeStartLine,
+                    instrument = InstrumentRef(
+                        isin = schemeIsin, name = schemeName, folioMasked = folioMasked,
+                    ),
+                    quantity = quantity,
+                    averageCost = averageCost ?: run {
+                        val cost = costValue
+                        if (cost != null && quantity != null && quantity.signum() > 0) {
+                            cost.divide(quantity, 4, RoundingMode.HALF_UP)
+                        } else {
+                            null
+                        }
+                    },
+                    price = nav,
+                    currentValue = valuation,
+                    asOfDate = valuationDate ?: navDate ?: periodEnd,
+                    panMasked = blockPanMasked ?: currentPanMasked,
+                    confidence = when {
+                        balanceMismatches > 0 -> 0.5
+                        // A misread ISIN mints a bogus instrument; never
+                        // promote it above the review threshold.
+                        schemeIsin != null && !isinCheckDigitValid(schemeIsin!!) -> 0.6
+                        blockSummaryRow -> 0.65
+                        closing != null && schemeIsin != null -> 0.9
+                        else -> 0.65
+                    },
+                    warnings = buildList {
+                        addAll(blockWarnings)
+                        if (blockSummaryRow) {
+                            add(
+                                "Summary holding (holdings-only for this scheme, " +
+                                    "even inside a mixed statement): imports as an " +
+                                    "opening lot with unknown purchase date/cost - " +
+                                    "verify in review",
+                            )
+                        }
+                        if (closing == null) {
+                            add(
+                                "Closing unit balance not found for this scheme; " +
+                                    "statement may be truncated or holdings-only - " +
+                                    "quantity taken from " +
+                                    if (lastBalance != null) {
+                                        "last transaction balance"
+                                    } else {
+                                        "opening balance"
+                                    },
+                            )
+                        }
+                        val last = lastBalance
+                        if (closing != null && last != null &&
+                            closing.subtract(last).abs() > BigDecimal("0.005")
+                        ) {
+                            add(
+                                "Closing unit balance ($closing) does not match the last " +
+                                    "transaction balance ($last); a transaction row may " +
+                                    "have been missed or misread - verify in review",
+                            )
+                        }
+                        if (closing != null && running != null && opening != null &&
+                            closing.subtract(running).abs() > BigDecimal("0.005")
+                        ) {
+                            add(
+                                "Opening balance plus transactions ($running) does not " +
+                                    "match closing unit balance ($closing); a row may " +
+                                    "have been missed, duplicated or misread - verify in review",
+                            )
+                        }
+                        if (closing != null && closing.signum() < 0) {
+                            add("Closing unit balance is negative; quantity treated as unknown")
+                        }
+                        if (opening != null && opening.signum() > 0) {
+                            add(
+                                if (blockTxnCount == 0) {
+                                    "Holdings-only scheme: opening/closing balance with " +
+                                        "no transactions in this statement; purchase date " +
+                                        "and cost are unknown - opening lot needs review"
+                                } else {
+                                    "Opening unit balance ($opening) predates the " +
+                                        "statement period; its purchase date and cost " +
+                                        "are unknown - opening lot needs review"
+                                },
+                            )
+                        }
+                        if (noTransactions && blockTxnCount > 0) {
+                            add(
+                                "Statement says no transactions in the period but " +
+                                    "transaction rows were read; verify in review",
+                            )
+                        }
+                        val value = valuation
+                        val navValue = nav
+                        if (closing != null && value != null && navValue != null &&
+                            closing.multiply(navValue).subtract(value).abs() >
+                            maxOf(BigDecimal("2.00"), value.abs().multiply(BigDecimal("0.01")))
+                        ) {
+                            add("Valuation does not match closing units x NAV; verify columns in review")
+                        }
+                        if (schemeIsin == null) {
+                            add("Scheme ISIN not found; identified by name/folio only - verify in review")
+                        }
+                    }.distinct(),
+                    rawFields = sanitizeRawFields(
+                        buildMap {
+                            opening?.let { put("openingUnits", it.toPlainString()) }
+                            closing?.let { put("closingUnits", it.toPlainString()) }
+                            lastBalance?.let { put("lastBalance", it.toPlainString()) }
+                            running?.let { put("computedBalance", it.toPlainString()) }
+                            navDate?.let { put("navDate", it.toString()) }
+                            valuationDate?.let { put("valuationDate", it.toString()) }
+                            costValue?.let { put("costValue", it.toPlainString()) }
+                            periodStart?.let { put("periodStart", it.toString()) }
+                            periodEnd?.let { put("periodEnd", it.toString()) }
+                            if (noTransactions) put("noTransactions", "true")
+                            // Downstream covered-by-transactions rules must
+                            // exempt opening lots (summary holdings and the
+                            // distinct opening holding below): transactions
+                            // in another folio/block do not explain them.
+                            put(
+                                "holdingKind",
+                                if (blockSummaryRow) "summary-opening" else "closing",
+                            )
+                            put("openingLot", blockSummaryRow.toString())
+                            if (balanceMismatches > 0) {
+                                put("balanceMismatches", balanceMismatches.toString())
+                            }
+                        },
+                    ),
+                )
+                // Opening balance predates the period: emit it as a
+                // distinct opening-lot holding, or the units are lost
+                // downstream (the closing snapshot is dropped as
+                // covered by transactions and rawFields.openingUnits
+                // is never consumed as a lot).
+                if (opening != null && opening.signum() > 0 &&
+                    blockTxnCount > 0 && !blockSummaryRow
+                ) {
                     holdings += ParsedHolding(
                         source = detectedSource,
                         sourceRow = schemeStartLine,
-                        instrument = InstrumentRef(isin = schemeIsin, name = schemeName, folioMasked = folioMasked),
-                        quantity = quantity,
-                        price = nav,
-                        currentValue = valuation,
-                        asOfDate = navDate ?: periodEnd,
+                        instrument = InstrumentRef(
+                            isin = schemeIsin, name = schemeName,
+                            folioMasked = folioMasked,
+                        ),
+                        quantity = opening,
+                        averageCost = null,
+                        price = null,
+                        currentValue = null,
+                        asOfDate = periodStart,
                         panMasked = blockPanMasked ?: currentPanMasked,
-                        confidence = if (closingUnits != null && schemeIsin != null) 0.9 else 0.65,
+                        confidence = when {
+                            balanceMismatches > 0 -> 0.5
+                            schemeIsin != null &&
+                                !isinCheckDigitValid(schemeIsin!!) -> 0.6
+                            else -> 0.65
+                        },
                         warnings = buildList {
-                            if (closingUnits == null) {
-                                add("Closing balance not found; quantity taken from last transaction balance")
-                            }
-                            val closing = closingUnits
-                            val last = lastBalance
-                            if (closing != null && last != null &&
-                                closing.subtract(last).abs() > BigDecimal("0.0015")
-                            ) {
+                            addAll(blockWarnings)
+                            add(
+                                "Opening lot: opening unit balance ($opening) " +
+                                    "predates the statement period; purchase " +
+                                    "date and cost are unknown - opening lot " +
+                                    "needs review",
+                            )
+                            if (schemeIsin == null) {
                                 add(
-                                    "Closing unit balance ($closing) does not match the last " +
-                                        "transaction balance ($last); a transaction row may " +
-                                        "have been missed or misread - verify in review",
+                                    "Scheme ISIN not found; identified by " +
+                                        "name/folio only - verify in review",
                                 )
                             }
-                            if (closing != null && closing.signum() < 0) {
-                                add("Closing unit balance is negative; quantity treated as unknown")
-                            }
-                            val value = valuation
-                            val navValue = nav
-                            if (closing != null && value != null && navValue != null &&
-                                closing.multiply(navValue).subtract(value).abs() >
-                                maxOf(BigDecimal("2.00"), value.multiply(BigDecimal("0.01")))
-                            ) {
-                                add("Valuation does not match closing units x NAV; verify columns in review")
-                            }
-                        },
+                        }.distinct(),
+                        rawFields = sanitizeRawFields(
+                            buildMap {
+                                put("holdingKind", "opening")
+                                put("openingLot", "true")
+                                put("openingUnits", opening.toPlainString())
+                                closing?.let {
+                                    put("closingUnits", it.toPlainString())
+                                }
+                                periodStart?.let {
+                                    put("periodStart", it.toString())
+                                }
+                                periodEnd?.let {
+                                    put("periodEnd", it.toString())
+                                }
+                            },
+                        ),
                     )
                 }
             }
-            closingUnits = null; lastBalance = null; nav = null; navDate = null; valuation = null
+            resetBlock()
         }
 
-        val lines = text.lines()
-        for ((index, rawLine) in lines.withIndex()) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
-            val lineNumber = index + 1
+        fun startScheme(name: String?, isin: String?, lineNumber: Int) {
+            // A column header consumed by the previous scheme must not
+            // poison this scheme's rows when its own header is absent.
+            if (columnOrderUsed &&
+                (schemeName != null || schemeIsin != null)
+            ) {
+                columnOrder = null
+                columnOrderUsed = false
+            }
+            schemeName = name
+            schemeIsin = isin
+            schemeStartLine = lineNumber
+            blockPanMasked = currentPanMasked
+            pendingNameLines = mutableListOf()
+            if (isin != null && !isinCheckDigitValid(isin)) {
+                blockWarnings += "ISIN $isin fails its check digit; it may have " +
+                    "been misread from the PDF - verify in review"
+            }
+            if (isin != null && !isin.startsWith("INF")) {
+                blockWarnings += "ISIN $isin is not a mutual-fund (INF) ISIN; " +
+                    "this may be a demat holding inside the CAS - verify in review"
+            }
+        }
 
-            // PAN header lines re-attribute following blocks. Transaction
-            // rows are not PAN carriers, so do not scan them.
-            if (!txPattern.matches(line)) {
-                findMaskedPan(line)?.let { found ->
-                    currentPanMasked = found
-                    pansSeen += found
+        // Finalise a buffered transaction row. Buffering exists so a
+        // wrapped narration continuation on the next line (possibly
+        // after a page header/footer) joins the description before
+        // classification, instead of being dropped or misread as a
+        // scheme name.
+        fun finalizeTx(row: CasTxRow) {
+            // Malformed digit grouping ("100,00") is neither Indian
+            // nor western: the magnitude cannot be trusted (100x
+            // error), so the value is unknown for review, not kept.
+            fun slotValue(col: Col): BigDecimal? {
+                val token = row.slot(col) ?: return null
+                if (hasMalformedGrouping(token)) return null
+                return parseCasDecimal(token)
+            }
+            val signedUnits = slotValue(Col.UNITS)
+            val signedAmount = slotValue(Col.AMOUNT)
+            val navRaw = slotValue(Col.NAV)
+            val balance = slotValue(Col.BALANCE)
+            val charges = slotValue(Col.CHARGES)?.abs()
+            // Cancelled/rejected/dishonoured trades never happened.
+            // They flip to the opposite leg ONLY when the printed
+            // balance proves units actually moved opposite to the
+            // named trade (e.g. a dishonoured SIP whose credit was
+            // reversed). Without balance proof - no balance column,
+            // unknown running balance, or unchanged balance - skip
+            // counted instead of inventing a disposal/acquisition.
+            val descLowerDead = row.description.lowercase()
+            val deadWording = listOf(
+                "cancelled", "canceled", "cancellation", "rejected",
+                "rejection", "dishonour", "dishonor", "bounced",
+            ).any { it in descLowerDead }
+            if (deadWording && (signedUnits?.signum() ?: 0) != 0) {
+                val namedType = mapTxType(row.description)
+                val namedDelta = when (namedType) {
+                    TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN,
+                    TxType.TRANSFER_IN, TxType.CORPORATE_ACTION,
+                    -> signedUnits!!.abs()
+                    TxType.REDEMPTION, TxType.SELL, TxType.SWITCH_OUT,
+                    TxType.TRANSFER_OUT,
+                    -> signedUnits!!.abs().negate()
+                    else -> null
                 }
-            }
-
-            schemeLabelPattern.find(line)?.let { match ->
-                pendingSchemeName = cleanSchemeName(match.groupValues[1])
-            }
-            if (!txPattern.matches(line)) folioPattern.find(line)?.let { match ->
-                // A new folio ends the previous scheme block.
-                if (folioMasked != null && maskAccountRef(match.groupValues[1]) != folioMasked) {
-                    flushHolding()
-                    schemeName = null; schemeIsin = null
+                val balanceDelta = if (balance != null && runningBalance != null) {
+                    balance.subtract(runningBalance)
+                } else {
+                    null
                 }
-                folioMasked = maskAccountRef(match.groupValues[1])
-                blockPanMasked = currentPanMasked
-            }
-
-            val isinInLine = ISIN_PATTERN.find(line)?.value?.uppercase()
-            val looksLikeScheme = isinInLine != null &&
-                !txPattern.matches(line) &&
-                !line.contains(Regex("""(?i)closing|opening|valuation"""))
-            if (looksLikeScheme && isinInLine != schemeIsin) {
-                flushHolding()
-                schemeIsin = isinInLine
-                // Scheme name may be on its own "Scheme:" line with the
-                // ISIN alone on the next; keep the pending name then.
-                schemeName = cleanSchemeName(line) ?: pendingSchemeName
-                pendingSchemeName = null
-                schemeStartLine = lineNumber
-                blockPanMasked = currentPanMasked
-                // A summary scheme line may carry closing/NAV/valuation
-                // on the same line; do not lose them to the continue.
-                closingPattern.find(line)?.let {
-                    closingUnits = parseDecimal(it.groupValues[1])
-                }
-                navPattern.find(line)?.let {
-                    nav = parseDecimal(it.groupValues[2])
-                    navDate = parseDate(it.groupValues[1].ifEmpty { null }) ?: navDate
-                }
-                valuationPattern.find(line)?.let {
-                    valuation = parseDecimal(it.groupValues[1])
-                }
-                continue
-            }
-
-            closingPattern.find(line)?.let {
-                closingUnits = parseDecimal(it.groupValues[1])
-            }
-            navPattern.find(line)?.let {
-                nav = parseDecimal(it.groupValues[2])
-                navDate = parseDate(it.groupValues[1].ifEmpty { null }) ?: navDate
-            }
-            valuationPattern.find(line)?.let {
-                valuation = parseDecimal(it.groupValues[1])
-            }
-
-            val txMatch = txPattern.find(line)
-            val txRow = if (txMatch != null) {
-                val (d, desc, amt, units, navT, bal) = txMatch.destructured
-                CasTxRow(d, desc, amt, units, navT, bal)
-            } else {
-                fallbackTxRow(line)
-            }
-            if (txRow == null) {
-                // A dated line with numbers/verbs that we cannot read is
-                // a dropped transaction until proven otherwise: count
-                // and warn instead of silently continuing.
-                val looksLikeTx = dateStartPattern.containsMatchIn(line) &&
-                    !line.contains(Regex("""(?i)opening|closing|valuation|period""")) &&
-                    line.split(Regex("""\s+""")).count { numericToken.matches(it) } >= 2
-                if (looksLikeTx) {
+                val provenOpposite = namedDelta != null && balanceDelta != null &&
+                    balanceDelta.add(namedDelta).abs() <= BigDecimal("0.005") &&
+                    balanceDelta.signum() != 0
+                if (!provenOpposite) {
                     skippedRows++
-                    unrecognisedTxLines++
-                    if (unrecognisedTxLines <= 10) {
-                        warnings += "Line $lineNumber: transaction-like row not recognised " +
-                            "and not imported: ${maskPansInText(line).take(120)}"
+                    warnings += "Line ${row.lineNumber}: cancelled/rejected/" +
+                        "dishonoured row skipped (no balance proof of an " +
+                        "opposite movement): " +
+                        maskPansInText(row.description.trim()).take(80)
+                    if (balance != null) {
+                        runningBalance = balance
+                        lastBalance = balance
+                    }
+                    return
+                }
+            }
+            val classification = classifyCas(row.description, signedUnits, signedAmount)
+            if (classification.skipAsAdministrative) {
+                skippedRows++
+                warnings += "Line ${row.lineNumber}: administrative row skipped " +
+                    "(cancelled/admin): " +
+                    maskPansInText(row.description.trim()).take(80)
+                return
+            }
+            val rowWarnings = classification.warnings.toMutableList()
+            row.columnWarning?.let { rowWarnings += it }
+            var type = classification.type
+            val unitsMagnitude = signedUnits?.abs()
+            val amountMagnitude = signedAmount?.abs()
+            // Merger/amalgamation direction follows the balance delta,
+            // not the magnitude sign of printed units: a merger-out
+            // leg printed with positive units is still a disposal.
+            // Without balance or signed-unit evidence (and no explicit
+            // in/out wording) direction is unknown, not guessed.
+            val descLowerMerger = row.description.lowercase()
+            if (("merger" in descLowerMerger || "amalgamation" in descLowerMerger) &&
+                type in setOf(TxType.TRANSFER_IN, TxType.TRANSFER_OUT, null)
+            ) {
+                val explicitDirection = Regex(
+                    """\b(?:switch|transfer|shift)\s+(?:in|out)\b""",
+                ).containsMatchIn(descLowerMerger)
+                val balanceDelta = if (balance != null && runningBalance != null) {
+                    balance.subtract(runningBalance)
+                } else {
+                    null
+                }
+                when {
+                    balanceDelta != null && balanceDelta.signum() != 0 -> {
+                        val byDelta = if (balanceDelta.signum() > 0) {
+                            TxType.TRANSFER_IN
+                        } else {
+                            TxType.TRANSFER_OUT
+                        }
+                        if (byDelta != type) {
+                            rowWarnings += "Merger leg direction taken from " +
+                                "balance movement ($runningBalance -> $balance); " +
+                                "verify in review"
+                            type = byDelta
+                        }
+                    }
+                    balanceDelta != null -> {
+                        rowWarnings += "Merger leg with unchanged balance; " +
+                            "direction unknown - classify manually in review"
+                        type = null
+                    }
+                    !explicitDirection && (signedUnits?.signum() ?: 0) >= 0 -> {
+                        rowWarnings += "Merger leg direction cannot be proven " +
+                            "from balance or signed units; classify manually " +
+                            "in review"
+                        type = null
                     }
                 }
-                continue
             }
-            val (dateText, description, amountText, unitsText, navText, balanceText) = txRow
-            val rowWarnings = mutableListOf<String>()
-            // Administrative zero rows (SIP cancelled, nominee/KYC
-            // updates) are not transactions; skip them counted.
-            val signedUnits = parseDecimal(unitsText)
-            val signedAmount = parseDecimal(amountText)
-            val descriptionLower = description.lowercase()
-            val administrative = listOf(
-                "sip cancelled", "sip canceled", "sipcancelled", "nominee",
-                "kyc", "mandate", "address updated",
-            ).any { it in descriptionLower }
-            if (administrative && (signedUnits?.signum() ?: 0) == 0 &&
-                (signedAmount?.signum() ?: 0) == 0
-            ) {
-                skippedRows++
-                warnings += "Line $lineNumber: administrative row skipped: " +
-                    maskPansInText(description.trim()).take(80)
-                continue
+            // Page-break duplicate print: identical row repeated after
+            // a header/footer, where the printed balance proves the
+            // units did not move again. Identical SIPs whose balance
+            // does move are kept (dedup downstream decides).
+            val deltaForType = when (type) {
+                TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN,
+                TxType.TRANSFER_IN, TxType.CORPORATE_ACTION,
+                -> unitsMagnitude
+                TxType.REDEMPTION, TxType.SELL, TxType.SWITCH_OUT,
+                TxType.TRANSFER_OUT,
+                -> unitsMagnitude?.negate()
+                else -> if (type == null) signedUnits else BigDecimal.ZERO
             }
-            var type = mapTxType(description)
-            // Bare "Switch"/"STP"/"Transfer" narrations get direction
-            // from the signed units, with a warning.
-            if (type == null && listOf("switch", "stp", "transfer").any { it in descriptionLower }) {
-                val out = (signedUnits?.signum() ?: 0) < 0
-                type = when {
-                    "transfer" in descriptionLower ->
-                        if (out) TxType.TRANSFER_OUT else TxType.TRANSFER_IN
-                    out -> TxType.SWITCH_OUT
-                    else -> TxType.SWITCH_IN
-                }
-                rowWarnings += "Direction inferred from signed units for narration " +
-                    "'${maskPansInText(description.trim())}'; verify in review"
+            val runningBefore = runningBalance
+            // Kept for review (preview dedup classifies it), but flagged
+            // and excluded from balance movement so it cannot cascade
+            // mismatch warnings into later rows.
+            val isDuplicatePrint = row.signature() == lastTxSignature &&
+                row.boilerplateBefore &&
+                unitsMagnitude != null && unitsMagnitude.signum() > 0 &&
+                balance != null && runningBefore != null &&
+                runningBefore.subtract(balance).abs() <= BigDecimal("0.005") &&
+                deltaForType != null && deltaForType.signum() != 0
+            if (isDuplicatePrint) {
+                rowWarnings += "Identical row repeated across a page break " +
+                    "with an unchanged balance; likely a duplicate print - " +
+                    "verify in review"
             }
-            // Reversal/rejection narrations and negative-unit inflow
-            // rows are the opposite leg, not a fresh purchase: a
-            // "Purchase Reversal (5,000) (50)" must not double-count.
-            val reversalWording = listOf(
-                "reversal", "reversed", "rejection", "rejected",
-                "dishonour", "dishonor", "bounced",
-            ).any { it in descriptionLower }
-            val negativeInflow = (signedUnits?.signum() ?: 0) < 0 && type in setOf(
-                TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN, TxType.TRANSFER_IN,
-            )
-            if (reversalWording || negativeInflow) {
-                val flipped = type?.reversed()
-                if (flipped != null) {
-                    rowWarnings += "Row is a reversal/negative inflow; imported as " +
-                        "opposite leg ($type -> $flipped) - verify in review"
-                    type = flipped
-                } else if (type != null) {
-                    rowWarnings += "Row has reversal wording/negative amount but no " +
-                        "reversible type; classify manually in review"
-                    type = null
-                }
+            // Some layouts print the ISIN inside the transaction row
+            // instead of (or as well as) a scheme header.
+            val descIsin = ISIN_PATTERN.find(row.description)?.value?.uppercase()
+            // Scheme-header identity wins: an ISIN inside the narration
+            // is usually the switch/merger TARGET scheme, and using it
+            // would land the disposal on the wrong scheme.
+            val instrumentIsin = schemeIsin ?: descIsin
+            if (descIsin != null && schemeIsin != null && descIsin != schemeIsin) {
+                rowWarnings += "Transaction narration ISIN $descIsin differs " +
+                    "from the scheme header ISIN $schemeIsin; scheme header " +
+                    "ISIN used - verify in review"
             }
-            // A negative dividend/charge is a clawback/refund, not income.
-            if ((signedAmount?.signum() ?: 0) < 0 &&
-                type in setOf(TxType.DIVIDEND, TxType.INTEREST, TxType.CHARGE)
-            ) {
-                rowWarnings += "Negative ${type} amount; classify manually in review"
-                type = null
+            if (instrumentIsin != null && !isinCheckDigitValid(instrumentIsin)) {
+                rowWarnings += "ISIN $instrumentIsin fails its check digit; " +
+                    "it may have been misread from the PDF - verify in review"
             }
-            if ("merger" in descriptionLower || "amalgamation" in descriptionLower) {
-                rowWarnings += "Scheme merger leg imported as a transfer; " +
-                    "original cost/acquisition date carry over - verify in review"
-            }
-            if (schemeIsin == null && schemeName == null) {
+            if (instrumentIsin == null && schemeName == null) {
                 rowWarnings += "Transaction found before any scheme header; instrument unknown"
             }
-            if (folioMasked == null) rowWarnings += "Folio not identified for this transaction"
-            lastBalance = parseDecimal(balanceText.ifEmpty { null }) ?: lastBalance
-            // Amount vs units x NAV sanity (stamp duty/STT/exit load
-            // explain small gaps; a large one means misread columns).
-            val amountMagnitude = parseMagnitude(amountText)
-            val unitsMagnitude = parseMagnitude(unitsText)
-            val navValue = parseDecimal(navText)
-            if (amountMagnitude != null && unitsMagnitude != null && navValue != null &&
-                amountMagnitude.signum() > 0 && unitsMagnitude.signum() > 0 &&
-                amountMagnitude.subtract(unitsMagnitude.multiply(navValue)).abs() >
-                maxOf(BigDecimal("2.00"), amountMagnitude.multiply(BigDecimal("0.02")))
+            if (folioMasked == null) {
+                rowWarnings += "Folio not identified for this transaction"
+            }
+            for (col in listOf(Col.AMOUNT, Col.UNITS, Col.NAV, Col.BALANCE)) {
+                val token = row.slot(col)
+                if (token != null && hasMalformedGrouping(token)) {
+                    rowWarnings += "Number '$token' has malformed digit grouping; " +
+                        "value may have been misread - verify in review"
+                }
+            }
+            // Balance reconciliation: opening + signed units must meet
+            // every printed balance. Resync to the printed balance so
+            // one bad row does not cascade, but count the mismatch.
+            var balanceMismatch = false
+            if (balance != null) {
+                if (runningBefore != null && deltaForType != null &&
+                    !isDuplicatePrint
+                ) {
+                    val expected = runningBefore.add(deltaForType)
+                    if (expected.subtract(balance).abs() > BigDecimal("0.005")) {
+                        balanceMismatch = true
+                        balanceMismatches++
+                        rowWarnings += "Balance check failed: previous balance " +
+                            "$runningBefore plus this row's units gives $expected, " +
+                            "statement prints $balance; a row may be missing, " +
+                            "duplicated or misread - verify in review"
+                    }
+                }
+                runningBalance = balance
+                lastBalance = balance
+            } else if (runningBefore != null && deltaForType != null) {
+                runningBalance = runningBefore.add(deltaForType)
+            }
+            // Amount vs units x NAV (stamp duty/STT/exit load and IDCW
+            // reinvestment net of TDS explain small gaps; a large one
+            // means misread columns).
+            val navMagnitude = navRaw?.abs()
+            var arithmeticMismatch = false
+            if (amountMagnitude != null && unitsMagnitude != null &&
+                navMagnitude != null && amountMagnitude.signum() > 0 &&
+                unitsMagnitude.signum() > 0 &&
+                type !in setOf(
+                    TxType.DIVIDEND, TxType.CHARGE, TxType.INTEREST,
+                    TxType.CORPORATE_ACTION,
+                )
             ) {
-                rowWarnings += "Amount does not match units x NAV beyond charges/rounding; verify columns in review"
+                val tolerance = maxOf(
+                    BigDecimal("2.00"),
+                    amountMagnitude.multiply(
+                        if ("tds" in row.description.lowercase()) {
+                            BigDecimal("0.15")
+                        } else {
+                            BigDecimal("0.02")
+                        },
+                    ),
+                )
+                if (amountMagnitude.subtract(unitsMagnitude.multiply(navMagnitude))
+                        .abs() > tolerance
+                ) {
+                    arithmeticMismatch = true
+                    rowWarnings += "Amount does not match units x NAV beyond " +
+                        "charges/rounding; verify columns in review"
+                }
             }
-            // IDCW payout / TDS / stamp-duty rows print 0.000 units: that
-            // is "no units move", i.e. quantity unknown/not-applicable
-            // (null), not a zero-unit transaction.
-            val units = parseMagnitude(unitsText)?.takeUnless {
-                it.signum() == 0 && type in setOf(TxType.DIVIDEND, TxType.CHARGE, TxType.INTEREST)
+            if (navRaw != null && navRaw.signum() == 0 &&
+                type !in setOf(TxType.DIVIDEND, TxType.CHARGE, TxType.INTEREST)
+            ) {
+                rowWarnings += "NAV is zero on this row; price treated as unknown"
             }
+            if (navRaw != null && navRaw.signum() < 0) {
+                rowWarnings += "NAV printed negative/parenthesised; " +
+                    "magnitude used - verify in review"
+            }
+            // Sign contradiction: inflow narration with a parenthesised
+            // (negative) amount but positive units. Balance movement
+            // decides the leg; the contradiction must not pass silently.
+            var signContradiction = false
+            if (type in setOf(
+                    TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN,
+                    TxType.TRANSFER_IN,
+                ) && (signedAmount?.signum() ?: 0) < 0 &&
+                (signedUnits?.signum() ?: 0) > 0
+            ) {
+                signContradiction = true
+                rowWarnings += "Sign contradiction: amount is " +
+                    "parenthesised/negative but units are positive on an " +
+                    "inflow row; verify in review"
+            }
+            val tradeDate = parseCasDate(row.dateText, periodEnd)
+            var dateOutsidePeriod = false
+            if (tradeDate != null && periodStart != null && tradeDate < periodStart) {
+                dateOutsidePeriod = true
+                rowWarnings += "Transaction date $tradeDate is before the statement " +
+                    "period start $periodStart; verify in review"
+            }
+            if (tradeDate != null && periodEnd != null && tradeDate > periodEnd) {
+                dateOutsidePeriod = true
+                rowWarnings += "Transaction date $tradeDate is after the statement " +
+                    "period end $periodEnd; verify in review"
+            }
+            // IDCW payout / TDS / stamp-duty rows print 0.000 or dash
+            // units: quantity is not-applicable (null), not zero.
+            val units = unitsMagnitude?.takeUnless {
+                it.signum() == 0 && type in setOf(
+                    TxType.DIVIDEND, TxType.CHARGE, TxType.INTEREST,
+                )
+            }
+            blockTxnCount++
+            lastTxSignature = row.signature()
             transactions += finishRow(
                 ParsedTransaction(
                     source = detectedSource,
-                    sourceRow = lineNumber,
-                    instrument = InstrumentRef(isin = schemeIsin, name = schemeName, folioMasked = folioMasked),
+                    sourceRow = row.lineNumber,
+                    instrument = InstrumentRef(
+                        isin = instrumentIsin, name = schemeName, folioMasked = folioMasked,
+                    ),
                     type = when (type) {
                         TxType.BUY -> TxType.PURCHASE
                         TxType.SELL -> TxType.REDEMPTION
                         else -> type
                     },
-                    rawType = description.trim(),
-                    tradeDate = parseDate(dateText),
+                    rawType = row.description.trim().ifEmpty { null },
+                    tradeDate = tradeDate,
                     quantity = units,
-                    price = parseDecimal(navText),
-                    amount = parseMagnitude(amountText),
+                    price = navMagnitude?.takeIf { it.signum() > 0 },
+                    amount = amountMagnitude,
+                    charges = charges,
                     currency = "INR",
                     panMasked = blockPanMasked ?: currentPanMasked,
-                    confidence = if (schemeIsin != null && type != null) 0.9 else 0.6,
+                    confidence = when {
+                        balanceMismatch || arithmeticMismatch ||
+                            row.columnWarning != null -> 0.5
+                        // Bad ISIN / zero amount on a money row must not
+                        // sit above the review threshold.
+                        instrumentIsin != null &&
+                            !isinCheckDigitValid(instrumentIsin) -> 0.6
+                        amountMagnitude?.signum() == 0 && type in setOf(
+                            TxType.PURCHASE, TxType.BUY, TxType.REDEMPTION,
+                            TxType.SELL, TxType.DIVIDEND, TxType.INTEREST,
+                            TxType.SWITCH_IN, TxType.SWITCH_OUT,
+                        ) -> 0.6
+                        // Material warnings (inferred direction, reversal
+                        // flip, sign contradiction, out-of-period date,
+                        // malformed grouping) cap confidence so review
+                        // sorting cannot bury the row.
+                        signContradiction || dateOutsidePeriod ||
+                            rowWarnings.isNotEmpty() -> 0.65
+                        instrumentIsin != null && type != null -> 0.9
+                        else -> 0.6
+                    },
                     warnings = rowWarnings,
-                    rawFields = sanitizeRawFields(mapOf("line" to line)),
+                    rawFields = sanitizeRawFields(
+                        buildMap {
+                            put("line", row.rawLine)
+                            balance?.let { put("balance", it.toPlainString()) }
+                            signedUnits?.let { put("signedUnits", it.toPlainString()) }
+                            signedAmount?.let { put("signedAmount", it.toPlainString()) }
+                            row.orderUsed?.let {
+                                put("columnOrder", it.joinToString(",") { c -> c.name })
+                            }
+                        },
+                    ),
                 ),
             )
         }
+
+        fun flushPendingTx() {
+            pendingTx?.let { finalizeTx(it) }
+            pendingTx = null
+            blankSinceTx = false
+        }
+
+        fun warnUnrecognised(line: String, lineNumber: Int) {
+            skippedRows++
+            unrecognisedTxLines++
+            if (unrecognisedTxLines <= 10) {
+                warnings += "Line $lineNumber: transaction-like row not recognised " +
+                    "and not imported: ${maskPansInText(line).take(120)}"
+            }
+        }
+
+        fun pendingName(): String? =
+            cleanSchemeName(pendingNameLines.joinToString(" "))
+
+        fun resolveSchemeName(lineName: String?): String? {
+            val pending = pendingName()
+            return when {
+                lineName == null -> pending
+                pending == null -> lineName
+                isSchemeFragment(lineName) ||
+                    pendingNameLines.lastOrNull()?.endsWith("-") == true ||
+                    lineName.split(Regex("""\s+""")).size <= 2 ->
+                    cleanSchemeName("$pending $lineName")
+                else -> lineName
+            }
+        }
+
+        fun expirePendingDated() {
+            pendingDated?.let { warnUnrecognised(it.rawLine, it.lineNumber) }
+            pendingDated = null
+        }
+
+        // Folio identity must survive print variants: leading zeros
+        // ("012345678" at a page break) and spaced digit groups
+        // ("1234 5678") are the same folio as "12345678".
+        fun folioRawKeyOf(token: String): String {
+            val cleaned = token.trim(',', ';')
+            return if (cleaned.all { it.isDigit() }) {
+                cleaned.trimStart('0').ifEmpty { "0" }
+            } else if ('/' in cleaned) {
+                val parts = cleaned.split('/')
+                val head = parts[0]
+                (if (head.all { it.isDigit() }) {
+                    head.trimStart('0').ifEmpty { "0" }
+                } else {
+                    head
+                }) + "/" + parts.drop(1).joinToString("/")
+            } else {
+                cleaned
+            }
+        }
+
+        // Mask for a folio token, disambiguated when a different raw
+        // folio already claimed the same last-four mask. The raw
+        // folio is compared internally only, never stored in output.
+        fun maskedFolio(token: String): String? {
+            val rawKey = folioRawKeyOf(token)
+            folioMaskByRawKey[rawKey]?.let { return it }
+            val base = maskAccountRef(rawKey) ?: return null
+            var candidate = base
+            var suffix = 2
+            while (candidate in folioMaskByRawKey.values) {
+                candidate = "$base-${suffix++}"
+            }
+            if (candidate != base) {
+                val note = "Two folios share the same last four digits; " +
+                    "masked folio identities were disambiguated " +
+                    "($base, $candidate) - verify in review"
+                if (note !in warnings) warnings += note
+            }
+            folioMaskByRawKey[rawKey] = candidate
+            return candidate
+        }
+
+        fun clearFolio() {
+            folioMasked = null
+            folioRawKey = null
+        }
+
+        val lines = normalized.lines()
+        fun nextMeaningful(from: Int): String? {
+            for (j in from + 1 until minOf(lines.size, from + 6)) {
+                val candidate = lines[j].trim()
+                if (candidate.isEmpty() || isBoilerplate(candidate)) continue
+                return candidate
+            }
+            return null
+        }
+
+
+        // Cash rows with dash units/NAV columns lost in extraction:
+        // "IDCW Payout 714.00" (amount only), "IDCW Payout 714.00
+        // 100.000" (amount + balance), "IDCW Payout 2024 714.00"
+        // (year in narration), "IDCW Reinvestment 650.00" (amount
+        // only, units not printed). Income must not be dropped just
+        // because the row has fewer than three numeric columns.
+        fun cashRow(line: String, lineNumber: Int): CasTxRow? {
+            val dateMatch = dateStartPattern.find(line) ?: return null
+            val rest = line.substring(dateMatch.range.last + 1).trim()
+            if (rest.isEmpty()) return null
+            val tokens = regroupTokens(
+                rest.split(Regex("""\s+""")).filter { it.isNotEmpty() },
+            )
+            val numericIndices = tokens.indices.filter {
+                numericToken.matches(tokens[it])
+            }
+            if (numericIndices.isEmpty()) return null
+            // A year in the narration is not a column when a real
+            // amount follows it.
+            val yearIndices = numericIndices.filter { idx ->
+                Regex("""^(?:19|20)\d\d$""").matches(tokens[idx]) &&
+                    numericIndices.any { it > idx }
+            }.toSet()
+            val candidates = numericIndices.filter { it !in yearIndices }
+            if (candidates.size !in 1..2) return null
+            // Amount/balance must be the trailing columns.
+            val lastCandidate = candidates.last()
+            if (tokens.drop(lastCandidate + 1).any {
+                    !dashToken.matches(it)
+                }
+            ) return null
+            val narrationTokens = tokens.filterIndexed { idx, token ->
+                idx !in candidates && !dashToken.matches(token)
+            }
+            val narration = narrationTokens.joinToString(" ")
+                .trim(' ', '-', ':', ',')
+            val lower = narration.lowercase()
+            val isReinvest = ("idcw" in lower || "dividend" in lower) &&
+                ("reinvest" in lower || "re-invest" in lower ||
+                    "re invest" in lower)
+            val cashType = mapTxType(narration)
+            if (!isReinvest && cashType !in setOf(
+                    TxType.DIVIDEND, TxType.CHARGE, TxType.INTEREST,
+                )
+            ) return null
+            val amountToken = tokens[candidates[0]]
+            if (candidates.size == 1) {
+                return CasTxRow(
+                    dateMatch.groupValues[1], narration,
+                    mapOf(Col.AMOUNT to amountToken), line, lineNumber,
+                )
+            }
+            val secondToken = tokens[candidates[1]]
+            val second = parseCasDecimal(secondToken)
+            if (second == null) return null
+            if (second.signum() == 0) {
+                // Zero units column, not a balance.
+                return CasTxRow(
+                    dateMatch.groupValues[1], narration,
+                    mapOf(Col.AMOUNT to amountToken), line, lineNumber,
+                )
+            }
+            val secondIsBalance = when {
+                runningBalance != null &&
+                    second.subtract(runningBalance!!).abs() <=
+                    BigDecimal("0.005") -> true
+                isReinvest -> runningBalance != null &&
+                    runningBalance!!.signum() > 0 &&
+                    second > runningBalance
+                else -> decimalPlaces(secondToken) == 3 ||
+                    decimalPlaces(amountToken) == 2 &&
+                    decimalPlaces(secondToken) != 2
+            }
+            return if (secondIsBalance) {
+                CasTxRow(
+                    dateMatch.groupValues[1], narration,
+                    mapOf(Col.AMOUNT to amountToken, Col.BALANCE to secondToken),
+                    line, lineNumber,
+                )
+            } else if (isReinvest) {
+                CasTxRow(
+                    dateMatch.groupValues[1], narration,
+                    mapOf(Col.AMOUNT to amountToken, Col.UNITS to secondToken),
+                    line, lineNumber,
+                )
+            } else {
+                null
+            }
+        }
+
+        var index = 0
+        while (index < lines.size) {
+            val line = lines[index].trim()
+            val lineNumber = index + 1
+            if (line.isEmpty()) {
+                if (pendingTx != null) blankSinceTx = true
+                index++
+                continue
+            }
+            if (line.lowercase() in setOf(
+                    "demat holdings", "soa holdings demat holdings",
+                )
+            ) {
+                inDematSection = true
+                boilerplateSinceTx = true
+                index++
+                continue
+            }
+            if (isBoilerplate(line)) {
+                boilerplateSinceTx = true
+                val lower = line.lowercase()
+                if (lower.startsWith("disclaimer") || lower.startsWith("note") ||
+                    lower.startsWith("this is a")
+                ) {
+                    footerMode = true
+                }
+                if (line == "\u0001" || pagePattern.matches(line)) footerMode = false
+                index++
+                continue
+            }
+            // Repeated statement-period / investor header on later pages.
+            if (PERIOD_PATTERNS.any { it.containsMatchIn(line) } &&
+                folioLabelPattern.find(line) == null &&
+                ISIN_PATTERN.find(line) == null
+            ) {
+                boilerplateSinceTx = true
+                index++
+                continue
+            }
+            val hasNumericToken = line.split(Regex("""\s+"""))
+                .any { numericToken.matches(it) }
+            if (!hasNumericToken) {
+                val header = parseColumnHeader(line)
+                if (header != null) {
+                    columnOrder = header
+                    columnOrderUsed = false
+                    boilerplateSinceTx = true
+                    index++
+                    continue
+                }
+                if (isHeaderFragment(line) && index + 1 < lines.size) {
+                    val combined = line + " " + lines[index + 1].trim()
+                    val wrapped = parseColumnHeader(combined)
+                    if (wrapped != null) {
+                        columnOrder = wrapped
+                        columnOrderUsed = false
+                        boilerplateSinceTx = true
+                        index += 2
+                        continue
+                    }
+                }
+                val summaryHeader = parseSummaryHeader(line)
+                if (summaryHeader != null) {
+                    summaryOrder = summaryHeader
+                    boilerplateSinceTx = true
+                    index++
+                    continue
+                }
+            }
+
+            val isDated = dateStartPattern.containsMatchIn(line)
+            if (!isDated) {
+                val lowerForPan = line.lowercase()
+                if ("minor" in lowerForPan || "guardian" in lowerForPan) {
+                    val note = "Minor/guardian folio: rows are attributed " +
+                        "to the minor/holder PAN, not the guardian PAN; " +
+                        "verify holder in review"
+                    if (note !in warnings) warnings += note
+                }
+                findMaskedPan(line)?.let { found ->
+                    when {
+                        // Nominee/co-holder/second applicant/holder 2
+                        // are never the holder of record and must not
+                        // steal attribution for following folios.
+                        isNonHolderPanLine(lowerForPan) -> {
+                            if (currentPanMasked != null &&
+                                found != currentPanMasked
+                            ) {
+                                val note = "Joint/nominee holding: " +
+                                    "non-holder PAN present; rows " +
+                                    "attributed to the first holder - " +
+                                    "verify in review"
+                                if (note !in warnings) warnings += note
+                            }
+                        }
+                        // Guardian PAN must not split a minor folio
+                        // already attributed to the minor; it is used
+                        // only when no holder PAN has been seen.
+                        "guardian" in lowerForPan &&
+                            currentPanMasked != null &&
+                            found != currentPanMasked -> Unit
+                        else -> {
+                            currentPanMasked = found
+                            pansSeen += found
+                        }
+                    }
+                }
+            }
+
+            // Folio value wrapped onto the line after a bare label.
+            if (folioLabelPending) {
+                folioLabelPending = false
+                val token = line.split(Regex("""\s+""")).firstOrNull()
+                if (token != null && Regex("""^[0-9A-Za-z][0-9A-Za-z/\-]*$""")
+                        .matches(token) && !looksLikeSchemeName(line)
+                ) {
+                    val masked = maskedFolio(token)
+                    if (folioRawKeyOf(token) != folioRawKey) {
+                        expirePendingDated()
+                        flushPendingTx()
+                        flushHolding()
+                        schemeName = null; schemeIsin = null
+                        folioMasked = masked
+                        folioRawKey = folioRawKeyOf(token)
+                        if (columnOrderUsed) {
+                            columnOrder = null; columnOrderUsed = false
+                        }
+                        blockPanMasked = currentPanMasked
+                        pendingNameLines = mutableListOf()
+                    }
+                    index++
+                    continue
+                }
+            }
+
+            // Folio header (repeated identically at page breaks: that
+            // must not split the scheme block or reset balances).
+            val folioMatch = folioLabelPattern.find(line)?.takeIf {
+                val lower = line.lowercase()
+                lower.startsWith("folio") || "folio no" in lower ||
+                    "folio number" in lower
+            }
+            val folioRest = folioMatch?.groupValues?.get(1)?.trim()
+            val folioTokenHasDigit = folioRest.isNullOrEmpty() ||
+                folioRest.split(Regex("""\s+""")).firstOrNull()
+                    ?.any { it.isDigit() } == true
+            if (folioMatch != null && !isDated && folioTokenHasDigit) {
+                inDematSection = false
+                val rest = folioMatch.groupValues[1].trim()
+                if (rest.isEmpty()) {
+                    folioLabelPending = true
+                    index++
+                    continue
+                }
+                val restTokens = rest.split(Regex("""\s+"""))
+                    .filter { it.isNotEmpty() }
+                var folioToken = restTokens.first()
+                var consumed = 1
+                if (restTokens.getOrNull(1) == "/" &&
+                    restTokens.getOrNull(2) != null
+                ) {
+                    folioToken += "/" + restTokens[2]
+                    consumed = 3
+                } else if (folioToken.all { it.isDigit() }) {
+                    // Spaced digit groups: "1234 5678" is one folio.
+                    while (consumed < restTokens.size && consumed < 4) {
+                        val nextToken = restTokens[consumed]
+                        if (!nextToken.all { it.isDigit() }) break
+                        if (folioToken.length >= 8 && nextToken.length != 4) break
+                        folioToken += nextToken
+                        consumed++
+                    }
+                }
+                val masked = maskedFolio(folioToken)
+                // Compare raw folio identity internally: folios that
+                // share the same last four digits are different
+                // accounts even though their masks collide.
+                if (folioRawKeyOf(folioToken) != folioRawKey) {
+                    expirePendingDated()
+                    flushPendingTx()
+                    flushHolding()
+                    schemeName = null; schemeIsin = null
+                    folioMasked = masked
+                    folioRawKey = folioRawKeyOf(folioToken)
+                    if (columnOrderUsed) {
+                        columnOrder = null; columnOrderUsed = false
+                    }
+                    blockPanMasked = currentPanMasked
+                    pendingNameLines = mutableListOf()
+                } else if (blockPanMasked == null) {
+                    blockPanMasked = currentPanMasked
+                }
+                val afterFolio = restTokens.drop(consumed).joinToString(" ")
+                val afterFolioIsin = ISIN_PATTERN.find(afterFolio)
+                    ?.value?.uppercase()
+                if (afterFolioIsin != null) {
+                    // Folio + ISIN + scheme name on one line: keep all
+                    // three instead of discarding the scheme identity.
+                    if (afterFolioIsin != schemeIsin || schemeName == null) {
+                        if (schemeName != null || schemeIsin != null) {
+                            flushPendingTx()
+                            flushHolding()
+                        }
+                        startScheme(
+                            cleanSchemeName(afterFolio), afterFolioIsin,
+                            lineNumber,
+                        )
+                    }
+                } else if (schemeName == null && looksLikeSchemeName(afterFolio)) {
+                    pendingNameLines = mutableListOf(afterFolio)
+                }
+                footerMode = false
+                index++
+                continue
+            }
+
+            val schemeLabelMatch = schemeLabelPattern.find(line)
+            if (schemeLabelMatch != null) {
+                expirePendingDated()
+                if (closingUnits != null || blockTxnCount > 0) {
+                    flushPendingTx()
+                    flushHolding()
+                    schemeName = null; schemeIsin = null
+                }
+                cleanSchemeName(schemeLabelMatch.groupValues[1])?.let {
+                    pendingNameLines = mutableListOf(it)
+                }
+                footerMode = false
+                index++
+                continue
+            }
+
+            // Totals are not transactions and not scheme valuation.
+            // "Total Cost Value" for one scheme is cost data, handled
+            // as a structural line below; grand/portfolio totals skip.
+            val lowerLine = line.lowercase()
+            val isGrandTotal = lowerLine.startsWith("grand total") ||
+                lowerLine.startsWith("portfolio total")
+            if ((totalLinePattern.containsMatchIn(line) &&
+                    costPattern.find(line) == null) || isGrandTotal
+            ) {
+                expirePendingDated()
+                flushPendingTx()
+                skippedRows++
+                warnings += "Line $lineNumber: totals row skipped: " +
+                    maskPansInText(line).take(80)
+                index++
+                continue
+            }
+
+            // Opening/closing/NAV/valuation/cost structural lines,
+            // possibly prefixed with the scheme name/ISIN on the same
+            // line ("INF... Scheme Opening Unit Balance: 100.000").
+            val structuralMatches = listOfNotNull(
+                openingPattern.find(line), closingPattern.find(line),
+                navPattern.find(line), valuationPattern.find(line),
+                costPattern.find(line), avgCostPattern.find(line),
+                noTxnPattern.find(line),
+            )
+            if (!isDated && structuralMatches.isNotEmpty()) {
+                expirePendingDated()
+                flushPendingTx()
+                val prefix = line.substring(
+                    0, structuralMatches.minOf { it.range.first },
+                ).trim()
+                val prefixIsin = ISIN_PATTERN.find(prefix)?.value?.uppercase()
+                val prefixName = cleanSchemeName(prefix)
+                when {
+                    prefixIsin != null && prefixIsin != schemeIsin -> {
+                        flushHolding()
+                        startScheme(resolveSchemeName(prefixName), prefixIsin, lineNumber)
+                    }
+                    openingPattern.containsMatchIn(line) &&
+                        (closingUnits != null || blockTxnCount > 0 || noTransactions) &&
+                        (schemeName != null || schemeIsin != null) &&
+                        (prefixName != null || prefixIsin != null ||
+                            pendingNameLines.isNotEmpty()) -> {
+                        // New scheme block; its header was name-only.
+                        flushHolding()
+                        startScheme(resolveSchemeName(prefixName), prefixIsin, lineNumber)
+                    }
+                    openingPattern.containsMatchIn(line) &&
+                        (closingUnits != null || blockTxnCount > 0) &&
+                        (schemeName != null || schemeIsin != null) -> {
+                        // Opening balance with no new scheme header:
+                        // keep the current identity rather than wiping
+                        // it to unknown; the block boundary is unclear.
+                        flushHolding()
+                        startScheme(schemeName, schemeIsin, lineNumber)
+                        blockWarnings += "Opening balance found without a " +
+                            "new scheme header; attributed to the previous " +
+                            "scheme - verify in review"
+                    }
+                    schemeName == null && schemeIsin == null &&
+                        (prefixName != null || pendingNameLines.isNotEmpty()) -> {
+                        startScheme(resolveSchemeName(prefixName), prefixIsin, lineNumber)
+                    }
+                    prefixName != null && schemeName == null -> schemeName = prefixName
+                }
+                openingPattern.find(line)?.let {
+                    openingUnits = parseCasDecimal(it.groupValues[1])
+                    if (blockTxnCount == 0) runningBalance = openingUnits
+                }
+                closingPattern.find(line)?.let {
+                    closingUnits = parseCasDecimal(it.groupValues[1])
+                }
+                navPattern.find(line)?.let {
+                    nav = parseCasDecimal(it.groupValues[2])?.abs()
+                    navDate = parseCasDate(
+                        it.groupValues[1].ifEmpty { it.groupValues[3] }, periodEnd,
+                    ) ?: navDate
+                }
+                valuationPattern.find(line)?.let {
+                    valuation = parseCasDecimal(it.groupValues[2])?.abs()
+                    valuationDate = parseCasDate(it.groupValues[1], periodEnd)
+                        ?: valuationDate
+                }
+                costPattern.find(line)?.let {
+                    costValue = parseCasDecimal(it.groupValues[1])?.abs()
+                }
+                avgCostPattern.find(line)?.let {
+                    averageCost = parseCasDecimal(it.groupValues[1])?.abs()
+                }
+                if (noTxnPattern.containsMatchIn(line)) noTransactions = true
+                footerMode = false
+                index++
+                continue
+            }
+
+            if (isDated) {
+                footerMode = false
+                // Dated balance rows are structural, not transactions:
+                // "01-Apr-2023 Opening Balance 100.000",
+                // "31-Mar-2024 Closing Balance 150.000".
+                val datedOpening = openingPattern.find(line)
+                val datedClosing = closingPattern.find(line)
+                val balanceAsOn = Regex(
+                    """(?i)balance\s+(?:as\s+)?on\s+(?:$DATE_TOKEN)\s*[:\-]?\s*""" +
+                        """($casNumber)""",
+                ).find(line)
+                if (datedOpening != null || datedClosing != null ||
+                    balanceAsOn != null
+                ) {
+                    expirePendingDated()
+                    flushPendingTx()
+                    skippedRows++
+                    // A dated balance row printed as a table row carries
+                    // amount/units/NAV/balance columns; the unit balance
+                    // is the last column, not the amount the label
+                    // pattern captures first.
+                    val trailingNumerics = line.split(Regex("""\s+"""))
+                        .filter { numericToken.matches(it) }
+                    fun balanceValue(captured: String): BigDecimal? =
+                        if (trailingNumerics.size >= 3) {
+                            parseCasDecimal(trailingNumerics.last())
+                        } else {
+                            parseCasDecimal(captured)
+                        }
+                    datedOpening?.let {
+                        openingUnits = balanceValue(it.groupValues[1])
+                        if (blockTxnCount == 0) runningBalance = openingUnits
+                    }
+                    datedClosing?.let {
+                        closingUnits = balanceValue(it.groupValues[1])
+                    }
+                    balanceAsOn?.let {
+                        closingUnits = balanceValue(it.groupValues[1])
+                    }
+                    index++
+                    continue
+                }
+                // A new dated row ends the previous narration; finalise
+                // it first so balance continuity checks below see the
+                // true running balance.
+                flushPendingTx()
+                val row = cashRow(line, lineNumber)
+                    ?: parseTxRow(line, lineNumber, columnOrder, runningBalance)
+                if (row == null) {
+                    val dateMatch = dateStartPattern.find(line)!!
+                    val descPart = line.substring(dateMatch.range.last + 1)
+                        .trim().trim(' ', '-', ':', ',')
+                    val numericCount = line.split(Regex("""\s+"""))
+                        .count { numericToken.matches(it) }
+                    val next = nextMeaningful(index)
+                    val nextContinues = next != null &&
+                        (numericToken.matches(next.split(Regex("""\s+""")).first()) ||
+                            dashToken.matches(next.split(Regex("""\s+""")).first()) ||
+                            parseTxRow(
+                                "${dateMatch.groupValues[1]} $descPart $next",
+                                lineNumber, columnOrder, runningBalance,
+                            ) != null)
+                    if (descPart.isNotEmpty() && numericCount < 3 && nextContinues) {
+                        // Narration/columns wrap to the next line.
+                        expirePendingDated()
+                        pendingDated = CasTxRow(
+                            dateMatch.groupValues[1], descPart, emptyMap(),
+                            line, lineNumber,
+                        )
+                    } else if (numericCount >= 2 ||
+                        mapTxType(descPart) != null ||
+                        descPart.lowercase().let { desc ->
+                            listOf(
+                                "switch", "stp", "swp", "sip", "idcw",
+                                "dividend", "bonus", "merger", "reversal",
+                            ).any { it in desc }
+                        }
+                    ) {
+                        warnUnrecognised(line, lineNumber)
+                    }
+                    index++
+                    continue
+                }
+                if (totalLinePattern.containsMatchIn(row.description) ||
+                    row.description.lowercase().startsWith("balance")
+                ) {
+                    expirePendingDated()
+                    flushPendingTx()
+                    skippedRows++
+                    warnings += "Line $lineNumber: balance/totals row skipped: " +
+                        maskPansInText(line).take(80)
+                    index++
+                    continue
+                }
+                expirePendingDated()
+                flushPendingTx()
+                // Name-only scheme header (no ISIN/opening line) whose
+                // first transaction has now arrived.
+                if (pendingNameLines.isNotEmpty() &&
+                    (schemeName == null && schemeIsin == null ||
+                        closingUnits != null)
+                ) {
+                    if (schemeName != null || schemeIsin != null) flushHolding()
+                    startScheme(pendingName(), null, lineNumber)
+                }
+                if (columnOrder != null) columnOrderUsed = true
+                row.boilerplateBefore = boilerplateSinceTx
+                boilerplateSinceTx = false
+                pendingTx = row
+                index++
+                continue
+            }
+
+            // Continuation of a dated row whose columns wrapped.
+            if (pendingDated != null) {
+                val pending = pendingDated!!
+                val combined = "${pending.dateText} ${pending.description} $line"
+                val row = parseTxRow(
+                    combined, pending.lineNumber, columnOrder, runningBalance,
+                )
+                if (row != null) {
+                    pendingDated = null
+                    flushPendingTx()
+                    row.boilerplateBefore = boilerplateSinceTx
+                    boilerplateSinceTx = false
+                    pendingTx = row
+                    index++
+                    continue
+                }
+                val structuralPlain = ISIN_PATTERN.containsMatchIn(line) ||
+                    folioLabelPattern.containsMatchIn(line) ||
+                    openingPattern.containsMatchIn(line) ||
+                    closingPattern.containsMatchIn(line) ||
+                    amcPattern.matches(line)
+                if (!structuralPlain && line.length <= 140) {
+                    pending.description = "${pending.description} $line".trim()
+                    pending.rawLine = "${pending.rawLine} $line"
+                    index++
+                    continue
+                }
+                expirePendingDated()
+            }
+
+            // Scheme header / summary row carrying an ISIN.
+            val isinInLine = ISIN_PATTERN.find(line)?.value?.uppercase()
+            if (isinInLine != null) {
+                val summary = parseSummaryRow(line, summaryOrder)
+                if (isinInLine == schemeIsin && closingUnits == null &&
+                    summary == null
+                ) {
+                    // Do not flush a pending transaction: its narration
+                    // may continue after the repeated page header.
+                    // Repeated scheme header at a page break: merge a
+                    // name fragment, never reset balances/transactions.
+                    val fragment = cleanSchemeName(line)
+                    if (schemeName == null) {
+                        schemeName = fragment
+                    } else if (fragment != null &&
+                        fragment.lowercase() !in schemeName!!.lowercase() &&
+                        isSchemeFragment(fragment)
+                    ) {
+                        schemeName = "$schemeName $fragment"
+                    }
+                    footerMode = false
+                    index++
+                    continue
+                }
+                expirePendingDated()
+                flushPendingTx()
+                // An opening/closing balance printed before its scheme
+                // header belongs to this scheme; flushing would drop it.
+                if (schemeName != null || schemeIsin != null) flushHolding()
+                startScheme(
+                    resolveSchemeName(summary?.name ?: cleanSchemeName(line)),
+                    isinInLine, lineNumber,
+                )
+                if (summary != null) {
+                    // A detailed scheme header can carry trailing
+                    // units/NAV/value; when an opening balance, column
+                    // header or transaction follows, it is a header
+                    // snapshot, not a summary holding, and must not
+                    // wipe the scheme identity at the opening line.
+                    val nextLine = nextMeaningful(index)
+                    val detailedFollows = nextLine != null &&
+                        (openingPattern.containsMatchIn(nextLine) ||
+                            parseColumnHeader(nextLine) != null ||
+                            dateStartPattern.containsMatchIn(nextLine))
+                    if (detailedFollows) {
+                        nav = summary.nav ?: nav
+                        blockWarnings += "Scheme header carried trailing " +
+                            "units/NAV/value figures; treated as a detailed " +
+                            "scheme header, not a summary holding - verify " +
+                            "in review"
+                    } else {
+                        blockSummaryRow = true
+                        if (inDematSection) {
+                            clearFolio()
+                            blockWarnings += "Demat holding inside an MF CAS; " +
+                                "imported as a holding without a folio - verify in review"
+                        }
+                        closingUnits = summary.units
+                        nav = summary.nav ?: nav
+                        valuation = summary.value ?: valuation
+                        costValue = summary.cost ?: costValue
+                    }
+                    summary.folioToken?.let {
+                        folioMasked = maskedFolio(it)
+                        folioRawKey = folioRawKeyOf(it)
+                    }
+                }
+                footerMode = false
+                index++
+                continue
+            }
+
+            // Summary row without an ISIN (name + units/NAV/value).
+            if (summaryOrder != null || looksLikeSchemeName(line)) {
+                val summary = parseSummaryRow(line, summaryOrder)
+                if (summary != null && summary.name != null) {
+                    flushPendingTx()
+                    flushHolding()
+                    startScheme(summary.name, null, lineNumber)
+                    val nextLine = nextMeaningful(index)
+                    val detailedFollows = nextLine != null &&
+                        (openingPattern.containsMatchIn(nextLine) ||
+                            parseColumnHeader(nextLine) != null ||
+                            dateStartPattern.containsMatchIn(nextLine))
+                    if (detailedFollows) {
+                        nav = summary.nav
+                        blockWarnings += "Scheme header carried trailing " +
+                            "units/NAV/value figures; treated as a detailed " +
+                            "scheme header, not a summary holding - verify " +
+                            "in review"
+                    } else {
+                        blockSummaryRow = true
+                        closingUnits = summary.units
+                        nav = summary.nav
+                        valuation = summary.value
+                        costValue = summary.cost
+                    }
+                    summary.folioToken?.let {
+                        folioMasked = maskedFolio(it)
+                        folioRawKey = folioRawKeyOf(it)
+                    }
+                    footerMode = false
+                    index++
+                    continue
+                }
+            }
+
+            // AMC heading ends the previous folio/scheme. A wrapped
+            // narration ("Switch to Axis Mutual Fund") is handled as a
+            // transaction continuation below, not an AMC heading.
+            if (amcPattern.matches(line) &&
+                line.split(Regex("""\s+""")).size <= 8 &&
+                (pendingTx == null || blankSinceTx || closingUnits != null)
+            ) {
+                expirePendingDated()
+                flushPendingTx()
+                if (schemeName != null || schemeIsin != null) {
+                    flushHolding()
+                    schemeName = null; schemeIsin = null
+                    clearFolio()
+                }
+                if (columnOrderUsed) {
+                    columnOrder = null; columnOrderUsed = false
+                }
+                pendingNameLines = mutableListOf()
+                footerMode = false
+                index++
+                continue
+            }
+
+            if (Regex("""(?i)^(kyc|pan\s*kyc|pan|advisor|registrar|rta)\b""")
+                    .containsMatchIn(line)
+            ) {
+                index++
+                continue
+            }
+
+            if (footerMode) {
+                val next = nextMeaningful(index)
+                val schemeAfterFooter = looksLikeSchemeName(line) && next != null &&
+                    (openingPattern.containsMatchIn(next) ||
+                        ISIN_PATTERN.containsMatchIn(next))
+                if (!schemeAfterFooter) {
+                    index++
+                    continue
+                }
+                footerMode = false
+            }
+
+            // Wrapped transaction narration continuation.
+            if (pendingTx != null) {
+                val pending = pendingTx!!
+                val next = nextMeaningful(index)
+                val nextIsSchemeStart = next != null &&
+                    (openingPattern.containsMatchIn(next) ||
+                        schemeLabelPattern.containsMatchIn(next) ||
+                        ISIN_PATTERN.containsMatchIn(next) ||
+                        folioLabelPattern.containsMatchIn(next) ||
+                        closingPattern.containsMatchIn(next) ||
+                        amcPattern.matches(next) ||
+                        parseSummaryHeader(next) != null)
+                val lineIsSchemeStart = looksLikeSchemeName(line) &&
+                    nextIsSchemeStart
+                val descLower = pending.description.lowercase()
+                val descIncomplete = descLower.endsWith("-") ||
+                    listOf(
+                        " to", " from", " for", " switch", " stp", " idcw",
+                        " dividend", " systematic", " lateral",
+                    ).any { descLower.endsWith(it) } ||
+                    line.firstOrNull()?.isLowerCase() == true
+                val looksLikeAddress = Regex("""\b\d{6}\b""").containsMatchIn(line) ||
+                    line.firstOrNull()?.isDigit() == true
+                // Repeated investor page header (name/address lines
+                // before a PAN/period line) is not narration.
+                var pageHeaderLikely = false
+                if (boilerplateSinceTx && !descIncomplete) {
+                    for (j in index + 1 until minOf(lines.size, index + 6)) {
+                        val ahead = lines[j].trim()
+                        if (ahead.isEmpty() || isBoilerplate(ahead)) continue
+                        if (dateStartPattern.containsMatchIn(ahead) ||
+                            closingPattern.containsMatchIn(ahead) ||
+                            openingPattern.containsMatchIn(ahead)
+                        ) break
+                        if (findMaskedPan(ahead) != null ||
+                            PERIOD_PATTERNS.any { it.containsMatchIn(ahead) } ||
+                            Regex("""(?i)^(investor|pan|e-?mail)\b""")
+                                .containsMatchIn(ahead)
+                        ) {
+                            pageHeaderLikely = true
+                            break
+                        }
+                    }
+                }
+                if (pageHeaderLikely) {
+                    index++
+                    continue
+                }
+                // Only join lines that plausibly continue the
+                // narration: incomplete description, lowercase or
+                // scheme-fragment start, or narration vocabulary.
+                // A bare address/name line after a complete narration
+                // ("MG Road Bengaluru" after "Purchase") is not a
+                // continuation.
+                val lineLower = line.lowercase()
+                val narrationLike = descIncomplete ||
+                    isSchemeFragment(line) ||
+                    line.firstOrNull()?.isLowerCase() == true ||
+                    line.startsWith("(") ||
+                    listOf(
+                        "instalment", "installment", "sip", "switch",
+                        "redemption", "purchase", "idcw", "dividend",
+                        "bonus", "merger", "reversal", "cancelled",
+                        "rejected", "dishonour", "payout", "reinvestment",
+                        "stamp duty", "tds", "systematic", "transfer",
+                    ).any { it in lineLower }
+                if (!lineIsSchemeStart && !looksLikeAddress && narrationLike &&
+                    line.length <= 140 && (!blankSinceTx || descIncomplete)
+                ) {
+                    pending.description = "${pending.description} $line".trim()
+                    pending.rawLine = "${pending.rawLine} $line"
+                    blankSinceTx = false
+                    index++
+                    continue
+                }
+                flushPendingTx()
+            }
+
+            // Scheme-name fragment after an ISIN header line
+            // ("Direct Plan - Growth Option" on its own line).
+            if (schemeIsin != null && blockTxnCount == 0 &&
+                openingUnits == null && closingUnits == null &&
+                isSchemeFragment(line)
+            ) {
+                cleanSchemeName(line)?.let { fragment ->
+                    schemeName = listOfNotNull(schemeName, fragment)
+                        .joinToString(" ")
+                }
+                index++
+                continue
+            }
+
+            // Buffer candidate scheme-name lines inside a folio; they
+            // are only used when an ISIN/opening line confirms them,
+            // so investor/address lines cannot become scheme names.
+            if (folioMasked != null || pendingNameLines.isNotEmpty()) {
+                val addressLike = Regex("""\b\d{6}\b""").containsMatchIn(line) ||
+                    line.firstOrNull()?.isDigit() == true
+                if (!addressLike && line.firstOrNull()?.isLetter() == true &&
+                    (looksLikeSchemeName(line) || isSchemeFragment(line) ||
+                        pendingNameLines.isNotEmpty())
+                ) {
+                    pendingNameLines += line
+                    if (pendingNameLines.size > 3) pendingNameLines.removeAt(0)
+                }
+            }
+            index++
+        }
+        flushPendingTx()
+        expirePendingDated()
         flushHolding()
 
         if (pansSeen.size > 1) {
@@ -564,13 +2833,114 @@ object MutualFundCasParser : CasTextParser {
             warnings += "$unrecognisedTxLines transaction-like rows were not recognised " +
                 "and not imported (first 10 listed above)"
         }
+        if (transactions.isEmpty() && holdings.isNotEmpty()) {
+            warnings += if (isSummaryMarker) {
+                "This is a summary CAS: holdings only, no transaction history, " +
+                    "purchase dates or cost. Holdings import as opening lots " +
+                    "needing review; request a detailed CAS for FIFO lots"
+            } else {
+                "No transactions recognised; holdings import as opening lots " +
+                    "with unknown purchase date/cost - verify this is not a " +
+                    "detailed CAS whose transaction rows were misread"
+            }
+        }
         if (transactions.isEmpty() && holdings.isEmpty()) {
-            warnings += "No folio/scheme/transaction rows recognised; check this is a detailed (not summary) CAS"
+            warnings += "No folio/scheme/transaction rows recognised; check this is a " +
+                "detailed (not summary) CAS, or that the PDF text layer is readable"
+        }
+        // Unmatched switch legs: pair switch-out with switch-in for
+        // the same holder inside this statement, allowing settlement
+        // lag (switch-in a few days later) and exit load / charges
+        // (amount a little lower). Legs never pair across holders.
+        // Leftovers may belong to another AMC/statement and must be
+        // visible in review.
+        val switchIns = transactions
+            .filter { it.type == TxType.SWITCH_IN }.toMutableList()
+        for (out in transactions.filter { it.type == TxType.SWITCH_OUT }) {
+            val match = switchIns
+                .filter { candidate ->
+                    candidate.amount != null && out.amount != null &&
+                        (candidate.panMasked == null ||
+                            out.panMasked == null ||
+                            candidate.panMasked == out.panMasked) &&
+                        run {
+                            val tolerance = maxOf(
+                                BigDecimal("1.00"),
+                                out.amount!!.multiply(BigDecimal("0.02")),
+                            )
+                            candidate.amount!!.subtract(out.amount!!).abs() <=
+                                tolerance
+                        } &&
+                        run {
+                            val outDate = out.tradeDate
+                            val inDate = candidate.tradeDate
+                            outDate == null || inDate == null ||
+                                (inDate >= outDate.minusDays(1) &&
+                                    inDate <= outDate.plusDays(7))
+                        }
+                }
+                .minWithOrNull(
+                    compareBy(
+                        { candidate ->
+                            candidate.amount!!.subtract(out.amount!!).abs()
+                        },
+                        { candidate ->
+                            val outDate = out.tradeDate
+                            val inDate = candidate.tradeDate
+                            if (outDate == null || inDate == null) {
+                                Long.MAX_VALUE
+                            } else {
+                                kotlin.math.abs(
+                                    inDate.toEpochDay() - outDate.toEpochDay(),
+                                )
+                            }
+                        },
+                    ),
+                )
+            if (match != null) {
+                switchIns.remove(match)
+            } else {
+                warnings += "Unmatched switch-out leg on ${out.tradeDate} " +
+                    "(${out.instrument.name ?: out.instrument.isin ?: "unknown scheme"}); " +
+                    "counterpart switch-in not in this statement - verify in review"
+            }
+        }
+        for (leftover in switchIns) {
+            warnings += "Unmatched switch-in leg on ${leftover.tradeDate} " +
+                "(${leftover.instrument.name ?: leftover.instrument.isin ?: "unknown scheme"}); " +
+                "counterpart switch-out not in this statement - verify in review"
+        }
+        // Exact duplicate holding blocks (a repeated folio page) must
+        // not double the snapshot; differing quantities are kept.
+        val dedupedHoldings = mutableListOf<ParsedHolding>()
+        for (holding in holdings) {
+            fun sameDecimal(a: BigDecimal?, b: BigDecimal?): Boolean =
+                if (a == null || b == null) a == null && b == null
+                else a.compareTo(b) == 0
+            val duplicate = dedupedHoldings.any { existing ->
+                existing.instrument == holding.instrument &&
+                    holding.quantity != null &&
+                    sameDecimal(existing.quantity, holding.quantity) &&
+                    sameDecimal(existing.currentValue, holding.currentValue) &&
+                    sameDecimal(existing.price, holding.price) &&
+                    existing.asOfDate == holding.asOfDate &&
+                    existing.panMasked == holding.panMasked &&
+                    existing.rawFields["holdingKind"] ==
+                    holding.rawFields["holdingKind"]
+            }
+            if (duplicate) {
+                skippedRows++
+                warnings += "Duplicate holding block for " +
+                    "${holding.instrument.name ?: holding.instrument.isin} " +
+                    "skipped; identical folio/scheme snapshot already read"
+            } else {
+                dedupedHoldings += holding
+            }
         }
         return ParseResult(
             source = detectedSource,
             transactions = transactions,
-            holdings = holdings,
+            holdings = dedupedHoldings,
             panMasked = firstPanMasked,
             periodStart = periodStart,
             periodEnd = periodEnd,
@@ -578,7 +2948,120 @@ object MutualFundCasParser : CasTextParser {
             skippedRows = skippedRows,
         )
     }
+
+    private data class SummaryRow(
+        val name: String?,
+        val units: BigDecimal?,
+        val nav: BigDecimal?,
+        val value: BigDecimal?,
+        val cost: BigDecimal?,
+        val folioToken: String? = null,
+    )
+
+    /**
+     * Summary-CAS scheme row: `ISIN  Scheme Name  Units  NAV  Value`
+     * (optionally with a cost column or a leading folio number). Only
+     * accepted when units x NAV reconciles with the value (or a printed
+     * summary header fixes the order), so a scheme header that merely
+     * ends in numbers is never misread as a holding.
+     */
+    private fun parseSummaryRow(line: String, order: List<SummaryCol>?): SummaryRow? {
+        if (openingPattern.containsMatchIn(line) ||
+            closingPattern.containsMatchIn(line) ||
+            valuationPattern.containsMatchIn(line) ||
+            navPattern.containsMatchIn(line)
+        ) return null
+        val rawTokens = line.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val regrouped = regroupTokens(rawTokens)
+        if (regrouped != rawTokens) {
+            // Space-grouped figures merge greedily; keep whichever
+            // reading reconciles.
+            return parseSummaryTokens(regrouped, order)
+                ?: parseSummaryTokens(rawTokens, order)
+        }
+        return parseSummaryTokens(rawTokens, order)
+    }
+
+    private fun parseSummaryTokens(
+        tokens: List<String>,
+        order: List<SummaryCol>?,
+    ): SummaryRow? {
+        var split = tokens.size
+        val trailing = mutableListOf<String>()
+        while (split > 0 && trailing.size < 4) {
+            val token = tokens[split - 1]
+            if (numericToken.matches(token) || dashToken.matches(token)) {
+                trailing.add(0, token)
+                split--
+            } else {
+                break
+            }
+        }
+        if (trailing.size < 3) return null
+        // Leading folio token (before the scheme name, or right after
+        // the ISIN) is folio identity, not part of the scheme name.
+        val nameTokens = tokens.take(split).toMutableList()
+        var leadingFolio: String? = null
+        val folioIndex = nameTokens.indices.firstOrNull { idx ->
+            val token = nameTokens[idx].trim(',', ';')
+            token.length >= 6 && token.all { it.isDigit() } &&
+                (idx == 0 || ISIN_PATTERN.matches(nameTokens[idx - 1]))
+        }
+        if (folioIndex != null && nameTokens.size > folioIndex + 1) {
+            leadingFolio = nameTokens.removeAt(folioIndex).trim(',', ';')
+        }
+        val name = cleanSchemeName(nameTokens.joinToString(" "))
+        fun value(token: String?): BigDecimal? =
+            token?.takeUnless { dashToken.matches(it) || hasMalformedGrouping(it) }
+                ?.let(::parseCasDecimal)?.abs()
+        fun reconciles(units: BigDecimal?, nav: BigDecimal?, total: BigDecimal?): Boolean {
+            if (units == null || total == null) return false
+            if (units.signum() == 0) return total.signum() == 0
+            if (nav == null) return false
+            return units.multiply(nav).subtract(total).abs() <=
+                maxOf(BigDecimal("2.00"), total.multiply(BigDecimal("0.02")))
+        }
+        if (order != null && trailing.size == order.size) {
+            val byCol = order.zip(trailing).toMap()
+            val units = value(byCol[SummaryCol.UNITS])
+            val nav = value(byCol[SummaryCol.NAV])
+            val total = value(byCol[SummaryCol.VALUE])
+            if (units != null && (total == null || reconciles(units, nav, total))) {
+                return SummaryRow(
+                    name, units, nav, total, value(byCol[SummaryCol.COST]),
+                    leadingFolio,
+                )
+            }
+            return null
+        }
+        if (trailing.size == 3) {
+            val units = value(trailing[0])
+            val nav = value(trailing[1])
+            val total = value(trailing[2])
+            return if (reconciles(units, nav, total)) {
+                SummaryRow(name, units, nav, total, null, leadingFolio)
+            } else {
+                null
+            }
+        }
+        // Four trailing numbers: Units NAV Cost Value, or
+        // Folio Units NAV Value (folio is a bare integer).
+        val units = value(trailing[0])
+        val nav = value(trailing[1])
+        val cost = value(trailing[2])
+        val total = value(trailing[3])
+        if (reconciles(units, nav, total)) {
+            return SummaryRow(name, units, nav, total, cost, leadingFolio)
+        }
+        val folioUnits = value(trailing[1])
+        val folioNav = value(trailing[2])
+        if (!trailing[0].contains('.') && reconciles(folioUnits, folioNav, total)) {
+            return SummaryRow(name, folioUnits, folioNav, total, null, trailing[0])
+        }
+        return null
+    }
 }
+
 
 // ---------------------------------------------------------------------------
 // NSDL / CDSL CAS (demat)
@@ -621,10 +3104,11 @@ object DepositoryCasParser : CasTextParser {
         """(?i)\b(credit|debit|purchase|sale|buy|sell|bonus|split|dividend|idcw|interest|redemption)\b""",
     )
 
-    override fun parse(text: String): ParseResult {
+    override fun parse(rawText: String): ParseResult {
+        val text = normalizeCasText(rawText)
         val detectedSource = detectSource(text)
         val (periodStart, periodEnd) = parsePeriod(text)
-        val firstPanMasked = findMaskedPan(text)
+        val firstPanMasked = firstHolderPanMasked(text)
         val warnings = mutableListOf(
             "Depository CAS layout varies; holdings/transactions are best-effort and need review",
         )
@@ -659,7 +3143,14 @@ object DepositoryCasParser : CasTextParser {
                 continue
             }
             if (ANY_ISIN_PATTERN.find(line) == null) {
-                findMaskedPan(line)?.let { currentPanMasked = it; pansSeen += it }
+                // Nominee/co-holder/second-applicant/guardian PANs are
+                // never the holder of record for following rows.
+                val lowerLine = line.lowercase()
+                if (!isNonHolderPanLine(lowerLine) &&
+                    !("guardian" in lowerLine && currentPanMasked != null)
+                ) {
+                    findMaskedPan(line)?.let { currentPanMasked = it; pansSeen += it }
+                }
                 dpPattern.find(line)?.let { currentDp = it.groupValues[1] }
                 clientPattern.find(line)?.let { currentClient = it.groupValues[1] }
                 // A dated credit/debit line with no ISIN is a dropped
@@ -670,6 +3161,26 @@ object DepositoryCasParser : CasTextParser {
                     skippedRows++
                     warnings += "Line ${index + 1}: transaction row without an ISIN " +
                         "not imported: ${maskPansInText(line).take(120)}"
+                } else if (!inTransactionSection &&
+                    !dateAtStart.containsMatchIn(line) &&
+                    !lowerLine.startsWith("total") &&
+                    findMaskedPan(line) == null
+                ) {
+                    // Holdings-shaped row (name + quantity/price/value)
+                    // without an ISIN: skipped, counted and warned,
+                    // never silently ignored.
+                    val rowTokens = line.split(Regex("""\s+"""))
+                        .filter { it.isNotEmpty() }
+                    val trailingNumbers = rowTokens.asReversed()
+                        .takeWhile { pureNumber.matches(it) }
+                    val nameWords = rowTokens.dropLast(trailingNumbers.size)
+                        .count { token -> token.any { it.isLetter() } }
+                    if (trailingNumbers.size >= 2 && nameWords >= 2) {
+                        skippedRows++
+                        warnings += "Line ${index + 1}: holdings row without " +
+                            "an ISIN not imported: " +
+                            maskPansInText(line).take(120)
+                    }
                 }
                 continue
             }
@@ -686,12 +3197,45 @@ object DepositoryCasParser : CasTextParser {
             for (token in tokens.asReversed()) {
                 if (pureNumber.matches(token)) trailing.add(0, token) else break
             }
-            val numbers = trailing
+            var numbers: List<String> = trailing
+            var nameTokens = tokens.dropLast(trailing.size)
+            // G-Sec/SGB names end in a maturity year directly before
+            // the quantity ("7.18% GS 2033 500 101.20 50600.00"): the
+            // year is part of the name. When more than three numbers
+            // trail, the last three are quantity/price/value if they
+            // reconcile; breakup columns before them are not quantity.
+            fun tripleReconciles(list: List<String>): Boolean {
+                if (list.size < 3) return false
+                val qty = parseMagnitude(list[0]) ?: return false
+                val price = parseDecimal(list[1]) ?: return false
+                val value = parseDecimal(list[2]) ?: return false
+                return qty.multiply(price).subtract(value).abs() <=
+                    maxOf(BigDecimal("2.00"), value.abs().multiply(BigDecimal("0.01")))
+            }
+            var reconciledLastThree = false
+            if (numbers.size > 3 && tripleReconciles(numbers.takeLast(3)) &&
+                (!tripleReconciles(numbers.take(3)) ||
+                    Regex("""^(?:19|20)\d\d$""").matches(numbers[0]))
+            ) {
+                nameTokens = nameTokens + numbers.dropLast(3)
+                numbers = numbers.takeLast(3)
+                reconciledLastThree = true
+            } else if (numbers.size == 3 &&
+                Regex("""^(?:19|20)\d\d$""").matches(numbers[0]) &&
+                !tripleReconciles(numbers) &&
+                nameTokens.any {
+                    it.contains("%") || it.equals("GS", true) ||
+                        it.contains("bond", true) || it.contains("g-sec", true)
+                }
+            ) {
+                nameTokens = nameTokens + numbers[0]
+                numbers = numbers.drop(1)
+            }
             val name = cleanSchemeName(
-                tokens.dropLast(trailing.size).joinToString(" ")
-                    .replace(actionWords, " "),
+                nameTokens.joinToString(" ").replace(actionWords, " "),
             )
-            val date = dateAtStart.find(line)?.groupValues?.get(1)?.let(::parseDate)
+            val date = dateAtStart.find(line)?.groupValues?.get(1)
+                ?.let { parseCasDate(it, periodEnd) }
 
             if (inTransactionSection || date != null) {
                 // A specific action (bonus/split/dividend/interest/...)
@@ -718,7 +3262,7 @@ object DepositoryCasParser : CasTextParser {
                 val quantity = if (cashRow) null else numbers.getOrNull(0)?.let(::parseMagnitude)
                 val price = if (cashRow) null else numbers.getOrNull(1)?.let(::parseDecimal)
                 val amount = when {
-                    cashRow -> numbers.getOrNull(0)?.let(::parseMagnitude)
+                    cashRow -> numbers.lastOrNull()?.let(::parseMagnitude)
                     quantity != null && price != null -> quantity.multiply(price)
                     else -> null
                 }
@@ -743,7 +3287,7 @@ object DepositoryCasParser : CasTextParser {
                             if (encumbrance) {
                                 add("Pledge/earmark/freeze row: ownership does not change; classify manually or exclude")
                             }
-                            if (numbers.size > 3) {
+                            if (numbers.size > 3 && !reconciledLastThree) {
                                 add(
                                     "Row has ${numbers.size} numeric columns; only the first " +
                                         "ones were read as quantity/price - verify in review",
@@ -768,12 +3312,22 @@ object DepositoryCasParser : CasTextParser {
                     asOfDate = periodEnd,
                     accountMasked = accountMasked(),
                     panMasked = currentPanMasked,
-                    confidence = if (quantity != null && value != null) 0.8 else 0.6,
+                    confidence = when {
+                        !isinCheckDigitValid(isin) -> 0.6
+                        quantity != null && value != null -> 0.8
+                        else -> 0.6
+                    },
                     warnings = buildList {
+                        if (!isinCheckDigitValid(isin)) {
+                            add(
+                                "ISIN $isin fails its check digit; it may " +
+                                    "have been misread - verify in review",
+                            )
+                        }
                         if (value == null) {
                             add("Holdings row has no recognisable value column")
                         }
-                        if (numbers.size > 3) {
+                        if (numbers.size > 3 && !reconciledLastThree) {
                             add(
                                 "Holdings row has ${numbers.size} numeric columns " +
                                     "(free/pledged/locked balances?); first three read as " +

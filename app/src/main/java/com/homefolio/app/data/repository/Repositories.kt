@@ -140,6 +140,13 @@ data class ImportCommitResult(
     val conflictsReplaced: Int = 0,
     /** Rows the user excluded in review. */
     val excludedCount: Int = 0,
+    /**
+     * Earlier statement rows superseded by a batch-internal replace
+     * decision, so they were not added. Defaults to 0 so repositories
+     * that do not populate it yet still compile; the review plan
+     * (ImportRowPlan.supersededIndexes) is the source to fill it from.
+     */
+    val supersededCount: Int = 0,
     /** Statement closing total vs ledger total after this commit. */
     val reconciliation: ReconciliationSummary? = null,
 )

@@ -184,10 +184,18 @@ fun needsReviewRows(
         index = row.index,
         transaction = row.transaction,
         reasons = needsReview.reasons,
-        fixableByEdit = needsReview.reasons.all { reason ->
-            val text = reason.lowercase()
-            "quantity" in text || "amount" in text || "negative" in text
-        },
+        // The edit form can only change date/quantity/amount. A
+        // negative price or charges value survives every edit
+        // (validateNeedsReviewEdit copies them through), so the
+        // mapper would send the row straight back to review —
+        // calling it fixable would trap the user in a loop. Those
+        // rows can only be excluded and added manually.
+        fixableByEdit = (row.transaction.price?.signum() ?: 0) >= 0 &&
+            (row.transaction.charges?.signum() ?: 0) >= 0 &&
+            needsReview.reasons.all { reason ->
+                val text = reason.lowercase()
+                "quantity" in text || "amount" in text || "negative" in text
+            },
     )
 }
 
@@ -401,7 +409,10 @@ private val MONEY_TOLERANCE = BigDecimal("1.00")
 fun statementClosingLines(
     preview: ImportPreview,
     resolver: StatementIdentityResolver?,
-): List<StatementClosingLine> = preview.holdings.map { holding ->
+): List<StatementClosingLine> = preview.holdings
+    // Opening lots are not closing lines; summary holdings are.
+    .filter { it.rawFields["holdingKind"] != "opening" }
+    .map { holding ->
     val unitPrice = holding.price?.takeIf { it.signum() > 0 }
         ?: holding.currentValue?.takeIf { it.signum() > 0 }?.let { value ->
             holding.quantity?.takeIf { it.signum() > 0 }?.let { qty ->
@@ -569,15 +580,33 @@ fun reconcileStatement(
         }
         val notes = mutableListOf<String>()
         if (needsReviewSkipped > 0) {
-            notes += "$needsReviewSkipped rows that needed review were not added"
+            notes += "$needsReviewSkipped " +
+                if (needsReviewSkipped == 1) {
+                    "row that needed review was not added"
+                } else {
+                    "rows that needed review were not added"
+                }
         }
         if (conflictsSkipped > 0) {
-            notes += "$conflictsSkipped conflicts kept the existing ledger row"
+            notes += "$conflictsSkipped " +
+                if (conflictsSkipped == 1) {
+                    "conflict kept the existing ledger row"
+                } else {
+                    "conflicts kept the existing ledger row"
+                }
         }
         if (skippedRows > 0) {
-            notes += "$skippedRows statement rows were skipped while reading"
+            notes += "$skippedRows statement " +
+                if (skippedRows == 1) {
+                    "row was skipped while reading"
+                } else {
+                    "rows were skipped while reading"
+                }
         }
-        if (notes.isNotEmpty() && status != ReconciliationStatus.MATCHED) {
+        // Never suppress this when MATCHED: a matched total alongside
+        // skipped rows is exactly when the user needs to know some
+        // rows were not added, or "matched" reads as "all imported".
+        if (notes.isNotEmpty()) {
             append(" Also: ").append(notes.joinToString("; ")).append(".")
         }
     }

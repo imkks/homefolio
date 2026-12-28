@@ -34,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -51,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.homefolio.app.feature.backup.BackupSection
 import com.homefolio.app.feature.manual.FormField
 import com.homefolio.app.ui.components.BackHeader
+import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.DoubleArchMark
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
@@ -121,7 +121,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(
-                    text = "Nothing personal leaves this phone",
+                    text = "Your ledger stays on this phone",
                     modifier = Modifier.semantics { heading() },
                     color = HfColors.Ivory,
                     style = HfTextStyles.ScreenTitle,
@@ -129,8 +129,11 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Spacer(Modifier.height(HfSpace.Sm))
                 Text(
                     text = "No account, no server and no analytics. Price requests " +
-                        "are the only thing that can leave, they carry no PAN, " +
-                        "holdings or amounts, and every one is listed below.",
+                        "are the only thing that can leave: public files from " +
+                        "AMFI and NSE, plus mfapi.in and Yahoo Finance lookups " +
+                        "that send only fund or share codes — never your PAN, " +
+                        "holdings or amounts. Every request is listed below; " +
+                        "the newest 500 are kept.",
                     color = HfColors.Secondary,
                     style = HfTextStyles.Body,
                 )
@@ -140,7 +143,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 StatusNote(statusMessage!!)
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 40)) {
+            Column {
                 Row {
                     SectionTitle(
                         "What left this phone",
@@ -175,7 +178,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                         Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = "Nothing has left yet",
-                            color = HfColors.Champagne,
+                            color = HfColors.Ivory,
                             style = HfTextStyles.SectionTitle,
                             textAlign = TextAlign.Center,
                         )
@@ -226,8 +229,8 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                                     "See full log"
                                 },
                                 modifier = Modifier.weight(1f),
-                                color = HfColors.Champagne,
-                                style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+                                color = HfColors.Secondary,
+                                style = HfTextStyles.Label,
                             )
                             HfIcon(
                                 icon = HfIcons.chevronDown,
@@ -237,7 +240,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                                 } else {
                                     Modifier
                                 },
-                                tint = HfColors.Champagne,
+                                tint = HfColors.Secondary,
                             )
                         }
                     }
@@ -245,7 +248,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Hairline()
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 80)) {
+            Column {
                 SectionTitle("Price feeds")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -253,9 +256,11 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
                         Text(
                             text = "Price feeds are off until you allow them. " +
-                                "Requests carry no PAN, holdings or amounts — " +
-                                "bulk public files, plus scheme codes or symbols " +
-                                "only if you turn on per-holding lookups.",
+                                "Homefolio downloads public files from AMFI and " +
+                                "NSE, and — for per-holding lookups — asks " +
+                                "mfapi.in and Yahoo Finance using only scheme " +
+                                "codes or share symbols. No PAN, holdings or " +
+                                "amounts are sent.",
                             color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
                         )
@@ -296,9 +301,9 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 )
                 Hairline()
                 SwitchRow(
-                    label = "Per-holding lookups",
+                    label = "Per-holding lookups (mfapi.in, Yahoo Finance)",
                     subtitle = "Off keeps requests generic. On sends scheme codes " +
-                        "and stock symbols only.",
+                        "to mfapi.in and share symbols to Yahoo Finance only.",
                     checked = perHoldingLookups,
                     onCheckedChange = { state.setPerHoldingLookups(it) },
                 )
@@ -308,7 +313,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     Column(modifier = Modifier.padding(vertical = HfSpace.Lg)) {
                         SecondaryButton(
                             text = if (refresh.running) {
-                                "Refreshing prices…"
+                                "Refreshing prices"
                             } else {
                                 "Refresh prices now"
                             },
@@ -329,8 +334,9 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                         Spacer(Modifier.height(HfSpace.Md))
                         Text(
                             text = "Automatic refresh runs about twice a day when " +
-                                "connected. Bulk files only, unless per-holding " +
-                                "lookups are on.",
+                                "connected, using AMFI and NSE public files; " +
+                                "mfapi.in and Yahoo Finance are used only for " +
+                                "per-holding lookups.",
                             color = HfColors.MutedSlate,
                             style = HfTextStyles.Caption,
                         )
@@ -346,7 +352,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Hairline()
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 120)) {
+            Column {
                 SectionTitle("Protection")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -406,17 +412,17 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 Hairline()
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+            Column {
                 BackupSection(state)
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 200)) {
+            Column {
                 SectionTitle("Your data")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
                 NavRow(
                     label = "Export ledger (CSV)",
-                    subtitle = "${data.events.size} events, masked identifiers only",
+                    subtitle = "${data.events.size} " + if (data.events.size == 1) "transaction, masked identifiers only" else "transactions, masked identifiers only",
                     onClick = { exportPreview = state.ledgerCsv(data) },
                 )
                 Hairline()
@@ -432,14 +438,21 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     )
                     Hairline()
                 }
-                NavRow(
-                    label = "Delete statement files",
-                    subtitle = "Homefolio keeps no statement files. Imports read " +
-                        "the file you pick and store only the ledger rows",
-                    onClick = {
-                        deleteRequest = state.deletePlan(setOf(DataCategory.IMPORTED_FILES))
-                    },
-                )
+                Column(modifier = Modifier.padding(vertical = HfSpace.Md)) {
+                    Text(
+                        text = "Statement files",
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.CardTitle,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = "Homefolio keeps no statement files. Imports read " +
+                            "the file you pick and store only the ledger rows, " +
+                            "so there is nothing here to delete.",
+                        color = HfColors.MutedSlate,
+                        style = HfTextStyles.Caption,
+                    )
+                }
                 Hairline()
                 DestructiveRow(
                     label = "Delete all data",
@@ -467,7 +480,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
         HfDialog(
             onDismissRequest = { exportPreview = null },
             title = "Ledger export (CSV)",
-            confirmText = "Share",
+            confirmText = "Share ledger export",
             onConfirm = {
                 shareText(context, "Homefolio ledger export", csv)
                 exportPreview = null
@@ -522,7 +535,7 @@ private fun DeleteDialog(
     HfDialog(
         onDismissRequest = onDismiss,
         title = "Delete data",
-        confirmText = "Delete",
+        confirmText = "Delete data",
         onConfirm = { if (confirmed) onConfirm(typed) },
         confirmEnabled = confirmed,
         destructive = true,
@@ -551,27 +564,21 @@ private fun DeleteDialog(
 
 @Composable
 private fun StatusNote(message: String) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .background(HfColors.ChampagneTint)
+            .border(1.dp, HfColors.Outline, RoundedCornerShape(HfShape.ControlRadius))
             .semantics {
                 liveRegion = LiveRegionMode.Polite
                 contentDescription = message
-            },
+            }
+            .padding(HfSpace.Lg),
     ) {
-        Box(
-            modifier = Modifier
-                .width(4.dp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(HfShape.PillRadius))
-                .background(HfColors.Champagne),
-        )
-        Spacer(Modifier.width(HfSpace.Md))
         Text(
             text = message,
-            modifier = Modifier.weight(1f),
-            color = HfColors.Ivory,
+            color = HfColors.OnChampagneWash,
             style = HfTextStyles.BodySmall,
         )
     }
@@ -635,13 +642,12 @@ private fun LogRow(source: String, time: String, detail: String) {
 
 @Composable
 private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
-    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(HfShape.ControlRadius))
-            .border(1.dp, HfColors.Hairline, RoundedCornerShape(HfShape.ControlRadius)),
+            .border(1.dp, HfColors.Outline, RoundedCornerShape(HfShape.ControlRadius)),
     ) {
         listOf(
             0L to "Now",
@@ -663,8 +669,14 @@ private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
                     .weight(1f)
                     .heightIn(min = HfShape.MinTouchTarget)
                     .background(if (selected) HfColors.Higher else Color.Transparent)
+                    .then(
+                        if (selected) {
+                            Modifier.border(1.dp, HfColors.Champagne, RoundedCornerShape(HfShape.ControlRadius))
+                        } else {
+                            Modifier
+                        },
+                    )
                     .selectable(selected = selected, role = Role.RadioButton) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(seconds)
                     }
                     .semantics {
@@ -678,7 +690,7 @@ private fun AutoLockSelector(selectedSeconds: Long, onSelect: (Long) -> Unit) {
                 Text(
                     text = label,
                     color = if (selected) HfColors.Champagne else HfColors.Secondary,
-                    style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+                    style = HfTextStyles.Label,
                     textAlign = TextAlign.Center,
                 )
             }

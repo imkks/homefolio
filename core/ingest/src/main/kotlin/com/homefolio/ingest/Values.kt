@@ -19,10 +19,33 @@ private val NULL_TOKENS = setOf("", "-", "--", "na", "n/a", "null", "nil", "none
 fun parseDecimal(raw: String?): BigDecimal? {
     var value = raw?.trim()?.trim('"', '\'')?.trim() ?: return null
     if (value.lowercase() in NULL_TOKENS) return null
+    // Sign markers never cancel: "(-5,000.00)" and "-(5,000.00)" are
+    // accounting negatives printed twice, not positives. Peel every
+    // leading parenthesis/minus layer; any one of them means negative.
     var negative = false
-    if (value.startsWith("(") && value.endsWith(")")) {
-        negative = true
-        value = value.substring(1, value.length - 1).trim()
+    while (true) {
+        value = value.trim()
+        when {
+            value.length > 1 && value.startsWith("(") && value.endsWith(")") -> {
+                negative = true
+                value = value.substring(1, value.length - 1)
+            }
+            value.startsWith("-") -> {
+                negative = true
+                value = value.substring(1)
+            }
+            value.startsWith("+") -> value = value.substring(1)
+            value.startsWith("₹") -> value = value.substring(1)
+            Regex("""(?i)^(rs\.?|inr)\s*""").containsMatchIn(value) ->
+                value = value.replace(Regex("""(?i)^(rs\.?|inr)\s*"""), "")
+            // Trailing-minus negatives ("5,000.00-") from registrar layouts.
+            value.length > 1 && value.endsWith("-") &&
+                value[value.length - 2].isDigit() -> {
+                negative = true
+                value = value.dropLast(1)
+            }
+            else -> break
+        }
     }
     value = value
         .replace("₹", "")
@@ -37,11 +60,42 @@ fun parseDecimal(raw: String?): BigDecimal? {
     } catch (e: NumberFormatException) {
         return null
     }
-    return if (negative) parsed.negate() else parsed
+    return if (negative) parsed.abs().negate() else parsed
 }
 
-/** Like [parseDecimal] but returns the magnitude (sign lives in TxType). */
-fun parseMagnitude(raw: String?): BigDecimal? = parseDecimal(raw)?.abs()
+/**
+ * Magnitude of an accounting-presentation value: "(2,200.00)" is how a
+ * debit column prints 2200, so the magnitude is the value. An explicit
+ * minus ("-10", "(-10)") is a signed position/quantity, not a
+ * presentation choice - absolutising it would turn a short/erroneous
+ * depository quantity into a long holding, so it stays unknown (null)
+ * for review instead of being silently flipped.
+ */
+fun parseMagnitude(raw: String?): BigDecimal? {
+    val value = raw?.trim()?.trim('"', '\'')?.trim() ?: return null
+    if (value.startsWith("-") || value.startsWith("(-") ||
+        (value.length > 1 && value.endsWith("-") && value[value.length - 2].isDigit())
+    ) {
+        return null
+    }
+    return parseDecimal(value)?.abs()
+}
+
+/** True when [raw] is a comma-grouped number in Indian or western shape. */
+internal fun isValidGroupedNumber(raw: String): Boolean {
+    val core = raw.trim().trim('(', ')', '+', '-')
+        .replace(Regex("""(?i)^(₹|rs\.?|inr)"""), "")
+        .substringBefore('.')
+    if (',' !in core) return core.isNotEmpty() && core.all { it.isDigit() }
+    val groups = core.split(',')
+    if (groups.any { it.isEmpty() || !it.all { c -> c.isDigit() } }) return false
+    val western = groups.first().length in 1..3 &&
+        groups.drop(1).all { it.length == 3 }
+    val indian = groups.last().length == 3 &&
+        groups.drop(1).dropLast(1).all { it.length == 2 } &&
+        groups.first().length in 1..2
+    return western || indian
+}
 
 // 'uuuu' (proleptic year), not 'yyyy' (year-of-era): ResolverStyle.STRICT
 // rejects year-of-era without an era field, which would null every date.
@@ -154,72 +208,75 @@ fun mapTxType(raw: String?): TxType? {
     val value = raw?.trim()?.lowercase()?.replace(Regex("""[\s_\-/()]+"""), " ")
         ?.replace(Regex("""\s+"""), " ")?.trim() ?: return null
     if (value.isEmpty()) return null
-    val isIncomeDistribution = value.contains("idcw") || value.contains("dividend") ||
+    // Word-boundary matching throughout: substring traps ("fee" in
+    // "coffee", "charge" in "recharge", "interest" in "disinterested",
+    // "split" in a scheme name) must not classify a row.
+    fun word(pattern: String): Boolean =
+        Regex("""\b(?:$pattern)\b""").containsMatchIn(value)
+    val isIncomeDistribution = word("idcw|dividend") ||
         value.contains("income distribution")
-    val hasOutWord = Regex("""\bout\b""").containsMatchIn(value)
+    val hasOutWord = word("out")
     val administrative = listOf(
-        "sip cancelled", "sip canceled", "sipcancelled", "nominee", "kyc",
-        "mandate", "address updated", "change of address", "pledge",
-        "unpledge", "earmark",
-    ).any { it in value }
+        "sip cancelled", "sip canceled", "sipcancelled", "address updated",
+        "change of address",
+    ).any { it in value } ||
+        word("nominee|kyc|mandate|pledge|unpledge|earmark|earmarked")
     if (administrative && !isIncomeDistribution) return null
     return when {
         value in setOf("buy", "b", "bought", "purchase of shares") ||
-            value.startsWith("buy ") -> TxType.BUY
+            value.startsWith("buy ") || value.startsWith("buying ") -> TxType.BUY
         value in setOf("sell", "s", "sold", "sale") ||
-            value.startsWith("sell ") -> TxType.SELL
+            value.startsWith("sell ") || value.startsWith("selling ") ||
+            value.startsWith("sale ") -> TxType.SELL
         // Merger legs are tax-exempt transfers in both directions, even
         // when narrated "Merger Switch Out" / "Switch In - Merger".
-        value.contains("merger") || value.contains("amalgamation") ->
-            if (hasOutWord || value.contains("switch out") || value.contains("redemption")) {
+        word("merger|amalgamation") ->
+            if (hasOutWord || value.contains("switch out") || word("redemption")) {
                 TxType.TRANSFER_OUT
             } else {
                 TxType.TRANSFER_IN
             }
         value.contains("switch in") || value.contains("switchin") ||
-            value.contains("stp in") || value.contains("lateral shift in") -> TxType.SWITCH_IN
+            value.contains("stp in") || value.contains("lateral shift in") ||
+            (value.contains("systematic transfer") && word("in")) -> TxType.SWITCH_IN
         value.contains("switch out") || value.contains("switchout") ||
-            value.contains("stp out") || value.contains("lateral shift out") -> TxType.SWITCH_OUT
-        value.contains("transmission") || Regex("""\bgift\b""").containsMatchIn(value) ->
+            value.contains("stp out") || value.contains("lateral shift out") ||
+            (value.contains("systematic transfer") && hasOutWord) -> TxType.SWITCH_OUT
+        word("transmission") || word("gift") ->
             if (hasOutWord) TxType.TRANSFER_OUT else TxType.TRANSFER_IN
-        value.contains("transfer in") || value.contains("demat credit") ||
+        value.contains("transfer in") || value.contains("transfer into") ||
+            value.contains("demat credit") ||
             value.contains("off market credit") || value == "credit" -> TxType.TRANSFER_IN
         value.contains("transfer out") || value.contains("demat debit") ||
             value.contains("off market debit") || value == "debit" -> TxType.TRANSFER_OUT
-        isIncomeDistribution && (value.contains("reinvest") || value.contains("re investment")) ->
+        isIncomeDistribution && (word("reinvest|reinvestment") ||
+            value.contains("re investment")) ->
             TxType.PURCHASE
         // Segregated-portfolio allotment is not a purchase at NAV; the
         // corporate-action path sends it to review, payouts redeem.
-        value.contains("segregat") || value.contains("side pocket") ->
-            if (value.contains("redemption") || value.contains("payout")) {
+        word("segregated|segregation") || value.contains("side pocket") ->
+            if (word("redemption|payout")) {
                 TxType.REDEMPTION
             } else {
                 TxType.CORPORATE_ACTION
             }
-        value.contains("bonus") || value.contains("split") || value.contains("rights") ||
-            value.contains("sub division") || value.contains("subdivision") ||
-            value.contains("consolidation") ||
+        word("bonus|split|rights|consolidation|subdivision") ||
+            value.contains("sub division") ||
             value.contains("corporate action") -> TxType.CORPORATE_ACTION
-        value.contains("redemption") || value.contains("redeem") ||
-            Regex("""\bswp\b""").containsMatchIn(value) ||
-            value.contains("systematic withdrawal") || value.contains("withdrawal") ||
-            value.contains("repurchase") -> TxType.REDEMPTION
-        value.contains("purchase") || Regex("""\bsip\b""").containsMatchIn(value) ||
-            value.contains("systematic investment") ||
-            value.contains("subscription") || value.contains("allotment") ||
-            Regex("""\bnfo\b""").containsMatchIn(value) -> TxType.PURCHASE
+        word("redemption|redeem|redeemed|repurchase|swp|withdrawal|withdrawn") ||
+            value.contains("systematic withdrawal") -> TxType.REDEMPTION
+        word("purchase|purchases|purchased|sip|subscription|subscribed|allotment|allotted|nfo") ||
+            value.contains("systematic investment") -> TxType.PURCHASE
         // Explicit payout is income even when narrated net of TDS.
-        isIncomeDistribution && (value.contains("payout") || value.contains("paid")) ->
+        isIncomeDistribution && word("payout|paid") ->
             TxType.DIVIDEND
         // Standalone tax/charge rows (trade verbs already handled above).
-        Regex("""\btds\b""").containsMatchIn(value) ||
+        word("tds|stt|charge|charges|charged|fee|fees") ||
             value.contains("tax deducted") || value.contains("withholding tax") ||
-            Regex("""\bstt\b""").containsMatchIn(value) ||
             value.contains("securities transaction tax") ||
-            value.contains("stamp duty") || value.contains("exit load") ||
-            value.contains("charge") || value.contains("fee") -> TxType.CHARGE
+            value.contains("stamp duty") || value.contains("exit load") -> TxType.CHARGE
         isIncomeDistribution -> TxType.DIVIDEND
-        value.contains("interest") -> TxType.INTEREST
+        word("interest") -> TxType.INTEREST
         else -> null
     }
 }

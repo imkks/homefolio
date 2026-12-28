@@ -1,6 +1,8 @@
 package com.homefolio.app.data.persistence
 
 import androidx.room.withTransaction
+import com.homefolio.app.data.importing.ReconciliationStatus
+import com.homefolio.app.data.importing.RowConflictChoice
 import com.homefolio.app.data.importing.ReconciliationSummary
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.importing.ledgerQuantities
@@ -206,22 +208,53 @@ class RoomImportRepository(
             .mapNotNull { it.transaction.instrument.identityKey() }
             .toSet()
         val statementResolver = entry.resolver as? StatementIdentityResolver
-        val holdingEvents = preview.holdings
-            .filter { it.instrument.identityKey() !in txInstrumentKeys }
-            .mapNotNull { holding ->
-                val context = statementResolver?.resolve(holding) ?: return@mapNotNull null
-                (IngestLedgerMapper.mapHolding(holding, context, recordedAt = now)
-                    as? MappingResult.Mapped)?.event
+        // Holdings that cannot become opening lots (unmatched
+        // account/instrument, unknown or zero quantity) are counted
+        // as skipped, never silently dropped: the preview promised
+        // them in its add count. Occurrence index distinguishes
+        // identical holdings in different folios, whose dedup keys
+        // would otherwise collide and lose all but the first.
+        val holdingCandidates = preview.holdings
+            .filter {
+                // Opening lots (incl. summary holdings) predate / sit
+                // outside the transactions: exempt from covered rule.
+                it.rawFields["openingLot"] == "true" ||
+                    it.instrument.identityKey() !in txInstrumentKeys
             }
+        val holdingOccurrences = mutableMapOf<String, Int>()
+        val holdingEvents = holdingCandidates.mapNotNull { holding ->
+            val context = statementResolver?.resolve(holding)
+                ?: return@mapNotNull null
+            val occurrenceKey = listOf(
+                holding.instrument.identityKey().orEmpty(),
+                holding.asOfDate?.toString().orEmpty(),
+                holding.quantity?.stripTrailingZeros()
+                    ?.toPlainString().orEmpty(),
+            ).joinToString("|")
+            val occurrence = holdingOccurrences[occurrenceKey] ?: 0
+            holdingOccurrences[occurrenceKey] = occurrence + 1
+            (IngestLedgerMapper.mapHolding(
+                holding, context,
+                occurrenceIndex = occurrence,
+                recordedAt = now,
+            ) as? MappingResult.Mapped)?.event
+        }
+        val holdingsSkipped = holdingCandidates.size - holdingEvents.size
 
         val eventsToInsert = mappedByIndex.values
             .filterIsInstance<MappingResult.Mapped>()
             .map { it.event } + holdingEvents
         val needsReviewSkipped = mappedByIndex.values
-            .count { it is MappingResult.NeedsReview } + invalidEdits
+            .count { it is MappingResult.NeedsReview } + invalidEdits +
+            holdingsSkipped
 
         var insertedIds: List<UUID> = emptyList()
         var dedupDuplicates = 0
+        // Actual conflict outcomes, counted after insert: the plan
+        // counts decisions, but a dedup-ignored row was not kept
+        // both and an already-reversed row was not replaced.
+        var conflictsKeptBothActual = 0
+        var conflictsReplacedActual = 0
         var reconciliation: ReconciliationSummary? = null
         val committedBatch = db.withTransaction {
             // Reference data first (FK targets), INSERT-IGNORE so
@@ -316,6 +349,40 @@ class RoomImportRepository(
             dedupDuplicates = eventsToInsert.count {
                 insertedByEventId[it.id] != true
             }
+            val reversalInsertedByExistingId = replaceReversals
+                .filter { insertedByEventId[it.id] == true }
+                .associateBy { it.reversesEventId }
+            for (row in preview.transactions) {
+                val classification = row.classification
+                    as? Classification.Conflict ?: continue
+                val mapped = mappedByIndex[row.index]
+                    as? MappingResult.Mapped ?: continue
+                if (insertedByEventId[mapped.event.id] != true) continue
+                val choice = options.conflictChoices[row.index]
+                    ?: if (options.includeConflicts) {
+                        RowConflictChoice.KEEP_BOTH
+                    } else {
+                        null
+                    }
+                when (choice) {
+                    RowConflictChoice.KEEP_BOTH ->
+                        conflictsKeptBothActual++
+                    RowConflictChoice.REPLACE_EXISTING -> {
+                        val ledgerId = runCatching {
+                            UUID.fromString(classification.existingId)
+                        }.getOrNull()
+                        // Batch-internal replace supersedes the
+                        // earlier statement row; ledger replace counts
+                        // only when its reversal actually landed.
+                        if (ledgerId == null ||
+                            ledgerId in reversalInsertedByExistingId
+                        ) {
+                            conflictsReplacedActual++
+                        }
+                    }
+                    else -> Unit
+                }
+            }
             val anyInserted = rowIds.any { it != -1L }
 
             val items = mutableListOf<ImportItemEntity>()
@@ -361,12 +428,15 @@ class RoomImportRepository(
                 db.settingsDao().incrementLedgerVersion(now)
             }
             // Reconciliation from the post-commit ledger, still inside
-            // the transaction. A failure here must not fail the import:
-            // the summary is reported as unknown instead.
+            // the transaction. A failure here must not fail the import,
+            // but it is reported as an explicit unknown summary, never
+            // as a missing card the user could read as "matched".
             reconciliation = runCatching {
-                val allEvents = db.ledgerEventDao().getAll()
+                val entities = db.ledgerEventDao().getAll()
+                val allEvents = entities
                     .mapNotNull { runCatching { it.toDomain() }.getOrNull() }
-                reconcileStatement(
+                val unreadable = entities.size - allEvents.size
+                val summary = reconcileStatement(
                     closingLines = statementClosingLines(
                         preview, statementResolver,
                     ),
@@ -375,7 +445,37 @@ class RoomImportRepository(
                     needsReviewSkipped = needsReviewSkipped,
                     conflictsSkipped = plan.conflictsSkipped,
                 )
-            }.getOrNull()
+                if (unreadable > 0) {
+                    summary.copy(
+                        explanation = summary.explanation +
+                            " $unreadable ledger " +
+                            (if (unreadable == 1) {
+                                "row could"
+                            } else {
+                                "rows could"
+                            }) +
+                            " not be read, so this comparison may " +
+                            "be incomplete.",
+                    )
+                } else {
+                    summary
+                }
+            }.getOrElse {
+                ReconciliationSummary(
+                    status = ReconciliationStatus.UNKNOWN,
+                    statementTotal = null,
+                    ledgerTotal = null,
+                    difference = null,
+                    lines = emptyList(),
+                    matchedCount = 0,
+                    differingCount = 0,
+                    explanation = "The import was added, but the " +
+                        "statement closing total could not be " +
+                        "compared with your ledger. Check Holdings " +
+                        "against the statement before relying on " +
+                        "the totals.",
+                )
+            }
             entry.batch.copy(
                 status = ImportBatchStatus.COMMITTED,
                 insertedCount = insertedIds.size,
@@ -390,11 +490,18 @@ class RoomImportRepository(
             duplicatesSkipped = preview.duplicateCount + dedupDuplicates,
             conflictsSkipped = plan.conflictsSkipped,
             needsReviewSkipped = needsReviewSkipped,
-            conflictsKeptBoth = plan.conflictsKeptBoth,
-            conflictsReplaced = plan.conflictsReplaced,
+            conflictsKeptBoth = conflictsKeptBothActual,
+            conflictsReplaced = conflictsReplacedActual,
+            // Excluded conflict rows are already counted in
+            // conflictsSkipped; counting them here too would make
+            // the committed summary double-count one row.
             excludedCount = excluded.count { index ->
-                preview.transactions.any { it.index == index }
+                preview.transactions.any {
+                    it.index == index &&
+                        it.classification !is Classification.Conflict
+                }
             },
+            supersededCount = plan.supersededIndexes.size,
             reconciliation = reconciliation,
         )
     }
@@ -437,10 +544,12 @@ class RoomImportRepository(
                 .filter {
                     it.meta.dedupKey?.startsWith("replace:$batchId:") == true
                 }
+            var expectedRestores = 0
             val restored = replaceReversals.mapNotNull { replaceReversal ->
                 if (db.ledgerEventDao().isReversed(replaceReversal.id)) {
                     return@mapNotNull null
                 }
+                expectedRestores++
                 val original = db.ledgerEventDao()
                     .getById(replaceReversal.reversesEventId)
                     ?.let { runCatching { it.toDomain() }.getOrNull() }
@@ -455,6 +564,13 @@ class RoomImportRepository(
                         source = EventSource.SYSTEM,
                     ),
                 )
+            }
+            // Marking the batch undone while a replaced row could not
+            // be restored would silently leave the ledger with
+            // neither version. Roll the whole undo back instead.
+            check(restored.size == expectedRestores) {
+                "undo could not restore every replaced row; " +
+                    "nothing was undone"
             }
             val undoEvents = reversals + restored
             if (undoEvents.isNotEmpty()) {

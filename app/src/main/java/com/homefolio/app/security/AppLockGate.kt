@@ -23,8 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -52,9 +50,9 @@ import com.homefolio.app.ui.components.PrimaryButton
 @Composable
 fun LockScreen(
     errorMessage: String?,
+    authenticating: Boolean = false,
     onUnlockClick: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -71,8 +69,7 @@ fun LockScreen(
     ) {
         DoubleArchMark(
             modifier = Modifier
-                .size(HfShape.ArchMarkLarge)
-                .semantics { contentDescription = "Homefolio is locked" },
+.size(HfShape.ArchMarkLarge),
         )
         Spacer(Modifier.height(HfSpace.Xxl))
         Text(
@@ -128,11 +125,9 @@ fun LockScreen(
         )
         Spacer(Modifier.height(HfSpace.Xxxl))
         PrimaryButton(
-            text = "Unlock",
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onUnlockClick()
-            },
+            text = if (authenticating) "Checking" else "Unlock",
+            enabled = !authenticating,
+            onClick = onUnlockClick,
             modifier = Modifier
                 .widthIn(max = 400.dp)
                 .fillMaxWidth(),
@@ -194,9 +189,8 @@ fun authenticate(
     }.getOrElse { error ->
         promptInFlight.set(false)
         onError(
-            "App lock could not check this phone's biometrics: " +
-                (error.message ?: error.javaClass.simpleName) +
-                ". Try again.",
+            "App lock could not check this phone's fingerprint, face or PIN. " +
+                "Wait a moment and try Unlock again.",
         )
         return
     }
@@ -234,7 +228,7 @@ fun authenticate(
                 if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
                     errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
                 ) {
-                    onError(errString.toString())
+                    onError(errString.toString() + " Try Unlock again.")
                 }
             }
             // onAuthenticationFailed: prompt stays up for another try.
@@ -260,9 +254,8 @@ fun authenticate(
             // locked and retryable, never unlock on a start failure.
             promptInFlight.set(false)
             onError(
-                "App lock could not start on this phone: " +
-                    (it.message ?: it.javaClass.simpleName) +
-                    ". Try Unlock again.",
+                "App lock could not start on this phone. " +
+                    "Bring Homefolio to the front and try Unlock again.",
             )
         }
 }

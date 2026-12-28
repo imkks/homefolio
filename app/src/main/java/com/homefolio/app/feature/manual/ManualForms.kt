@@ -20,7 +20,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -44,7 +42,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.data.model.PortfolioData
 import com.homefolio.app.ui.components.Hairline
+import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.hfFieldColors
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
@@ -102,7 +102,7 @@ fun FormField(
             Text(
                 text = label,
                 color = HfColors.Ivory,
-                style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+                style = HfTextStyles.Label,
             )
             Spacer(Modifier.height(HfSpace.Sm))
         }
@@ -118,12 +118,9 @@ fun FormField(
                         text = hint,
                         color = HfColors.MutedSlate,
                         style = if (numeric) {
-                            HfTextStyles.CardTitle.copy(
-                                fontWeight = FontWeight.Normal,
-                                fontFeatureSettings = HfTabularFigures,
-                            )
+                            HfTextStyles.Input
                         } else {
-                            HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Normal)
+                            HfTextStyles.Input
                         },
                     )
                 }
@@ -132,13 +129,10 @@ fun FormField(
             isError = showError,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             textStyle = if (numeric) {
-                HfTextStyles.CardTitle.copy(
-                    fontWeight = FontWeight.Normal,
-                    fontFeatureSettings = HfTabularFigures,
-                    color = HfColors.Ivory,
+                HfTextStyles.Input.copy(color = HfColors.Ivory,
                 )
             } else {
-                HfTextStyles.CardTitle.copy(fontWeight = FontWeight.Normal, color = HfColors.Ivory)
+                HfTextStyles.Input.copy(color = HfColors.Ivory)
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -148,21 +142,7 @@ fun FormField(
                         if (showError) ". Error: $errorText" else ""
                 },
             shape = RoundedCornerShape(HfShape.ControlRadius),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = HfColors.Background,
-                unfocusedContainerColor = HfColors.Background,
-                errorContainerColor = HfColors.Background,
-                focusedBorderColor = HfColors.Champagne,
-                unfocusedBorderColor = HfColors.Hairline,
-                errorBorderColor = HfColors.LossRose,
-                focusedTextColor = HfColors.Ivory,
-                unfocusedTextColor = HfColors.Ivory,
-                errorTextColor = HfColors.Ivory,
-                cursorColor = HfColors.Champagne,
-                errorCursorColor = HfColors.LossRose,
-                focusedPlaceholderColor = HfColors.MutedSlate,
-                unfocusedPlaceholderColor = HfColors.MutedSlate,
-            ),
+            colors = hfFieldColors(),
         )
         val note = if (showError) errorText else supportingText
         if (note != null) {
@@ -174,7 +154,7 @@ fun FormField(
                         if (showError) liveRegion = LiveRegionMode.Assertive
                     },
                 color = if (showError) HfColors.LossRose else HfColors.MutedSlate,
-                style = HfTextStyles.Caption.copy(fontFeatureSettings = HfTabularFigures),
+                style = HfTextStyles.Caption,
             )
         }
     }
@@ -193,7 +173,7 @@ fun <T> ChoiceChips(
         Text(
             text = label,
             color = HfColors.Ivory,
-            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+            style = HfTextStyles.Label,
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
@@ -215,17 +195,14 @@ fun <T> ChoiceChips(
                             color = if (isSelected) {
                                 HfColors.Champagne
                             } else {
-                                HfColors.Hairline
+                                HfColors.Outline
                             },
                             shape = shape,
                         )
                         .selectable(selected = isSelected, role = Role.RadioButton) {
-                            haptics.performHapticFeedback(
-                                HapticFeedbackType.TextHandleMove,
-                            )
                             onSelect(value)
                         }
-                        .semantics {
+                        .semantics(mergeDescendants = true) {
                             contentDescription = "$label: $text" +
                                 if (isSelected) ", selected" else ""
                         }
@@ -253,13 +230,11 @@ fun <T> ChoiceChips(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         color = if (isSelected) {
-                            HfColors.Champagne
+                            HfColors.OnChampagneWash
                         } else {
                             HfColors.Secondary
                         },
-                        style = HfTextStyles.Label.copy(
-                            fontWeight = FontWeight.Medium,
-                        ),
+                        style = HfTextStyles.Label,
                     )
                 }
             }
@@ -281,10 +256,7 @@ private fun FormDialog(
         onDismissRequest = onDismiss,
         title = title,
         confirmText = confirmText,
-        onConfirm = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onConfirm()
-        },
+        onConfirm = onConfirm,
         confirmEnabled = confirmEnabled,
     ) {
         Column(
@@ -295,23 +267,17 @@ private fun FormDialog(
 
 @Composable
 private fun FormNote(text: String) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min),
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .background(HfColors.ChampagneTint)
+            .border(1.dp, HfColors.Outline, RoundedCornerShape(HfShape.ControlRadius))
+            .padding(HfSpace.Lg),
     ) {
-        Box(
-            modifier = Modifier
-                .width(4.dp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(HfShape.PillRadius))
-                .background(HfColors.Champagne),
-        )
-        Spacer(Modifier.width(HfSpace.Md))
         Text(
             text = text,
-            modifier = Modifier.weight(1f),
-            color = HfColors.Secondary,
+            color = HfColors.OnChampagneWash,
             style = HfTextStyles.BodySmall,
         )
     }
@@ -362,7 +328,7 @@ fun PersonFormDialog(
 
     FormDialog(
         title = if (existing == null) "Add person" else "Edit person",
-        confirmText = "Save",
+        confirmText = "Save person",
         confirmEnabled = valid,
         onDismiss = onDismiss,
         onConfirm = {
@@ -428,7 +394,7 @@ fun AccountFormDialog(
 
     FormDialog(
         title = if (existing == null) "Add account" else "Edit account",
-        confirmText = "Save",
+        confirmText = "Save account",
         confirmEnabled = valid,
         onDismiss = onDismiss,
         onConfirm = {
@@ -530,7 +496,7 @@ fun AddHoldingFormDialog(
 
     FormDialog(
         title = "Add holding",
-        confirmText = "Add",
+        confirmText = "Add holding",
         confirmEnabled = valid,
         onDismiss = onDismiss,
         onConfirm = {
@@ -757,7 +723,7 @@ fun TransactionFormDialog(
     initialQuantity: String = "",
     initialAmount: String = "",
     initialDate: String = "",
-    confirmText: String = "Add",
+    confirmText: String = "Add transaction",
     note: String? = null,
     /** Bonus/split choices; off when editing an existing buy/sell. */
     allowCorporateAction: Boolean = false,
@@ -922,9 +888,7 @@ fun TransactionFormDialog(
                         },
                         modifier = Modifier.weight(1f),
                         color = HfColors.Ivory,
-                        style = HfTextStyles.Label.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                        style = HfTextStyles.Label,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -937,9 +901,7 @@ fun TransactionFormDialog(
                         },
                         modifier = Modifier.weight(1f),
                         color = HfColors.Ivory,
-                        style = HfTextStyles.Label.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                        style = HfTextStyles.Label,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1030,7 +992,7 @@ fun TransactionFormDialog(
                 modifier = Modifier.semantics {
                     liveRegion = LiveRegionMode.Polite
                 },
-                color = if (preview != null) HfColors.Champagne else HfColors.LossRose,
+                color = if (preview != null) HfColors.Secondary else HfColors.LossRose,
                 style = HfTextStyles.BodySmall,
             )
         } else {

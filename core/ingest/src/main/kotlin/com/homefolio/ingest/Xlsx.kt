@@ -362,6 +362,7 @@ object XlsxImport {
         var best: Triple<TabularData, TabularParser, Double>? = null
         var bestSheetName: String? = null
         var bestPreambleRows = 0
+        var bestPreamble: List<List<String>> = emptyList()
         val visibleSheets = spreadsheet.sheets.filter { !it.hidden }
         val candidateSheets = visibleSheets.ifEmpty { spreadsheet.sheets }
         for (sheet in candidateSheets) {
@@ -373,12 +374,19 @@ object XlsxImport {
                 if (best == null || confidence > best.third) {
                     bestSheetName = sheet.name
                     bestPreambleRows = nonBlank.count { it.index < headerIndex }
+                    bestPreamble = nonBlank.filter { it.index < headerIndex }
+                        .map { it.value }
+                    val (preamblePan, preambleAccount) =
+                        extractPreambleIdentity(bestPreamble)
                     val data = TabularData(
-                        headers = header.map { it.trim() },
+                        headers = header.map { it.trim() }
+                            .dropLastWhile { it.isEmpty() },
                         rows = nonBlank.dropWhile { it.index <= headerIndex }
                             .map { (index, row) -> TabularRow(index + 1, row) },
                         warnings = spreadsheet.warnings +
                             "Sheet '${maskPansInText(sheet.name)}' used for import",
+                        preamblePanMasked = preamblePan,
+                        preambleAccountMasked = preambleAccount,
                     )
                     best = Triple(data, parser, confidence)
                 }

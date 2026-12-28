@@ -30,9 +30,16 @@ class StatementImportTest {
             StatementFormat.PDF,
             StatementFormatDetector.detect("%PDF-1.7".toByteArray(), "x.csv", "text/csv"),
         )
+        // Bare PK magic is a zip container, not proof of a workbook:
+        // a zipped CAS must unwrap, not die in the XLSX parser. A
+        // file named .xlsx still routes to XLSX for a precise error.
+        assertEquals(
+            StatementFormat.ZIP,
+            StatementFormatDetector.detect(byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 3, 4), "x.pdf", null),
+        )
         assertEquals(
             StatementFormat.XLSX,
-            StatementFormatDetector.detect(byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 3, 4), "x.pdf", null),
+            StatementFormatDetector.detect(byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 3, 4), "trades.xlsx", null),
         )
         assertEquals(
             StatementFormat.CSV,

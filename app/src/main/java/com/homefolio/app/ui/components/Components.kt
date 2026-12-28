@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -38,9 +40,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -66,8 +70,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -93,20 +102,64 @@ import kotlinx.coroutines.delay
 // Motion: one entrance, fade and rise 8dp, FastOutSlowIn, once per screen.
 // ---------------------------------------------------------------------------
 
+/** Central haptics: one vocabulary. Nav/selection taps are silent;
+ *  confirm = outcome accepted, reject = outcome refused/blocked. */
+object HfHaptics {
+    fun confirm(h: androidx.compose.ui.hapticfeedback.HapticFeedback) =
+        h.performHapticFeedback(HapticFeedbackType.LongPress)
+    fun reject(h: androidx.compose.ui.hapticfeedback.HapticFeedback) =
+        h.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    fun scrubTick(h: androidx.compose.ui.hapticfeedback.HapticFeedback) =
+        h.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+}
+
+/** True when the system animator scale is 0 (reduced motion). */
+@Composable
+fun hfReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        ) == 0f
+    }
+}
+
 @Composable
 fun Modifier.hfEntrance(delayMillis: Int = 0): Modifier {
-    var shown by remember { mutableStateOf(false) }
+    val reduced = hfReducedMotion()
+    var shown by remember { mutableStateOf(reduced) }
     LaunchedEffect(Unit) {
-        if (delayMillis > 0) delay(delayMillis.toLong())
+        if (reduced) { shown = true; return@LaunchedEffect }
+        // Stagger is capped: hero/first block only, never a long cascade.
+        val delay = delayMillis.coerceIn(0, 160)
+        if (delay > 0) delay(delay.toLong())
         shown = true
     }
     val progress by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(HfMotion.EntranceMs, easing = HfMotion.Easing),
+        animationSpec = tween(
+            if (reduced) 0 else HfMotion.EntranceMs,
+            easing = HfMotion.Easing,
+        ),
         label = "hfEntrance",
     )
     val risePx = with(LocalDensity.current) { HfSpace.Sm.toPx() }
-    return this.then(
+    val gate = if (progress < 0.99f) {
+        Modifier
+            .clearAndSetSemantics { }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            }
+    } else {
+        Modifier
+    }
+    return this.then(gate).then(
         Modifier.graphicsLayer {
             alpha = progress
             translationY = (1f - progress) * risePx
@@ -130,9 +183,9 @@ fun DoubleArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champag
     Canvas(
         modifier = modifier
             .size(HfShape.ArchMarkSmall)
-            .semantics { contentDescription = "Homefolio" }
+            .clearAndSetSemantics { }
     ) {
-        val stroke = 1.5.dp.toPx()
+        val stroke = (size.minDimension * 0.055f).coerceAtLeast(1.dp.toPx())
         fun arch(inset: Float, color: Color) {
             val path = Path().apply {
                 moveTo(inset, size.height - stroke)
@@ -144,7 +197,7 @@ fun DoubleArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champag
             drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
         }
         arch(stroke, tint)
-        arch(size.width * 0.18f, HfColors.Hairline)
+        arch(size.width * 0.18f, HfColors.SegmentSlate)
         drawCircle(
             color = tint,
             radius = size.minDimension * 0.07f,
@@ -153,10 +206,6 @@ fun DoubleArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champag
     }
 }
 
-/** Alias kept for existing callers; new code uses [DoubleArchMark]. */
-@Composable
-fun ArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champagne) =
-    DoubleArchMark(modifier = modifier, tint = tint)
 
 // ---------------------------------------------------------------------------
 // Cards and hairlines
@@ -228,7 +277,7 @@ fun HeroCard(
 /** Ledger hairline: the rule between entries in the book. */
 @Composable
 fun Hairline(modifier: Modifier = Modifier) {
-    HorizontalDivider(modifier = modifier, thickness = 1.dp, color = HfColors.Hairline)
+    Box(modifier = modifier.fillMaxWidth().height(1.dp).background(HfColors.Hairline))
 }
 
 /**
@@ -241,7 +290,7 @@ fun Hairline(modifier: Modifier = Modifier) {
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        modifier = modifier,
+        modifier = modifier.semantics { heading() },
         style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
@@ -343,12 +392,10 @@ fun KeyValueRow(
         ?: if (valueSerif) HfTextStyles.Figure else HfTextStyles.FigureSmall
     val rowModifier = Modifier
         .fillMaxWidth()
+        .clip(RoundedCornerShape(HfShape.ControlRadius))
         .then(
             if (onClick != null) {
-                Modifier.clickable(role = Role.Button) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
+                Modifier.clickable(role = Role.Button) { onClick() }
             } else {
                 Modifier
             }
@@ -416,13 +463,10 @@ fun KeyValueRow(
                     modifier = Modifier.alignByBaseline(),
                     horizontalAlignment = Alignment.End,
                 ) {
-                    Text(
+                    FitText(
                         text = value,
                         style = effectiveValueStyle.copy(color = valueColor),
                         textAlign = TextAlign.End,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     if (valueNote != null) {
                         Spacer(Modifier.height(HfSpace.Xs))
@@ -467,16 +511,13 @@ fun KeyValueRow(
                 Spacer(Modifier.height(HfSpace.Xs))
                 // Same figure edge as the side-by-side row: the reserved
                 // chevron slot (8 + 20) stays empty on the figure line.
-                Text(
+                FitText(
                     text = value,
                     modifier = Modifier
                         .align(Alignment.End)
                         .padding(end = HfSpace.Sm + HfShape.IconSize),
                     style = effectiveValueStyle.copy(color = valueColor),
                     textAlign = TextAlign.End,
-                    softWrap = false,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (valueNote != null) {
                     Spacer(Modifier.height(HfSpace.Xs))
@@ -531,8 +572,13 @@ fun ScopeChips(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    LaunchedEffect(selectedId, options) {
+        val idx = options.indexOfFirst { it.id == selectedId }
+        if (idx >= 0) listState.animateScrollToItem(idx)
+    }
     LazyRow(
+        state = listState,
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
         contentPadding = PaddingValues(horizontal = HfShape.PageMargin)
@@ -551,19 +597,16 @@ fun ScopeChips(
                     .background(container)
                     .border(
                         width = 1.dp,
-                        color = if (selected) HfColors.Champagne else HfColors.Hairline,
+                        color = if (selected) HfColors.Champagne else HfColors.Outline,
                         shape = shape
                     )
-                    .selectable(selected = selected, role = Role.Tab) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelect(option.id)
-                    }
+                    .selectable(selected = selected, role = Role.Tab) { onSelect(option.id) }
                     .semantics(mergeDescendants = true) {
                         contentDescription =
                             if (option.maskedPan != null) {
-                                "Scope ${option.name}, PAN ending ${option.maskedPan.takeLast(4)}"
+                                "${option.name}, PAN ending ${option.maskedPan.takeLast(4)}"
                             } else {
-                                "Scope ${option.name}"
+                                option.name
                             }
                     }
                     .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md)
@@ -591,7 +634,7 @@ fun ScopeChips(
                     Spacer(Modifier.width(HfSpace.Sm))
                     Text(
                         text = option.maskedPan,
-                        modifier = Modifier.alignByBaseline(),
+                        modifier = Modifier.alignByBaseline().widthIn(max = 96.dp),
                         style = HfTextStyles.MonoCaption.copy(
                             color = if (selected) HfColors.OnChampagne else HfColors.MutedSlate,
                         ),
@@ -657,7 +700,7 @@ fun SwitchRow(
                 contentDescription = if (subtitle != null) "$label. $subtitle" else label
             }
             .toggleable(value = checked, role = Role.Switch) { value ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                HfHaptics.confirm(haptics)
                 onCheckedChange(value)
             }
             .padding(vertical = HfSpace.Md)
@@ -704,7 +747,6 @@ fun NavRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .semantics(mergeDescendants = true) {
@@ -768,9 +810,9 @@ fun DeltaText(
     modifier: Modifier = Modifier,
     textAlign: TextAlign = TextAlign.Start
 ) {
-    val reference = amount?.toDouble() ?: percent ?: 0.0
-    val isGain = reference >= 0
-    val arrow = if (isGain) "▲" else "▼"
+    val reference = amount?.toDouble() ?: percent
+    val isZeroOrUnknown = reference == null || reference == 0.0
+    val isGain = (reference ?: 0.0) > 0
     val nbsp = '\u00A0'
     val body = when {
         hidden && amount != null -> MASKED_AMOUNT.replace(' ', nbsp)
@@ -781,16 +823,24 @@ fun DeltaText(
         percent != null -> formatSignedPercent(percent)
         else -> UNKNOWN_VALUE
     }
+    // Hidden or exactly zero: ivory, no arrow — direction must not leak
+    // through colour/arrow when amounts are hidden, and zero is not a gain.
+    val neutral = hidden || isZeroOrUnknown
     val spoken = when {
         hidden -> "amount hidden"
+        isZeroOrUnknown -> "no change $body$suffix"
         isGain -> "gain $body$suffix"
         else -> "loss $body$suffix"
     }
     Text(
-        text = "$arrow$nbsp$body$suffix",
+        text = if (neutral) "$body$suffix" else "${if (isGain) "▲" else "▼"}$nbsp$body$suffix",
         modifier = modifier.semantics { contentDescription = spoken },
         style = style.copy(
-            color = if (isGain) HfColors.Champagne else HfColors.LossRose,
+            color = when {
+                neutral -> HfColors.Ivory
+                isGain -> HfColors.Champagne
+                else -> HfColors.LossRose
+            },
         ),
         textAlign = textAlign,
         maxLines = 2,
@@ -820,7 +870,6 @@ fun HideAmountsButton(hidden: Boolean, onToggle: () -> Unit, modifier: Modifier 
         modifier = modifier
             .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggle()
             }
             .semantics(mergeDescendants = true) {
@@ -884,6 +933,7 @@ fun FitFigure(
     text: String,
     style: TextStyle,
     modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Start,
 ) {
     BoxWithConstraints(modifier = modifier) {
         val measurer = rememberTextMeasurer()
@@ -896,30 +946,61 @@ fun FitFigure(
                 maxLines = 1,
             ).size.width
         }
-        val scale = if (measuredWidth > maxWidthPx && measuredWidth > 0) {
+        val rawScale = if (measuredWidth > maxWidthPx && measuredWidth > 0) {
             maxWidthPx / measuredWidth
         } else {
             1f
         }
+        // Floor by role: never shrink below 11sp (hero) / 12sp (row
+        // figures) — below that the row stacks instead. Quantise to
+        // 0.5sp steps so neighbouring rows share sizes, and scale
+        // tracking with size so tight figures stay tight.
+        val baseSp = if (style.fontSize.isSpecified) style.fontSize.value else 15f
+        val floorSp = if (baseSp >= 24f) 18f else 12f
+        val scaledSp = (baseSp * rawScale).coerceAtLeast(floorSp)
+        val quantisedSp = if (rawScale < 1f) {
+            (kotlin.math.floor(scaledSp * 2f) / 2f).coerceAtLeast(floorSp)
+        } else {
+            baseSp
+        }
+        val scale = quantisedSp / baseSp
         Text(
             text = text,
             style = if (scale < 1f) {
                 style.copy(
-                    fontSize = style.fontSize * scale,
+                    fontSize = androidx.compose.ui.unit.TextUnit(
+                        quantisedSp,
+                        androidx.compose.ui.unit.TextUnitType.Sp,
+                    ),
                     lineHeight = if (style.lineHeight.isSpecified) {
                         style.lineHeight * scale
                     } else {
                         style.lineHeight
                     },
+                    letterSpacing = if (style.letterSpacing.isSpecified) {
+                        style.letterSpacing * scale
+                    } else {
+                        style.letterSpacing
+                    },
                 )
             } else {
                 style
             },
+            textAlign = textAlign,
             maxLines = 1,
             softWrap = false,
         )
     }
 }
+
+/** Money/label text that fits by shrinking (quantised), never ellipsises. */
+@Composable
+fun FitText(
+    text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Start,
+) = FitFigure(text = text, style = style, modifier = modifier, textAlign = textAlign)
 
 /** Quiet champagne text action, 48dp target, optional leading icon. */
 @Composable
@@ -936,7 +1017,6 @@ fun QuietAction(
         modifier = modifier
             .clip(RoundedCornerShape(HfShape.ControlRadius))
             .clickable(role = Role.Button, enabled = enabled) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .semantics(mergeDescendants = true) {
@@ -1002,7 +1082,7 @@ fun ScreenHeader(
             }
             Text(
                 text = title,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
                 style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
                 softWrap = false,
                 maxLines = 1,
@@ -1047,10 +1127,9 @@ fun BackHeader(
         if (onBack != null) {
             IconButton(
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onBack()
                 },
-                modifier = Modifier.size(HfShape.MinTouchTarget),
+                modifier = Modifier.size(HfShape.MinTouchTarget).clip(RoundedCornerShape(HfShape.ControlRadius)),
             ) {
                 HfIcon(HfIcons.back, contentDescription = "Back", tint = HfColors.Ivory)
             }
@@ -1060,6 +1139,7 @@ fun BackHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
+                modifier = Modifier.semantics { heading() },
                 style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -1102,7 +1182,7 @@ fun PrimaryButton(
     val haptics = LocalHapticFeedback.current
     Button(
         onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            HfHaptics.confirm(haptics)
             onClick()
         },
         enabled = enabled,
@@ -1116,7 +1196,8 @@ fun PrimaryButton(
             contentColor = HfColors.OnChampagne,
             disabledContainerColor = HfColors.Higher,
             disabledContentColor = HfColors.MutedSlate
-        )
+        ),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp, focusedElevation = 0.dp, hoveredElevation = 0.dp, disabledElevation = 0.dp)
     ) {
         // Centred when it wraps: a two-line label ("Preview Schedule
         // 112A worksheet" at font_scale 1.3) previously ragged left
@@ -1155,7 +1236,8 @@ fun SecondaryButton(
             disabledContainerColor = HfColors.Raised,
             disabledContentColor = HfColors.MutedSlate
         ),
-        border = BorderStroke(1.dp, HfColors.Hairline)
+        border = BorderStroke(1.dp, HfColors.Outline),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp, focusedElevation = 0.dp, hoveredElevation = 0.dp, disabledElevation = 0.dp)
     ) {
         // Centred when it wraps: a two-line label ("Preview Schedule
         // 112A worksheet" at font_scale 1.3) previously ragged left
@@ -1209,9 +1291,10 @@ fun HfDialog(
     confirmEnabled: Boolean = true,
     destructive: Boolean = false,
     dismissText: String? = "Cancel",
+    busy: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Dialog(onDismissRequest = onDismissRequest) {
+    Dialog(onDismissRequest = { if (!busy) onDismissRequest() }) {
         Surface(
             modifier = modifier
                 .widthIn(max = HfShape.DialogMaxWidth)
@@ -1234,6 +1317,7 @@ fun HfDialog(
             ) {
                 Text(
                     text = title,
+                    modifier = Modifier.semantics { heading() },
                     style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1282,11 +1366,12 @@ fun HfDialog(
                                 SecondaryButton(
                                     text = dismissText!!,
                                     onClick = onDismissRequest,
+                                    enabled = !busy,
                                 )
                                 PrimaryButton(
                                     text = confirmText!!,
                                     onClick = onConfirm!!,
-                                    enabled = confirmEnabled,
+                                    enabled = confirmEnabled && !busy,
                                     destructive = destructive,
                                 )
                             }
@@ -1301,6 +1386,7 @@ fun HfDialog(
                                     SecondaryButton(
                                         text = dismissText,
                                         onClick = onDismissRequest,
+                                        enabled = !busy,
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight(),
@@ -1313,7 +1399,7 @@ fun HfDialog(
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight(),
-                                        enabled = confirmEnabled,
+                                        enabled = confirmEnabled && !busy,
                                         destructive = destructive,
                                     )
                                 }
@@ -1343,20 +1429,39 @@ fun EmptyState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xxl),
-        // Centred when the caller gives it the full screen (Detail's
-        // missing-holding state passes fillMaxSize and previously got
-        // a top-stuck block); no effect at wrap height.
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // v0.4.1 crash fix: EmptyState used to always verticalScroll, but
+    // callers place it inside already-scrollable parents (Summary/Tax
+    // verticalScroll columns, Holdings LazyColumn item). A vertically
+    // scrollable measured with infinite max height throws
+    // IllegalStateException — hit on device after a CAS import left a
+    // scope/filter with no holdings to show. Only scroll when the
+    // incoming height is bounded (full-screen callers, landscape /
+    // large-font overflow); inside a scrolling parent the parent
+    // already scrolls, so render a plain column.
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
     ) {
+        val boundedHeight = maxHeight != androidx.compose.ui.unit.Dp.Infinity
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (boundedHeight) {
+                        Modifier.verticalScroll(rememberScrollState())
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xxl),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
         DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
         Spacer(Modifier.height(HfSpace.Lg))
         Text(
             text = title,
+            modifier = Modifier.semantics { heading() },
             style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
             textAlign = TextAlign.Center,
             maxLines = 3,
@@ -1375,6 +1480,7 @@ fun EmptyState(
                 onClick = onAction,
             )
         }
+        }
     }
 }
 
@@ -1386,7 +1492,7 @@ fun LedgerLoadingState(message: String, modifier: Modifier = Modifier) {
             // Same margin and rhythm as EmptyState: a long message
             // previously wrapped edge-to-edge with no page margin.
             .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xxl)
-            .semantics(mergeDescendants = true) { contentDescription = message },
+            .semantics(mergeDescendants = true) { contentDescription = message; liveRegion = LiveRegionMode.Polite },
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1420,53 +1526,18 @@ fun RangeSelector(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = LocalHapticFeedback.current
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm)
     ) {
-        options.forEachIndexed { index, option ->
-            val isSelected = option == selected
-            val container by animateColorAsState(
-                targetValue = if (isSelected) HfColors.Higher else Color.Transparent,
-                animationSpec = tween(HfMotion.DurationMs, easing = HfMotion.Easing),
-                label = "rangeSelector",
+        options.forEach { option ->
+            HfChip(
+                label = option,
+                selected = option == selected,
+                onClick = { onSelect(option) },
+                modifier = Modifier.weight(1f),
+                contentDescription = "Range $option",
             )
-            // First label starts where the chart starts, last label ends
-            // where it ends (4dp inset = the chart's side padding);
-            // middle labels centre in their cells.
-            val alignment = when (index) {
-                0 -> Alignment.CenterStart
-                options.lastIndex -> Alignment.CenterEnd
-                else -> Alignment.Center
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(HfShape.ControlRadius))
-                    .background(container)
-                    .selectable(selected = isSelected, role = Role.Tab) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelect(option)
-                    }
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "Range $option"
-                    }
-                    .padding(horizontal = HfSpace.Xs, vertical = HfSpace.Md)
-                    .heightIn(min = 24.dp),
-                contentAlignment = alignment
-            ) {
-                Text(
-                    text = option,
-                    style = HfTextStyles.Label.copy(
-                        color = if (isSelected) HfColors.Champagne else HfColors.MutedSlate,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    softWrap = false,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }
@@ -1503,7 +1574,7 @@ fun LineChart(
             if (points.size < 2) return@Canvas
             val topPad = HfSpace.Md.toPx()
             val bottomPad = HfSpace.Md.toPx()
-            val sidePad = HfSpace.Xs.toPx()
+            val sidePad = HfSpace.Sm.toPx()
             val usableHeight = size.height - topPad - bottomPad
             val usableWidth = size.width - sidePad * 2
             val stepX = usableWidth / (points.size - 1)
@@ -1585,13 +1656,157 @@ fun LineChart(
     }
 }
 
-/** Small filled dot used in legends. */
+/** Legend line sample: a short rule in the series colour, not a dot. */
 @Composable
 fun LegendDot(color: Color, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .size(8.dp)
-            .clip(CircleShape)
+            .width(HfSpace.Lg)
+            .height(2.dp)
+            .clip(RoundedCornerShape(HfShape.BarRadius))
             .background(color)
     )
+}
+
+// ---------------------------------------------------------------------------
+// One chip, one field, one icon tile — feature screens do not copy these.
+// ---------------------------------------------------------------------------
+
+@Composable
+fun HfChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentDescription: String = label,
+) {
+    val shape = RoundedCornerShape(HfShape.PillRadius)
+    val container by animateColorAsState(
+        targetValue = when {
+            selected -> HfColors.ChampagneTint
+            else -> HfColors.Raised
+        },
+        animationSpec = tween(HfMotion.DurationMs, easing = HfMotion.Easing),
+        label = "hfChip",
+    )
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(container)
+            .border(
+                1.dp,
+                if (selected) HfColors.Champagne else HfColors.Outline,
+                shape,
+            )
+            .selectable(selected = selected, enabled = enabled, role = Role.Tab) { onClick() }
+            .semantics(mergeDescendants = true) { this.contentDescription = contentDescription }
+            .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md)
+            .heightIn(min = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = HfTextStyles.Label.copy(
+                color = when {
+                    !enabled -> HfColors.MutedSlate
+                    selected -> HfColors.OnChampagneWash
+                    else -> HfColors.Secondary
+                },
+            ),
+            softWrap = false,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** The one field colour set: Outline unfocused (1.4.11), champagne focused. */
+@Composable
+fun hfFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
+    focusedContainerColor = HfColors.Background,
+    unfocusedContainerColor = HfColors.Background,
+    disabledContainerColor = HfColors.Background,
+    errorContainerColor = HfColors.Background,
+    focusedBorderColor = HfColors.Champagne,
+    unfocusedBorderColor = HfColors.Outline,
+    disabledBorderColor = HfColors.Hairline,
+    errorBorderColor = HfColors.LossRose,
+    focusedTextColor = HfColors.Ivory,
+    unfocusedTextColor = HfColors.Ivory,
+    disabledTextColor = HfColors.MutedSlate,
+    errorTextColor = HfColors.Ivory,
+    cursorColor = HfColors.Champagne,
+    errorCursorColor = HfColors.LossRose,
+    focusedLabelColor = HfColors.Champagne,
+    unfocusedLabelColor = HfColors.MutedSlate,
+    focusedPlaceholderColor = HfColors.MutedSlate,
+    unfocusedPlaceholderColor = HfColors.MutedSlate,
+    focusedSupportingTextColor = HfColors.MutedSlate,
+    unfocusedSupportingTextColor = HfColors.MutedSlate,
+    errorSupportingTextColor = HfColors.LossRose,
+)
+
+@Composable
+fun HfTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    singleLine: Boolean = true,
+    keyboardOptions: androidx.compose.foundation.text.KeyboardOptions =
+        androidx.compose.foundation.text.KeyboardOptions.Default,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation =
+        androidx.compose.ui.text.input.VisualTransformation.None,
+    supportingText: String? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp),
+        enabled = enabled,
+        isError = isError,
+        singleLine = singleLine,
+        label = label?.let { { Text(it, style = HfTextStyles.Label) } },
+        placeholder = placeholder?.let {
+            { Text(it, style = HfTextStyles.Input.copy(color = HfColors.MutedSlate)) }
+        },
+        supportingText = supportingText?.let {
+            { Text(it, style = HfTextStyles.Caption) }
+        },
+        textStyle = HfTextStyles.Input.copy(color = HfColors.Ivory),
+        keyboardOptions = keyboardOptions,
+        visualTransformation = visualTransformation,
+        shape = RoundedCornerShape(HfShape.ControlRadius),
+        colors = hfFieldColors(),
+    )
+}
+
+/** Icon tile, kept only where a door needs a mark (FirstRun). */
+@Composable
+fun HfIconTile(icon: ImageVector, modifier: Modifier = Modifier, tint: Color = HfColors.Secondary) {
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .background(HfColors.Higher),
+        contentAlignment = Alignment.Center,
+    ) {
+        HfIcon(icon = icon, contentDescription = null, tint = tint)
+    }
+}
+
+/** Centred max-width content column for wide windows; safe-drawing insets. */
+@Composable
+fun HfContentWidth(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Box(
+            Modifier
+                .widthIn(max = HfShape.ContentMaxWidth)
+                .fillMaxWidth(),
+        ) { content() }
+    }
 }

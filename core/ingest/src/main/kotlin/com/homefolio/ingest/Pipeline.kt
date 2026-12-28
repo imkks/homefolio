@@ -94,6 +94,7 @@ fun buildPreview(
             currency = tx.currency,
             accountMasked = tx.accountMasked,
             panMasked = tx.panMasked,
+            balance = tx.printedBalance(),
             fingerprint = tx.fingerprint(),
         )
     }
@@ -102,7 +103,7 @@ fun buildPreview(
         source = result.source,
         fileName = sanitizeFileName(fileName),
         transactions = classified,
-        holdings = result.holdings,
+        holdings = dedupeHoldings(result.holdings.map(::finishHolding)),
         panMasked = result.panMasked
             ?: result.transactions.firstNotNullOfOrNull { it.panMasked },
         periodStart = result.periodStart,
@@ -114,17 +115,27 @@ fun buildPreview(
 
 /**
  * True when both sides name a folio/account/PAN and they differ.
- * Masked forms vary by source ("XXXX5678", "Folio ••5678",
- * "XXXXX1234F" vs "••••••1234"), so compare the last four digits
- * (or alphanumerics) rather than the whole masked string.
+ * Comparison is on the FULL masked identity, never the last 4 digits:
+ * folios "XXX5678" and "XXXXX5678" and PANs "XXXXX1234F" vs
+ * "XXXXX1234K" are different holders, and an identical SIP in the
+ * other folio must not be swallowed as a duplicate. Only cosmetic
+ * differences are normalised (case, spaces, label prefixes, bullet
+ * masks read as X); a genuinely different mask length still differs,
+ * which errs toward keeping both rows for review.
  */
 private fun differentHolder(tx: ParsedTransaction, candidate: ExistingTransaction): Boolean {
     fun holderKey(value: String?): String? {
         if (value.isNullOrBlank()) return null
-        val digits = value.filter { it.isDigit() }
-        if (digits.length >= 4) return "d:" + digits.takeLast(4)
-        val alnum = value.filter { it.isLetterOrDigit() }.uppercase()
-        return if (alnum.length >= 4) "a:" + alnum.takeLast(4) else null
+        var key = value.uppercase()
+            .replace(Regex("""[•·*]"""), "X")
+            .replace(Regex("""[^A-Z0-9]"""), "")
+        for (label in listOf("FOLIONO", "FOLIO", "ACCOUNTNO", "ACCOUNT", "CLIENTID", "CLIENT", "BOID", "DPID", "PAN")) {
+            if (key.startsWith(label) && key.length > label.length) {
+                key = key.removePrefix(label)
+                break
+            }
+        }
+        return key.ifEmpty { null }
     }
     fun differs(a: String?, b: String?): Boolean {
         val keyA = holderKey(a)
@@ -134,6 +145,29 @@ private fun differentHolder(tx: ParsedTransaction, candidate: ExistingTransactio
     return differs(tx.instrument.folioMasked, candidate.instrument.folioMasked) ||
         differs(tx.accountMasked, candidate.accountMasked) ||
         differs(tx.panMasked, candidate.panMasked)
+}
+
+/**
+ * Exact-duplicate holding snapshots (a repeated folio page, a section
+ * printed twice) collapse to one. Identity includes folio/account/PAN
+ * and as-of date, so the same ISIN in two folios stays two holdings.
+ */
+private fun dedupeHoldings(holdings: List<ParsedHolding>): List<ParsedHolding> {
+    val seen = mutableSetOf<String>()
+    return holdings.filter { holding ->
+        val key = listOf(
+            holding.source.name,
+            holding.instrument.identityKey().orEmpty(),
+            holding.instrument.folioMasked.orEmpty(),
+            holding.accountMasked.orEmpty(),
+            holding.panMasked.orEmpty(),
+            holding.quantity?.stripTrailingZeros()?.toPlainString().orEmpty(),
+            holding.price?.stripTrailingZeros()?.toPlainString().orEmpty(),
+            holding.currentValue?.stripTrailingZeros()?.toPlainString().orEmpty(),
+            holding.asOfDate?.toString().orEmpty(),
+        ).joinToString("|")
+        seen.add(key)
+    }
 }
 
 private fun classify(
@@ -186,6 +220,15 @@ private fun classify(
             if (candidate.tradeDate != tx.tradeDate ||
                 candidate.type?.canonicalForMatch() != canonicalType
             ) continue
+            // A progressing printed balance proves two identical rows
+            // are both real (two SIP mandates); only a repeat with the
+            // same balance is a duplicate print. Skip such candidates
+            // entirely - they are distinct, not conflicts.
+            val balanceDiffers = tx.printedBalance()
+                .differsFrom(candidate.balance, config.quantityTolerance)
+            if (balanceDiffers) continue
+            val currencyDiffers = tx.currency != null && candidate.currency != null &&
+                !tx.currency.equals(candidate.currency, ignoreCase = true)
             val sameQuantity = tx.quantity.equalsWithin(candidate.quantity, config.quantityTolerance)
             val sameAmount = tx.amount.equalsWithin(candidate.amount, config.moneyTolerance)
             val priceDiffers = tx.price.differsFrom(candidate.price, config.moneyTolerance)
@@ -193,6 +236,16 @@ private fun classify(
             val quantityDiffers = tx.quantity.differsFrom(candidate.quantity, config.quantityTolerance)
             val samePrice = tx.price.equalsWithin(candidate.price, config.moneyTolerance)
             when {
+                // Same numbers in a different currency are not the same
+                // transaction; surface as a conflict for review rather
+                // than deduping a USD row against an INR row.
+                currencyDiffers && (sameQuantity || sameAmount) ->
+                    return Classification.Conflict(
+                        candidate.id,
+                        differingFields(tx, candidate, config),
+                        "Same instrument/date/type but currency differs " +
+                            "(${candidate.currency} vs ${tx.currency})",
+                    )
                 // Identical material fields, possibly from another
                 // source (Groww vs CAS, broker vs generic CSV): one
                 // transaction, not two. Cash rows have no quantity, so
@@ -240,8 +293,13 @@ private fun differingFields(
     if (tx.quantity.differsFrom(existing.quantity, config.quantityTolerance)) differing += "quantity"
     if (tx.price.differsFrom(existing.price, config.moneyTolerance)) differing += "price"
     if (tx.amount.differsFrom(existing.amount, config.moneyTolerance)) differing += "amount"
-    if (tx.currency != null && existing.currency != null && tx.currency != existing.currency) {
+    if (tx.currency != null && existing.currency != null &&
+        !tx.currency.equals(existing.currency, ignoreCase = true)
+    ) {
         differing += "currency"
+    }
+    if (tx.printedBalance().differsFrom(existing.balance, config.quantityTolerance)) {
+        differing += "balance"
     }
     return differing
 }
@@ -268,6 +326,13 @@ data class CommitOptions(
     val excludedIndexes: Set<Int> = emptySet(),
     /** Import duplicates anyway (rare; user explicitly forced it). */
     val includeDuplicates: Boolean = false,
+    /**
+     * Import rows that are not yet classifiable (type or trade date
+     * missing, or zero confidence). Default false: such rows are
+     * NeedsReview and are excluded from the commit plan until the
+     * user classifies/dates them, instead of inserting garbage.
+     */
+    val includeNeedsReview: Boolean = false,
 )
 
 sealed interface PlannedAction {
@@ -315,6 +380,21 @@ fun buildCommitPlan(
     for (row in preview.transactions) {
         if (row.index in options.excludedIndexes) {
             skipped += SkippedEntry(row.index, "Excluded by user in review")
+            continue
+        }
+        val tx = row.transaction
+        if (!options.includeNeedsReview &&
+            (tx.type == null || tx.tradeDate == null || tx.confidence <= 0.0)
+        ) {
+            val missing = listOfNotNull(
+                if (tx.type == null) "type not recognised" else null,
+                if (tx.tradeDate == null) "trade date missing" else null,
+                if (tx.confidence <= 0.0) "zero confidence" else null,
+            ).joinToString(", ")
+            skipped += SkippedEntry(
+                row.index,
+                "Needs review ($missing); excluded from commit by default",
+            )
             continue
         }
         when (val classification = row.classification) {

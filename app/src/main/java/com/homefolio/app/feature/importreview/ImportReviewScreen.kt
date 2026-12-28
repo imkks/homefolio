@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -36,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -60,11 +58,16 @@ import com.homefolio.app.data.importing.ReconciliationSummary
 import com.homefolio.app.data.importing.RowConflictChoice
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.importing.validateNeedsReviewEdit
-import com.homefolio.app.ui.components.ArchMark
+import com.homefolio.app.ui.components.DoubleArchMark
+import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.LedgerLoadingState
+import com.homefolio.app.ui.components.QuietAction
+import com.homefolio.app.ui.components.hfFieldColors
+import com.homefolio.app.ui.components.FitText
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
@@ -87,6 +90,9 @@ import com.homefolio.app.ui.state.signedMoneyText
 import com.homefolio.ingest.Classification
 import com.homefolio.ingest.ClassifiedTransaction
 import com.homefolio.ingest.ExistingTransaction
+import com.homefolio.ingest.TxType
+import java.math.BigDecimal
+import kotlin.math.roundToInt
 
 /**
  * Import review, wired to the real ingest pipeline + import repository:
@@ -111,7 +117,9 @@ fun ImportReviewScreen(
     val importState by state.importState.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
     val haptics = LocalHapticFeedback.current
-    if (importState.preview == null && importState.phase == ImportPhase.IDLE) {
+    if (importState.preview == null && importState.phase == ImportPhase.IDLE &&
+        !importState.busy
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -124,7 +132,8 @@ fun ImportReviewScreen(
                 body = importState.message
                     ?: "Choose a statement from the Inbox to review it here.",
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .hfEntrance(),
                 actionLabel = "Back to Inbox",
                 onAction = onBack,
@@ -132,6 +141,27 @@ fun ImportReviewScreen(
         }
         return
     }
+    // Busy with no preview is the parse stage (phase is still IDLE
+    // while the picked file is read), not an empty review.
+    if (importState.preview == null &&
+        (importState.phase == ImportPhase.PREVIEW || importState.busy)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(HfColors.Background),
+        ) {
+            BackHeader(title = "Review import", onBack = onBack)
+            Hairline()
+            LedgerLoadingState(
+                message = "Reading your statement",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
+        return
+    }
+    // Committed/undone screens do not read the preview; PREVIEW with no
+    // preview returned above, so this never fabricates a review.
     val preview = importState.preview
         ?: com.homefolio.ingest.ImportPreview(source = com.homefolio.ingest.SourceKind.UNKNOWN)
 
@@ -157,10 +187,10 @@ fun ImportReviewScreen(
                     val result = importState.commitResult
                     val inserted = result?.inserted ?: 0
                     SectionCard {
-                        ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
+                        DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                         Spacer(Modifier.height(HfSpace.Lg))
                         Text(
-                            text = "Import committed",
+                            text = "Import added",
                             color = HfColors.Ivory,
                             style = HfTextStyles.ScreenTitle,
                         )
@@ -168,18 +198,21 @@ fun ImportReviewScreen(
                         Row(
                             modifier = Modifier.semantics(mergeDescendants = true) {
                                 contentDescription =
-                                    "$inserted transactions added to your ledger"
+                                    "$inserted rows added to your ledger"
                             },
                         ) {
                             Text(
                                 text = "$inserted",
                                 modifier = Modifier.alignBy(LastBaseline),
-                                style = HfTextStyles.FigureLarge.copy(color = HfColors.Champagne),
+                                style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
                                 softWrap = false,
                             )
                             Spacer(Modifier.width(HfSpace.Md))
+                            // "Rows", not "transactions": inserted also
+                            // counts opening holdings added from the
+                            // statement snapshot.
                             Text(
-                                text = "transactions added\nto your ledger",
+                                text = "rows added\nto your ledger",
                                 modifier = Modifier
                                     .weight(1f)
                                     .alignBy(LastBaseline),
@@ -190,14 +223,63 @@ fun ImportReviewScreen(
                         Spacer(Modifier.height(HfSpace.Lg))
                         Hairline()
                         Spacer(Modifier.height(HfSpace.Lg))
+                        // Full accounting: every preview row is either
+                        // added or named here with its reason, so the
+                        // committed counts can be checked against the
+                        // preview the user approved.
                         Text(
                             text = buildString {
                                 if (result != null) {
+                                    val knownDuplicates = preview.duplicateCount
+                                        .coerceAtMost(result.duplicatesSkipped)
                                     append(
-                                        "${result.duplicatesSkipped} duplicates and " +
+                                        "$knownDuplicates duplicates and " +
                                             "${result.conflictsSkipped} conflicts " +
                                             "were skipped. ",
                                     )
+                                    val extraDuplicates =
+                                        result.duplicatesSkipped - knownDuplicates
+                                    if (extraDuplicates > 0) {
+                                        append(
+                                            "$extraDuplicates more " +
+                                                (if (extraDuplicates == 1) {
+                                                    "row matched a row"
+                                                } else {
+                                                    "rows matched rows"
+                                                }) +
+                                                " already in your ledger when " +
+                                                "adding, so " +
+                                                (if (extraDuplicates == 1) {
+                                                    "it was"
+                                                } else {
+                                                    "they were"
+                                                }) +
+                                                " not added again. ",
+                                        )
+                                    }
+                                    if (result.needsReviewSkipped > 0) {
+                                        append(
+                                            "${result.needsReviewSkipped} " +
+                                                (if (result.needsReviewSkipped == 1) {
+                                                    "row that needed review was"
+                                                } else {
+                                                    "rows that needed review were"
+                                                }) +
+                                                " not added. ",
+                                        )
+                                    }
+                                    if (preview.skippedRows > 0) {
+                                        append(
+                                            "${preview.skippedRows} statement " +
+                                                (if (preview.skippedRows == 1) {
+                                                    "row was"
+                                                } else {
+                                                    "rows were"
+                                                }) +
+                                                " skipped while reading and " +
+                                                "not added. ",
+                                        )
+                                    }
                                 }
                                 append(
                                     "Summary and Holdings already include " +
@@ -235,22 +317,53 @@ fun ImportReviewScreen(
                             )
                         }
                     }
-                    result?.reconciliation?.let { reconciliation ->
+                    if (result != null) {
                         Spacer(Modifier.height(HfSpace.SectionGap))
-                        ReconciliationCard(
-                            reconciliation = reconciliation,
-                            amountsHidden = amountsHidden,
-                        )
+                        val reconciliation = result.reconciliation
+                        if (reconciliation != null) {
+                            ReconciliationCard(
+                                reconciliation = reconciliation,
+                                amountsHidden = amountsHidden,
+                            )
+                        } else {
+                            // Never silently omit the check: a missing
+                            // summary means it could not be worked out,
+                            // not that the totals match.
+                            SectionCard {
+                                Text(
+                                    text = "Reconciliation",
+                                    color = HfColors.Ivory,
+                                    style = HfTextStyles.SectionTitle,
+                                )
+                                Spacer(Modifier.height(HfSpace.Xs))
+                                Text(
+                                    text = "Could not be checked",
+                                    color = HfColors.LossRose,
+                                    style = HfTextStyles.Label,
+                                )
+                                Spacer(Modifier.height(HfSpace.Md))
+                                Text(
+                                    text = "The import was added, but the " +
+                                        "statement closing total could not " +
+                                        "be compared with your ledger. " +
+                                        "Check Holdings against the " +
+                                        "statement before relying on the " +
+                                        "totals.",
+                                    color = HfColors.Secondary,
+                                    style = HfTextStyles.BodySmall,
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(HfSpace.SectionGap))
                     Column(
                         verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
                     ) {
-                        PrimaryButton(text = "Done", onClick = onBack)
+                        PrimaryButton(text = "Back to Inbox", onClick = onBack)
                         SecondaryButton(
-                            text = if (importState.busy) "Undoing…" else "Undo this import",
+                            text = if (importState.busy) "Undoing import" else "Undo this import",
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                HfHaptics.confirm(haptics)
                                 state.undoImport()
                             },
                             enabled = !importState.busy,
@@ -261,7 +374,7 @@ fun ImportReviewScreen(
 
                 ImportPhase.UNDONE -> {
                     SectionCard {
-                        ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
+                        DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                         Spacer(Modifier.height(HfSpace.Lg))
                         Text(
                             text = "Import undone",
@@ -284,7 +397,7 @@ fun ImportReviewScreen(
                             text = "Import another statement",
                             onClick = { state.resetImport(); onBack() },
                         )
-                        SecondaryButton(text = "Done", onClick = onBack)
+                        SecondaryButton(text = "Back to Inbox", onClick = onBack)
                     }
                     return@Column
                 }
@@ -317,16 +430,15 @@ fun ImportReviewScreen(
                             append(" · ${preview.periodStart.dateText()} to ")
                             append(preview.periodEnd.dateText())
                         }
-                        append(" · ${preview.transactions.size} transactions")
+                        append(" · ${preview.transactions.size} " + if (preview.transactions.size == 1) "transaction" else "transactions")
                         if (preview.holdings.isNotEmpty()) {
-                            append(" · ${preview.holdings.size} holdings")
+                            append(" · ${preview.holdings.size} " + if (preview.holdings.size == 1) "holding" else "holdings")
                         }
                         if (preview.skippedRows > 0) {
-                            append(" · ${preview.skippedRows} rows skipped")
+                            append(" · ${preview.skippedRows} " + if (preview.skippedRows == 1) "row skipped" else "rows skipped")
                         }
                     },
                     style = HfTextStyles.BodySmall.copy(
-                        fontFeatureSettings = HfTabularFigures,
                         color = HfColors.MutedSlate,
                     ),
                 )
@@ -351,14 +463,17 @@ fun ImportReviewScreen(
                         Spacer(Modifier.height(HfSpace.Xs))
                         Text(
                             text = "${importState.commitCount}",
-                            style = HfTextStyles.FigureLarge.copy(color = HfColors.Champagne),
+                            style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
                             softWrap = false,
                         )
                     }
-                    ArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
+                    DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                 }
                 Spacer(Modifier.height(HfSpace.Lg))
                 Hairline()
+                val lowConfidenceCount = preview.transactions.count {
+                    it.transaction.confidence < LOW_CONFIDENCE
+                } + preview.holdings.count { it.confidence < LOW_CONFIDENCE }
                 SummaryRow(
                     label = "Duplicate",
                     note = "Already in your ledger, skipped",
@@ -376,7 +491,9 @@ fun ImportReviewScreen(
                 }
                 Hairline()
                 SummaryRow(
-                    isLast = true,
+                    isLast = lowConfidenceCount == 0 &&
+                        preview.warnings.isEmpty() &&
+                        preview.skippedRows == 0,
                     label = "Conflict",
                     note = if (preview.conflictCount > 0) {
                         "Needs your decision below"
@@ -390,6 +507,70 @@ fun ImportReviewScreen(
                         HfColors.Secondary
                     },
                 )
+                if (lowConfidenceCount > 0) {
+                    Hairline()
+                    SummaryRow(
+                        isLast = preview.warnings.isEmpty() &&
+                            preview.skippedRows == 0,
+                        label = "Read with low confidence",
+                        note = "Flagged on each row below — check " +
+                            "against the statement",
+                        count = lowConfidenceCount,
+                        countColor = HfColors.LossRose,
+                    )
+                }
+                if (preview.warnings.isNotEmpty()) {
+                    Hairline()
+                    SummaryRow(
+                        isLast = preview.skippedRows == 0,
+                        label = "Warnings while reading",
+                        note = "Listed in full below",
+                        count = preview.warnings.size,
+                        countColor = HfColors.LossRose,
+                    )
+                }
+                if (preview.skippedRows > 0) {
+                    Hairline()
+                    SummaryRow(
+                        isLast = true,
+                        label = "Skipped while reading",
+                        note = "Not added — reasons below",
+                        count = preview.skippedRows,
+                        countColor = HfColors.LossRose,
+                    )
+                }
+                if (preview.holdings.isNotEmpty()) {
+                    Spacer(Modifier.height(HfSpace.Lg))
+                    Hairline()
+                    val closingTotal = preview.holdings
+                        .mapNotNull { it.currentValue }
+                        .takeIf { it.size == preview.holdings.size }
+                        ?.fold(BigDecimal.ZERO, BigDecimal::add)
+                    if (closingTotal != null) {
+                        TotalRow(
+                            label = "Statement closing total",
+                            amount = closingTotal,
+                            amountsHidden = amountsHidden,
+                        )
+                        Text(
+                            text = "Compared with your ledger for the " +
+                                "same holdings after adding, at the " +
+                                "statement's own prices.",
+                            color = HfColors.MutedSlate,
+                            style = HfTextStyles.Caption,
+                        )
+                    } else {
+                        Spacer(Modifier.height(HfSpace.Md))
+                        Text(
+                            text = "The statement did not state a " +
+                                "closing value for every holding, so " +
+                                "the closing total cannot be compared " +
+                                "in full after adding.",
+                            color = HfColors.MutedSlate,
+                            style = HfTextStyles.BodySmall,
+                        )
+                    }
+                }
             }
 
             SectionBlock("Accounts") {
@@ -403,7 +584,7 @@ fun ImportReviewScreen(
                         .groupingBy { it }.eachCount()
                     if (byHolder.isEmpty()) {
                         Text(
-                            text = "No holder identified on this statement.",
+                            text = "No person identified on this statement.",
                             modifier = Modifier.padding(vertical = HfSpace.Md),
                             color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
@@ -416,7 +597,7 @@ fun ImportReviewScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = HfSpace.Md)
                                 .semantics {
-                                    contentDescription = "Holder, PAN ending " +
+                                    contentDescription = "Person, PAN ending " +
                                         "${masked?.filter { it.isDigit() }?.takeLast(4) ?: "unknown"}, $count rows"
                                 },
                         ) {
@@ -424,9 +605,9 @@ fun ImportReviewScreen(
                                 text = buildAnnotatedString {
                                     append(
                                         if (masked == null) {
-                                            "Holder not identified"
+                                            "Person not identified"
                                         } else {
-                                            "Holder "
+                                            "Person "
                                         },
                                     )
                                     if (masked != null) {
@@ -447,10 +628,9 @@ fun ImportReviewScreen(
                             )
                             Spacer(Modifier.width(HfSpace.Lg))
                             Text(
-                                text = "$count rows",
+                                text = "$count " + if (count == 1) "row" else "rows",
                                 modifier = Modifier.alignByBaseline(),
                                 style = HfTextStyles.BodySmall.copy(
-                                    fontFeatureSettings = HfTabularFigures,
                                     color = HfColors.Secondary,
                                 ),
                                 textAlign = TextAlign.End,
@@ -461,34 +641,73 @@ fun ImportReviewScreen(
                 }
             }
 
-            if (preview.warnings.isNotEmpty()) {
-                SectionBlock("Please check") {
+            if (preview.warnings.isNotEmpty() || preview.skippedRows > 0) {
+                SectionBlock(
+                    "Check these before adding" +
+                        if (preview.warnings.isNotEmpty()) {
+                            " (${preview.warnings.size})"
+                        } else {
+                            ""
+                        },
+                ) {
                     SectionCard(
                         contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Sm),
                     ) {
-                        preview.warnings.distinct().take(6)
-                            .forEachIndexed { index, warning ->
-                                if (index > 0) Hairline()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = HfSpace.Md),
-                                    verticalAlignment = Alignment.Top,
-                                ) {
-                                    HfIcon(
-                                        icon = HfIcons.alert,
-                                        contentDescription = null,
-                                        tint = HfColors.LossRose,
-                                    )
-                                    Spacer(Modifier.width(HfSpace.Md))
-                                    Text(
-                                        text = warning,
-                                        modifier = Modifier.weight(1f),
-                                        color = HfColors.Secondary,
-                                        style = HfTextStyles.BodySmall,
-                                    )
-                                }
+                        // Every warning is listed; identical repeats
+                        // are grouped with their count, never dropped
+                        // or silently truncated.
+                        val groupedWarnings = preview.warnings
+                            .groupingBy { it }.eachCount().entries.toList()
+                        if (preview.skippedRows > 0) {
+                            Text(
+                                text = "${preview.skippedRows} statement " +
+                                    (if (preview.skippedRows == 1) {
+                                        "row was"
+                                    } else {
+                                        "rows were"
+                                    }) +
+                                    " skipped while reading and will not " +
+                                    "be added" +
+                                    if (groupedWarnings.isNotEmpty()) {
+                                        ". The notes below include the " +
+                                            "reasons the reader gave."
+                                    } else {
+                                        ", and the reader gave no reason. " +
+                                            "Compare the row count with " +
+                                            "the statement before adding."
+                                    },
+                                modifier = Modifier.padding(vertical = HfSpace.Md),
+                                color = HfColors.Secondary,
+                                style = HfTextStyles.BodySmall,
+                            )
+                        }
+                        groupedWarnings.forEachIndexed { index, (warning, count) ->
+                            if (index > 0 || preview.skippedRows > 0) Hairline()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = HfSpace.Md),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                HfIcon(
+                                    icon = HfIcons.alert,
+                                    contentDescription = null,
+                                    tint = HfColors.LossRose,
+                                )
+                                Spacer(Modifier.width(HfSpace.Md))
+                                Text(
+                                    text = plainWarning(warning) +
+                                        if (count > 1) {
+                                            " ($count times)"
+                                        } else {
+                                            ""
+                                        },
+                                    modifier = Modifier.weight(1f),
+                                    color = HfColors.Secondary,
+                                    style = HfTextStyles.BodySmall,
+                                )
                             }
+                        }
                     }
                 }
             }
@@ -520,13 +739,12 @@ fun ImportReviewScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.width(HfSpace.Lg))
-                                    Text(
+                                    FitText(
                                         text = holding.currentValue
                                             .moneyText(hidden = amountsHidden),
                                         modifier = Modifier.alignByBaseline(),
                                         style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                                         textAlign = TextAlign.End,
-                                        softWrap = false,
                                     )
                                 }
                                 Spacer(Modifier.height(HfSpace.Xs))
@@ -534,27 +752,71 @@ fun ImportReviewScreen(
                                     text = buildString {
                                         holding.quantity?.let {
                                             append("${it.quantityText()} units")
-                                        }
-                                        holding.panMasked?.let {
-                                            if (isNotEmpty()) append(" · ")
-                                            append(it)
-                                        }
-                                        val hasTransactions = preview.transactions.any {
-                                            it.transaction.instrument.identityKey() ==
-                                                holding.instrument.identityKey()
-                                        }
-                                        if (isNotEmpty()) append(" · ")
+                                        } ?: append("Units not stated")
                                         append(
-                                            if (hasTransactions) {
-                                                "Covered by transactions above"
-                                            } else {
-                                                "Will be added as an opening holding"
+                                            " · " + priceText(
+                                                holding.price, amountsHidden,
+                                            ),
+                                        )
+                                        holding.asOfDate?.let {
+                                            append(" · ${it.dateText()}")
+                                        }
+                                        folioOrAccountText(
+                                            holding.instrument.folioMasked,
+                                            holding.accountMasked,
+                                        )?.let { append(" · $it") }
+                                        holding.panMasked?.let {
+                                            append(" · $it")
+                                        }
+                                        // Match the commit rule exactly:
+                                        // a holding with no identity is not
+                                        // "covered" by a transaction that
+                                        // also has no identity.
+                                        val identity =
+                                            holding.instrument.identityKey()
+                                        val hasTransactions = identity != null &&
+                                            preview.transactions.any {
+                                                it.transaction.instrument
+                                                    .identityKey() == identity
+                                            }
+                                        append(" · ")
+                                        append(
+                                            when {
+                                                holding.quantity == null ||
+                                                    (holding.quantity
+                                                        ?.signum() ?: 0) <= 0 ->
+                                                    "Cannot be added — units " +
+                                                        "unknown or zero, so " +
+                                                        "this holding will " +
+                                                        "be skipped"
+                                                holding.rawFields["openingLot"] == "true" ->
+                                                    "Will be added as an " +
+                                                        "opening holding"
+                                                hasTransactions ->
+                                                    "Covered by transactions " +
+                                                        "in this statement"
+                                                else ->
+                                                    "Will be added as an " +
+                                                        "opening holding"
                                             },
                                         )
                                     },
                                     style = HfTextStyles.BodySmall.copy(
-                                        fontFeatureSettings = HfTabularFigures,
                                         color = HfColors.MutedSlate,
+                                    ),
+                                )
+                                RowFlags(
+                                    flags = rowFlags(
+                                        confidence = holding.confidence,
+                                        warnings = holding.warnings,
+                                        mismatch = unitsTimesPriceMismatch(
+                                            quantity = holding.quantity,
+                                            price = holding.price,
+                                            amount = holding.currentValue,
+                                            charges = null,
+                                            amountsHidden = amountsHidden,
+                                            amountLabel = "closing value",
+                                        ),
                                     ),
                                 )
                             }
@@ -586,27 +848,22 @@ fun ImportReviewScreen(
                                 // 320dp at font scale 1.3 in a Row.
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+                                    verticalArrangement = Arrangement.spacedBy(HfSpace.Sm),
                                 ) {
-                                    ApplyAllOption("Keep existing") {
-                                        haptics.performHapticFeedback(
-                                            HapticFeedbackType.LongPress,
-                                        )
+                                    ApplyAllOption("Keep existing", enabled = !importState.busy) {
+                                        HfHaptics.confirm(haptics)
                                         state.applyConflictChoiceToAll(
                                             RowConflictChoice.KEEP_EXISTING,
                                         )
                                     }
-                                    ApplyAllOption("Keep both") {
-                                        haptics.performHapticFeedback(
-                                            HapticFeedbackType.LongPress,
-                                        )
+                                    ApplyAllOption("Keep both", enabled = !importState.busy) {
+                                        HfHaptics.confirm(haptics)
                                         state.applyConflictChoiceToAll(
                                             RowConflictChoice.KEEP_BOTH,
                                         )
                                     }
-                                    ApplyAllOption("Replace") {
-                                        haptics.performHapticFeedback(
-                                            HapticFeedbackType.LongPress,
-                                        )
+                                    ApplyAllOption("Replace", enabled = !importState.busy) {
+                                        HfHaptics.confirm(haptics)
                                         state.applyConflictChoiceToAll(
                                             RowConflictChoice.REPLACE_EXISTING,
                                         )
@@ -622,10 +879,9 @@ fun ImportReviewScreen(
                                     existing = importState.conflictExisting[row.index],
                                     choice = importState.conflictChoices[row.index],
                                     amountsHidden = amountsHidden,
-                                    onChoice = { choice ->
-                                        haptics.performHapticFeedback(
-                                            HapticFeedbackType.LongPress,
-                                        )
+                                    enabled = !importState.busy,
+                                onChoice = { choice ->
+                                        HfHaptics.confirm(haptics)
                                         state.setConflictChoice(row.index, choice)
                                     },
                                 )
@@ -641,16 +897,17 @@ fun ImportReviewScreen(
                             text = "These rows could not be read completely. " +
                                 "Fix the date, quantity or amount and keep the " +
                                 "row included, or exclude it. Nothing here is " +
-                                "added until you commit.",
+                                "added until you add them below.",
                             color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
                         )
                         if (importState.needsReview.size > 1) {
                             Row {
-                                ApplyAllOption("Exclude all of these rows") {
-                                    haptics.performHapticFeedback(
-                                        HapticFeedbackType.LongPress,
-                                    )
+                                ApplyAllOption(
+                                        "Exclude all of these rows",
+                                        enabled = !importState.busy,
+                                    ) {
+                                    HfHaptics.confirm(haptics)
                                     state.excludeAllNeedsReview()
                                 }
                             }
@@ -661,6 +918,7 @@ fun ImportReviewScreen(
                                 edit = importState.reviewEdits[reviewRow.index]
                                     ?: NeedsReviewEdit.from(reviewRow.transaction),
                                 amountsHidden = amountsHidden,
+                                enabled = !importState.busy,
                                 onEdit = { edit ->
                                     state.setReviewEdit(reviewRow.index, edit)
                                 },
@@ -682,6 +940,20 @@ fun ImportReviewScreen(
                             TransactionRow(
                                 row = row,
                                 amountsHidden = amountsHidden,
+                                // Normal new rows can be rejected
+                                // one by one; conflicts and
+                                // needs-review rows keep their own
+                                // decision controls above.
+                                showIncludeToggle =
+                                    importState.phase == ImportPhase.PREVIEW &&
+                                        row.classification is Classification.New &&
+                                        row.index !in reviewIndexes,
+                                excluded = row.index in importState.excludedIndexes,
+                                toggleEnabled = !importState.busy,
+                                onToggleExcluded = {
+                                    HfHaptics.confirm(haptics)
+                                    state.toggleRowExcluded(row.index)
+                                },
                                 statusOverride = when {
                                     row.index in importState.excludedIndexes ->
                                         "Excluded by you" to HfColors.MutedSlate
@@ -689,10 +961,10 @@ fun ImportReviewScreen(
                                         when (importState.conflictChoices[row.index]) {
                                             RowConflictChoice.KEEP_BOTH ->
                                                 "Conflict — keeping both" to
-                                                    HfColors.Champagne
+                                                    HfColors.Secondary
                                             RowConflictChoice.REPLACE_EXISTING ->
                                                 "Conflict — replacing existing" to
-                                                    HfColors.Champagne
+                                                    HfColors.Secondary
                                             RowConflictChoice.KEEP_EXISTING ->
                                                 "Conflict — keeping existing" to
                                                     HfColors.MutedSlate
@@ -710,17 +982,38 @@ fun ImportReviewScreen(
                 }
             }
 
-            if (importState.message != null) {
-                Spacer(Modifier.height(HfSpace.SectionGap))
-                Text(
-                    text = importState.message!!,
-                    color = HfColors.LossRose,
-                    style = HfTextStyles.BodySmall,
-                )
-            }
         }
 
         if (importState.phase == ImportPhase.PREVIEW) {
+            // Rows editing cannot fix (e.g. negative price/charges)
+            // also block: the state count treats them as fixable, so
+            // without this Add would proceed and skip them.
+            val unfixableIncluded = importState.needsReview.count { row ->
+                val edit = importState.reviewEdits[row.index]
+                    ?: NeedsReviewEdit.from(row.transaction)
+                if (!edit.included) return@count false
+                val unfixable = !row.fixableByEdit ||
+                    row.reasons.any { reason ->
+                        val text = reason.lowercase()
+                        "negative" in text &&
+                            ("price" in text || "charges" in text)
+                    }
+                if (!unfixable) return@count false
+                val classified = preview.transactions
+                    .firstOrNull { it.index == row.index }
+                when (classified?.classification) {
+                    Classification.New -> true
+                    is Classification.Conflict ->
+                        importState.conflictChoices[row.index] ==
+                            RowConflictChoice.KEEP_BOTH ||
+                            importState.conflictChoices[row.index] ==
+                            RowConflictChoice.REPLACE_EXISTING
+                    else -> false
+                }
+            }
+            val blockingCount = maxOf(
+                importState.blockingReviewCount, unfixableIncluded,
+            )
             Hairline()
             Spacer(Modifier.height(HfSpace.Xs))
             Hairline()
@@ -731,19 +1024,48 @@ fun ImportReviewScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
             ) {
+                // Stage message lives with the Add button, not at the
+                // end of the scroll: a failed add (or "already
+                // imported") must be visible where the tap happened.
+                if (importState.message != null) {
+                    Text(
+                        text = importState.message!!,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                liveRegion = LiveRegionMode.Assertive
+                            },
+                        color = if (
+                            importState.message!!.contains(
+                                "could not", ignoreCase = true,
+                            )
+                        ) {
+                            HfColors.LossRose
+                        } else {
+                            HfColors.Secondary
+                        },
+                        style = HfTextStyles.BodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 Text(
-                    text = if (importState.blockingReviewCount > 0) {
-                        "Fix or exclude ${importState.blockingReviewCount} " +
-                            "needs-review " +
-                            (if (importState.blockingReviewCount == 1) {
-                                "row"
-                            } else {
-                                "rows"
-                            }) +
-                            " above to commit."
-                    } else {
-                        "Nothing is added until you commit. " +
-                            "You can undo this import later."
+                    text = when {
+                        blockingCount > 0 ->
+                            "Fix or exclude $blockingCount " +
+                                "needs-review " +
+                                (if (blockingCount == 1) {
+                                    "row"
+                                } else {
+                                    "rows"
+                                }) +
+                                " above before adding."
+                        importState.commitCount == 0 ->
+                            "Nothing new to add from this statement. " +
+                                "Duplicates, skipped and excluded rows " +
+                                "stay out of your ledger."
+                        else ->
+                            "Nothing is added until you tap Add below. " +
+                                "You can undo this import later."
                     },
                     modifier = Modifier.fillMaxWidth(),
                     color = HfColors.MutedSlate,
@@ -752,16 +1074,19 @@ fun ImportReviewScreen(
                 )
                 PrimaryButton(
                     text = if (importState.busy) {
-                        "Committing…"
+                        "Adding rows"
                     } else {
-                        "Commit ${importState.commitCount} transactions"
+                        // Rows, not transactions: the count includes
+                        // opening holdings from the statement snapshot.
+                        "Add ${importState.commitCount} " +
+                            if (importState.commitCount == 1) "row" else "rows"
                     },
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        HfHaptics.confirm(haptics)
                         state.commitImport()
                     },
                     enabled = !importState.busy && importState.commitCount > 0 &&
-                        importState.blockingReviewCount == 0,
+                        blockingCount == 0,
                 )
                 SecondaryButton(
                     text = "Cancel import",
@@ -828,6 +1153,7 @@ private fun SummaryRow(
 private fun DecisionOption(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -837,7 +1163,7 @@ private fun DecisionOption(
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(HfShape.SmallRadius))
             .background(if (selected) HfColors.Champagne else Color.Transparent)
-            .selectable(selected = selected, role = Role.RadioButton) { onSelect() }
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) { onSelect() }
             .semantics { contentDescription = label }
             // Xs horizontal: at 320dp/1.3 each segment is ~74dp;
             // Md padding left "existing" breaking mid-word.
@@ -847,9 +1173,7 @@ private fun DecisionOption(
         Text(
             text = label,
             color = if (selected) HfColors.OnChampagne else HfColors.Secondary,
-            style = HfTextStyles.Label.copy(
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            ),
+            style = HfTextStyles.Label,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -866,6 +1190,10 @@ private fun TransactionRow(
     row: ClassifiedTransaction,
     amountsHidden: Boolean,
     statusOverride: Pair<String, Color>? = null,
+    showIncludeToggle: Boolean = false,
+    excluded: Boolean = false,
+    toggleEnabled: Boolean = true,
+    onToggleExcluded: () -> Unit = {},
 ) {
     val tx = row.transaction
     val status = statusOverride?.first ?: when (row.classification) {
@@ -874,7 +1202,7 @@ private fun TransactionRow(
         is Classification.Conflict -> "Conflict — needs decision"
     }
     val statusColor = statusOverride?.second ?: when (row.classification) {
-        Classification.New -> HfColors.Champagne
+        Classification.New -> HfColors.Ivory
         is Classification.Duplicate -> HfColors.MutedSlate
         is Classification.Conflict -> HfColors.LossRose
     }
@@ -885,7 +1213,9 @@ private fun TransactionRow(
             .semantics {
                 contentDescription = buildString {
                     append("${tx.instrument.name ?: "Transaction"}, $status, ")
+                    append("${typeLabel(tx.type, tx.rawType)}, ")
                     append("${tx.tradeDate.dateText()}, ")
+                    tx.quantity?.let { append("${it.quantityText()} units, ") }
                     append(
                         if (amountsHidden) {
                             "amount hidden"
@@ -908,15 +1238,16 @@ private fun TransactionRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(HfSpace.Lg))
-            Text(
+            FitText(
                 text = tx.amount.moneyText(hidden = amountsHidden),
                 modifier = Modifier.alignByBaseline(),
                 style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                 textAlign = TextAlign.End,
-                softWrap = false,
             )
         }
         Spacer(Modifier.height(HfSpace.Xs))
+        // Everything needed to spot a wrong row before committing:
+        // type, date, units, NAV/price, folio/account and person.
         Text(
             text = buildAnnotatedString {
                 withStyle(
@@ -924,8 +1255,13 @@ private fun TransactionRow(
                 ) {
                     append(status)
                 }
+                append(" · ${typeLabel(tx.type, tx.rawType)}")
                 append(" · ${tx.tradeDate.dateText()}")
                 tx.quantity?.let { append(" · ${it.quantityText()} units") }
+                append(" · ${priceText(tx.price, amountsHidden)}")
+                folioOrAccountText(
+                    tx.instrument.folioMasked, tx.accountMasked,
+                )?.let { append(" · $it") }
                 if (tx.panMasked != null) {
                     append(" · ")
                     withStyle(
@@ -934,37 +1270,69 @@ private fun TransactionRow(
                         append(tx.panMasked)
                     }
                 }
+                tx.sourceRow?.let { append(" · statement row $it") }
             },
             style = HfTextStyles.BodySmall.copy(
-                fontFeatureSettings = HfTabularFigures,
                 color = HfColors.MutedSlate,
             ),
         )
+        RowFlags(
+            flags = rowFlags(
+                confidence = tx.confidence,
+                warnings = tx.warnings,
+                mismatch = unitsTimesPriceMismatch(
+                    quantity = tx.quantity,
+                    price = tx.price,
+                    amount = tx.amount,
+                    charges = tx.charges,
+                    amountsHidden = amountsHidden,
+                    amountLabel = "amount",
+                ),
+                extra = (row.classification as? Classification.Duplicate)
+                    ?.let { duplicateReasonText(it) },
+            ),
+        )
+        if (showIncludeToggle) {
+            Spacer(Modifier.height(HfSpace.Md))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (excluded) {
+                        "Excluded from this import"
+                    } else {
+                        "Include this row"
+                    },
+                    modifier = Modifier.weight(1f),
+                    color = HfColors.Secondary,
+                    style = HfTextStyles.BodySmall,
+                )
+                Spacer(Modifier.width(HfSpace.Lg))
+                HomefolioSwitch(
+                    checked = !excluded,
+                    onCheckedChange = if (toggleEnabled) {
+                        { onToggleExcluded() }
+                    } else {
+                        null
+                    },
+                    contentDescription = "Include this row in the import",
+                )
+            }
+        }
     }
 }
 
 
-/** Quiet text action, 48dp target, used for apply-to-all rows. */
 @Composable
-private fun ApplyAllOption(label: String, onClick: () -> Unit) {
-    // Glyphs flush with the text above and centred in the 48dp target;
-    // the end padding keeps neighbouring targets apart.
-    Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(HfShape.ControlRadius))
-            .clickable(role = Role.Button) { onClick() }
-            .semantics { contentDescription = label }
-            .padding(end = HfSpace.Lg),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(
-            text = label,
-            color = HfColors.Champagne,
-            style = HfTextStyles.Label,
-            softWrap = false,
-        )
-    }
+private fun ApplyAllOption(
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    // Disabled while a commit is running: changing decisions then
+    // would make the screen disagree with what is being added.
+    QuietAction(text = label, onClick = onClick, enabled = enabled)
 }
 
 private fun plainFieldName(field: String): String = when (field) {
@@ -989,6 +1357,7 @@ private fun ConflictRowCard(
     existing: ExistingTransaction?,
     choice: RowConflictChoice?,
     amountsHidden: Boolean,
+    enabled: Boolean = true,
     onChoice: (RowConflictChoice) -> Unit,
 ) {
     val tx = row.transaction
@@ -1012,16 +1381,41 @@ private fun ConflictRowCard(
                         ?: "some details",
                 )
                 append(".")
+                folioOrAccountText(
+                    tx.instrument.folioMasked, tx.accountMasked,
+                )?.let { append(" $it.") }
+                tx.panMasked?.let { append(" $it.") }
+                tx.sourceRow?.let { append(" Statement row $it.") }
             },
             color = HfColors.LossRose,
             style = HfTextStyles.BodySmall,
+        )
+        RowFlags(
+            flags = rowFlags(
+                confidence = tx.confidence,
+                warnings = tx.warnings,
+                mismatch = unitsTimesPriceMismatch(
+                    quantity = tx.quantity,
+                    price = tx.price,
+                    amount = tx.amount,
+                    charges = tx.charges,
+                    amountsHidden = amountsHidden,
+                    amountLabel = "amount",
+                ),
+            ),
         )
         Spacer(Modifier.height(HfSpace.Md))
         Hairline()
         CompareRow(
             label = "On this statement",
-            date = tx.tradeDate.dateText(),
-            quantity = tx.quantity,
+            detail = compareDetail(
+                type = tx.type,
+                rawType = tx.rawType,
+                date = tx.tradeDate.dateText(),
+                quantity = tx.quantity,
+                price = tx.price,
+                amountsHidden = amountsHidden,
+            ),
             amount = tx.amount,
             amountsHidden = amountsHidden,
         )
@@ -1029,8 +1423,20 @@ private fun ConflictRowCard(
         if (existing != null) {
             CompareRow(
                 label = "Already in your ledger",
-                date = existing.tradeDate.dateText(),
-                quantity = existing.quantity,
+                detail = compareDetail(
+                    type = existing.type,
+                    rawType = null,
+                    date = existing.tradeDate.dateText(),
+                    quantity = existing.quantity,
+                    price = existing.price,
+                    amountsHidden = amountsHidden,
+                ) + listOfNotNull(
+                    folioOrAccountText(
+                        existing.instrument.folioMasked,
+                        existing.accountMasked,
+                    ),
+                    existing.panMasked,
+                ).joinToString("") { " · $it" },
                 amount = existing.amount,
                 amountsHidden = amountsHidden,
             )
@@ -1051,24 +1457,27 @@ private fun ConflictRowCard(
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
                 .clip(RoundedCornerShape(HfShape.ControlRadius))
-                .border(1.dp, HfColors.Hairline, RoundedCornerShape(HfShape.ControlRadius))
+                .border(1.dp, HfColors.Outline, RoundedCornerShape(HfShape.ControlRadius))
                 .padding(HfSpace.Xs),
             horizontalArrangement = Arrangement.spacedBy(HfSpace.Xs),
         ) {
             DecisionOption(
                 label = "Keep existing",
+                enabled = enabled,
                 selected = choice == RowConflictChoice.KEEP_EXISTING,
                 onSelect = { onChoice(RowConflictChoice.KEEP_EXISTING) },
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             DecisionOption(
                 label = "Keep both",
+                enabled = enabled,
                 selected = choice == RowConflictChoice.KEEP_BOTH,
                 onSelect = { onChoice(RowConflictChoice.KEEP_BOTH) },
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             DecisionOption(
                 label = "Replace",
+                enabled = enabled,
                 selected = choice == RowConflictChoice.REPLACE_EXISTING,
                 onSelect = { onChoice(RowConflictChoice.REPLACE_EXISTING) },
                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -1095,12 +1504,25 @@ private fun ConflictRowCard(
     }
 }
 
+private fun compareDetail(
+    type: TxType?,
+    rawType: String?,
+    date: String,
+    quantity: BigDecimal?,
+    price: BigDecimal?,
+    amountsHidden: Boolean,
+): String = buildString {
+    append(typeLabel(type, rawType))
+    append(" · $date")
+    quantity?.let { append(" · ${it.quantityText()} units") }
+    append(" · ${priceText(price, amountsHidden)}")
+}
+
 @Composable
 private fun CompareRow(
     label: String,
-    date: String,
-    quantity: java.math.BigDecimal?,
-    amount: java.math.BigDecimal?,
+    detail: String,
+    amount: BigDecimal?,
     amountsHidden: Boolean,
 ) {
     Row(
@@ -1108,8 +1530,7 @@ private fun CompareRow(
             .fillMaxWidth()
             .padding(vertical = HfSpace.Md)
             .semantics(mergeDescendants = true) {
-                contentDescription = "$label, $date, " +
-                    (quantity?.let { "${it.quantityText()} units, " } ?: "") +
+                contentDescription = "$label, $detail, " +
                     if (amountsHidden) "amount hidden" else amount.moneyText()
             },
     ) {
@@ -1125,23 +1546,18 @@ private fun CompareRow(
             )
             Spacer(Modifier.height(HfSpace.Xs))
             Text(
-                text = buildString {
-                    append(date)
-                    quantity?.let { append(" · ${it.quantityText()} units") }
-                },
+                text = detail,
                 style = HfTextStyles.BodySmall.copy(
-                    fontFeatureSettings = HfTabularFigures,
                     color = HfColors.MutedSlate,
                 ),
             )
         }
         Spacer(Modifier.width(HfSpace.Lg))
-        Text(
+        FitText(
             text = amount.moneyText(hidden = amountsHidden),
             modifier = Modifier.alignByBaseline(),
             style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
             textAlign = TextAlign.End,
-            softWrap = false,
         )
     }
 }
@@ -1156,10 +1572,19 @@ private fun NeedsReviewCard(
     reviewRow: NeedsReviewRow,
     edit: NeedsReviewEdit,
     amountsHidden: Boolean,
+    enabled: Boolean = true,
     onEdit: (NeedsReviewEdit) -> Unit,
 ) {
     val tx = reviewRow.transaction
     val validation = validateNeedsReviewEdit(tx, edit)
+    // The edit fields cover date/quantity/amount only: a negative
+    // price or charges value survives any edit and the mapper will
+    // still refuse the row at commit, so do not present it as fixable.
+    val editCannotFix = !reviewRow.fixableByEdit ||
+        reviewRow.reasons.any { reason ->
+            val text = reason.lowercase()
+            "negative" in text && ("price" in text || "charges" in text)
+        }
     SectionCard {
         Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f)) {
@@ -1177,13 +1602,55 @@ private fun NeedsReviewCard(
                     color = HfColors.LossRose,
                     style = HfTextStyles.BodySmall,
                 )
+                Spacer(Modifier.height(HfSpace.Xs))
+                Text(
+                    text = buildString {
+                        append(typeLabel(tx.type, tx.rawType))
+                        append(" · ${tx.tradeDate.dateText()}")
+                        tx.quantity?.let {
+                            append(" · ${it.quantityText()} units")
+                        }
+                        append(" · ${priceText(tx.price, amountsHidden)}")
+                        append(
+                            " · " + if (amountsHidden) {
+                                "amount hidden"
+                            } else {
+                                tx.amount.moneyText()
+                            },
+                        )
+                        folioOrAccountText(
+                            tx.instrument.folioMasked, tx.accountMasked,
+                        )?.let { append(" · $it") }
+                        tx.panMasked?.let { append(" · $it") }
+                        tx.sourceRow?.let { append(" · statement row $it") }
+                    },
+                    style = HfTextStyles.BodySmall.copy(
+                        color = HfColors.MutedSlate,
+                    ),
+                )
+                RowFlags(
+                    flags = rowFlags(
+                        confidence = tx.confidence,
+                        warnings = tx.warnings,
+                        mismatch = unitsTimesPriceMismatch(
+                            quantity = tx.quantity,
+                            price = tx.price,
+                            amount = tx.amount,
+                            charges = tx.charges,
+                            amountsHidden = amountsHidden,
+                            amountLabel = "amount",
+                        ),
+                    ),
+                )
             }
             Spacer(Modifier.width(HfSpace.Lg))
             Column(horizontalAlignment = Alignment.End) {
                 HomefolioSwitch(
                     checked = edit.included,
-                    onCheckedChange = { included ->
-                        onEdit(edit.copy(included = included))
+                    onCheckedChange = if (enabled) {
+                        { included -> onEdit(edit.copy(included = included)) }
+                    } else {
+                        null
                     },
                     contentDescription = "Include this row in the import",
                 )
@@ -1194,7 +1661,7 @@ private fun NeedsReviewCard(
                 )
             }
         }
-        if (!reviewRow.fixableByEdit) {
+        if (editCannotFix) {
             Spacer(Modifier.height(HfSpace.Md))
             Text(
                 text = "Editing the date, quantity or amount cannot " +
@@ -1209,6 +1676,7 @@ private fun NeedsReviewCard(
                 label = "Date (dd/mm/yyyy)",
                 value = edit.dateText,
                 keyboardType = KeyboardType.Number,
+                enabled = enabled,
                 onValueChange = { onEdit(edit.copy(dateText = it)) },
             )
             // Full-width stacked: half-width fields at 320dp/1.3
@@ -1219,6 +1687,7 @@ private fun NeedsReviewCard(
                 label = "Quantity",
                 value = edit.quantityText,
                 keyboardType = KeyboardType.Decimal,
+                enabled = enabled,
                 onValueChange = { onEdit(edit.copy(quantityText = it)) },
             )
             Spacer(Modifier.height(HfSpace.Md))
@@ -1227,6 +1696,7 @@ private fun NeedsReviewCard(
                 value = edit.amountText,
                 keyboardType = KeyboardType.Decimal,
                 masked = amountsHidden,
+                enabled = enabled,
                 onValueChange = { onEdit(edit.copy(amountText = it)) },
             )
             validation.errors.forEach { error ->
@@ -1244,7 +1714,7 @@ private fun NeedsReviewCard(
                 validation.warnings.forEach { warning ->
                     Spacer(Modifier.height(HfSpace.Sm))
                     Text(
-                        text = warning,
+                        text = plainWarning(warning),
                         color = HfColors.Secondary,
                         style = HfTextStyles.BodySmall,
                     )
@@ -1254,7 +1724,7 @@ private fun NeedsReviewCard(
                     HfIcon(
                         icon = HfIcons.check,
                         contentDescription = null,
-                        tint = HfColors.Champagne,
+                        tint = HfColors.Secondary,
                     )
                     Spacer(Modifier.width(HfSpace.Sm))
                     Text(
@@ -1282,18 +1752,20 @@ private fun EditField(
     value: String,
     keyboardType: KeyboardType,
     masked: Boolean = false,
+    enabled: Boolean = true,
     onValueChange: (String) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
             color = HfColors.Ivory,
-            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+            style = HfTextStyles.Label,
         )
         Spacer(Modifier.height(HfSpace.Sm))
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
+            enabled = enabled,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             visualTransformation = if (masked) {
@@ -1301,25 +1773,14 @@ private fun EditField(
             } else {
                 VisualTransformation.None
             },
-            textStyle = HfTextStyles.CardTitle.copy(
-                fontWeight = FontWeight.Normal,
-                fontFeatureSettings = HfTabularFigures,
-                color = HfColors.Ivory,
+            textStyle = HfTextStyles.Input.copy(color = HfColors.Ivory,
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
                 .semantics { contentDescription = label },
             shape = RoundedCornerShape(HfShape.ControlRadius),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = HfColors.Background,
-                unfocusedContainerColor = HfColors.Background,
-                focusedBorderColor = HfColors.Champagne,
-                unfocusedBorderColor = HfColors.Hairline,
-                focusedTextColor = HfColors.Ivory,
-                unfocusedTextColor = HfColors.Ivory,
-                cursorColor = HfColors.Champagne,
-            ),
+            colors = hfFieldColors(),
         )
     }
 }
@@ -1348,7 +1809,7 @@ private fun ReconciliationCard(
                 ReconciliationStatus.UNKNOWN -> "Nothing to compare"
             },
             color = when (reconciliation.status) {
-                ReconciliationStatus.MATCHED -> HfColors.Champagne
+                ReconciliationStatus.MATCHED -> HfColors.Ivory
                 ReconciliationStatus.DIFFERS -> HfColors.LossRose
                 ReconciliationStatus.UNKNOWN -> HfColors.MutedSlate
             },
@@ -1397,7 +1858,7 @@ private fun ReconciliationCard(
                     style = HfTextStyles.Body,
                 )
                 Spacer(Modifier.width(HfSpace.Lg))
-                Text(
+                FitText(
                     text = reconciliation.difference
                         .signedMoneyText(hidden = amountsHidden),
                     modifier = Modifier.alignByBaseline(),
@@ -1406,15 +1867,23 @@ private fun ReconciliationCard(
                         ) {
                             HfColors.LossRose
                         } else {
-                            HfColors.Champagne
+                            HfColors.Ivory
                         }),
                     textAlign = TextAlign.End,
-                    softWrap = false,
                 )
             }
             Text(
-                text = "Ledger values use the statement's own prices, " +
-                    "so a price move cannot create a difference.",
+                text = if (reconciliation.difference == null) {
+                    "The difference cannot be worked out because one " +
+                        "total was not stated. Ledger values use the " +
+                        "statement's own prices, so a price move " +
+                        "cannot create a difference."
+                } else {
+                    "Difference is your ledger minus the statement. " +
+                        "Ledger values use the statement's own " +
+                        "prices, so a price move cannot create a " +
+                        "difference."
+                },
                 color = HfColors.MutedSlate,
                 style = HfTextStyles.Caption,
             )
@@ -1449,13 +1918,23 @@ private fun ReconciliationCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.width(HfSpace.Lg))
-                        Text(
-                            text = line.valueDifference
-                                .signedMoneyText(hidden = amountsHidden),
+                        FitText(
+                            // Value difference when known; otherwise
+                            // the signed unit difference, never a bare
+                            // dash that hides how far off it is.
+                            text = when {
+                                line.valueDifference != null ->
+                                    line.valueDifference
+                                        .signedMoneyText(hidden = amountsHidden)
+                                line.quantityDifference != null ->
+                                    signedQuantityText(
+                                        line.quantityDifference,
+                                    ) + " units"
+                                else -> "—"
+                            },
                             modifier = Modifier.alignByBaseline(),
                             style = HfTextStyles.Figure.copy(color = HfColors.LossRose),
                             textAlign = TextAlign.End,
-                            softWrap = false,
                         )
                     }
                     Spacer(Modifier.height(HfSpace.Xs))
@@ -1466,7 +1945,6 @@ private fun ReconciliationCard(
                             (line.ledgerQuantity?.quantityText() ?: "—") +
                             " units",
                         style = HfTextStyles.BodySmall.copy(
-                            fontFeatureSettings = HfTabularFigures,
                             color = HfColors.MutedSlate,
                         ),
                     )
@@ -1486,6 +1964,25 @@ private fun ReconciliationCard(
                 )
             }
         }
+        val notComparable = reconciliation.lines.count {
+            !it.differs && it.quantityDifference == null &&
+                it.valueDifference == null
+        }
+        if (notComparable > 0) {
+            Spacer(Modifier.height(HfSpace.Sm))
+            Text(
+                text = "$notComparable " +
+                    (if (notComparable == 1) {
+                        "holding could"
+                    } else {
+                        "holdings could"
+                    }) +
+                    " not be compared because the statement or " +
+                    "ledger quantity or value was not stated.",
+                color = HfColors.MutedSlate,
+                style = HfTextStyles.BodySmall,
+            )
+        }
     }
 }
 
@@ -1503,4 +2000,168 @@ private fun TotalRow(
                 if (amountsHidden) "amount hidden" else amount.moneyText()
         },
     )
+}
+
+/** Parser warnings in plain language: no codes, no shouting. */
+private fun plainWarning(warning: String): String {
+    var text = warning.trim()
+        .removePrefix("Warning:").removePrefix("WARNING:").trim()
+        .replace('_', ' ')
+    val known = listOf(
+        "unrecognised" to "not recognised",
+        "unrecognized" to "not recognised",
+        "isin" to "ISIN",
+        "pan" to "PAN",
+        "cas" to "CAS",
+    )
+    known.forEach { (from, to) ->
+        text = text.replace(Regex("(?i)\\b$from\\b"), to)
+    }
+    text = text.replace(
+        Regex("(?i)\\bunits x (NAV|price)\\b"),
+    ) {
+        "units × " + if (it.groupValues[1].equals("nav", true)) {
+            "NAV"
+        } else {
+            "price"
+        }
+    }
+    if (text.isNotEmpty()) {
+        text = text.replaceFirstChar { it.uppercase() }
+        if (!text.endsWith(".")) text += "."
+    }
+    return text
+}
+
+/** Same threshold the mapper uses to mark a row unreconciled. */
+private const val LOW_CONFIDENCE = 0.8
+
+private fun typeLabel(type: TxType?, rawType: String?): String = when (type) {
+    TxType.BUY -> "Buy"
+    TxType.SELL -> "Sell"
+    TxType.PURCHASE -> "Purchase"
+    TxType.REDEMPTION -> "Redemption"
+    TxType.SWITCH_IN -> "Switch in"
+    TxType.SWITCH_OUT -> "Switch out"
+    TxType.TRANSFER_IN -> "Transfer in"
+    TxType.TRANSFER_OUT -> "Transfer out"
+    TxType.DIVIDEND -> "Dividend"
+    TxType.INTEREST -> "Interest"
+    TxType.CHARGE -> "Charge"
+    TxType.CORPORATE_ACTION -> "Corporate action"
+    null -> rawType?.takeIf { it.isNotBlank() }
+        ?.let { "Type not recognised ($it)" }
+        ?: "Type not recognised"
+}
+
+/** NAV/price per unit; masked with amounts, unknown never zero. */
+private fun priceText(price: BigDecimal?, amountsHidden: Boolean): String =
+    when {
+        price == null -> "NAV not stated"
+        amountsHidden -> "NAV hidden"
+        else -> "NAV ₹${price.quantityText()}"
+    }
+
+private fun folioOrAccountText(
+    folioMasked: String?,
+    accountMasked: String?,
+): String? = when {
+    folioMasked != null -> "Folio $folioMasked"
+    accountMasked != null -> "Account $accountMasked"
+    else -> null
+}
+
+private fun signedQuantityText(value: BigDecimal): String = when {
+    value.signum() > 0 -> "+${value.quantityText()}"
+    value.signum() < 0 -> "−${value.abs().quantityText()}"
+    else -> "0"
+}
+
+/**
+ * Units × NAV/price against the stated amount, when all three are
+ * present. Tolerance matches edit validation (₹2 or 1%), plus stated
+ * charges, so a net-of-charges amount is not flagged as an error.
+ */
+private fun unitsTimesPriceMismatch(
+    quantity: BigDecimal?,
+    price: BigDecimal?,
+    amount: BigDecimal?,
+    charges: BigDecimal?,
+    amountsHidden: Boolean,
+    amountLabel: String,
+): String? {
+    if (quantity == null || price == null || amount == null) return null
+    if (quantity.signum() <= 0 || price.signum() <= 0 ||
+        amount.signum() <= 0
+    ) {
+        return null
+    }
+    val expected = quantity.multiply(price)
+    val tolerance = maxOf(
+        BigDecimal("2"), amount.multiply(BigDecimal("0.01")),
+    ) + (charges?.takeIf { it.signum() > 0 } ?: BigDecimal.ZERO)
+    if (expected.subtract(amount).abs() <= tolerance) return null
+    return if (amountsHidden) {
+        "Units × NAV does not match the $amountLabel — check this " +
+            "row against the statement."
+    } else {
+        "Units × NAV is ${expected.moneyText()}, but the " +
+            "$amountLabel is ${amount.moneyText()} — check this row " +
+            "against the statement."
+    }
+}
+
+/** Why a duplicate is skipped, in plain words (no source codes). */
+private fun duplicateReasonText(
+    duplicate: Classification.Duplicate,
+): String = when {
+    duplicate.existingId.startsWith("batch:") ->
+        "Same row appears earlier in this statement, so this copy " +
+            "will not be added again."
+    "external id" in duplicate.reason.lowercase() ->
+        "Already in your ledger with the same trade id, so it will " +
+            "not be added again."
+    else ->
+        "Already in your ledger with the same date, type, units, " +
+            "NAV and amount, so it will not be added again."
+}
+
+/** Per-row flags: low confidence, parser warnings, mismatch, extra. */
+private fun rowFlags(
+    confidence: Double,
+    warnings: List<String>,
+    mismatch: String?,
+    extra: String? = null,
+): List<String> = buildList {
+    if (confidence < LOW_CONFIDENCE) {
+        add(
+            "Read with low confidence " +
+                "(${(confidence * 100).roundToInt()}%) — check date, " +
+                "units, NAV and amount against the statement.",
+        )
+    }
+    warnings.distinct().forEach { add(plainWarning(it)) }
+    mismatch?.let { add(it) }
+    extra?.let { add(it) }
+}
+
+@Composable
+private fun RowFlags(flags: List<String>) {
+    flags.forEach { flag ->
+        Spacer(Modifier.height(HfSpace.Xs))
+        Row(verticalAlignment = Alignment.Top) {
+            HfIcon(
+                icon = HfIcons.alert,
+                contentDescription = null,
+                tint = HfColors.LossRose,
+            )
+            Spacer(Modifier.width(HfSpace.Sm))
+            Text(
+                text = flag,
+                modifier = Modifier.weight(1f),
+                color = HfColors.Secondary,
+                style = HfTextStyles.BodySmall,
+            )
+        }
+    }
 }

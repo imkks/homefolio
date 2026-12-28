@@ -11,12 +11,26 @@ package com.homefolio.ingest
  * is not the claimed format at all.
  */
 
-data class TabularRow(val lineNumber: Int, val fields: List<String>)
+data class TabularRow(
+    val lineNumber: Int,
+    val fields: List<String>,
+    /** Section headers in force for this row, when a multi-section export
+     *  repeats/reorders its columns mid-file; null = the file headers. */
+    val headers: List<String>? = null,
+    /** Repairs applied to this row (e.g. unquoted grouping re-joined);
+     *  parsers surface these as row warnings so confidence is capped. */
+    val repairWarnings: List<String> = emptyList(),
+)
 
 data class TabularData(
     val headers: List<String>,
     val rows: List<TabularRow>,
     val warnings: List<String> = emptyList(),
+    /** Holder identity stated in preamble lines above the header
+     *  ("Client ID: ...", "PAN: ..."), already masked. Rows inherit it
+     *  when they carry no identity of their own. */
+    val preamblePanMasked: String? = null,
+    val preambleAccountMasked: String? = null,
 ) {
     companion object {
         fun fromCsv(document: CsvDocument): TabularData {
@@ -27,42 +41,100 @@ data class TabularData(
             // few rows for a plausible header (handled by callers via
             // findHeaderRow); here we keep the simple, predictable rule.
             return TabularData(
-                headers = header.fields.map { it.trim() },
+                headers = header.fields.map { it.trim() }
+                    .dropLastWhile { it.isEmpty() },
                 rows = document.dataRows.map { TabularRow(it.lineNumber, it.fields) },
                 warnings = document.warnings,
             )
         }
 
         /**
-         * Scan up to [maxScan] leading rows for the first row whose headers
-         * match at least [minMatches] of [knownHeaders]. Returns tabular
-         * data starting there, with preamble lines turned into warnings
-         * (PAN-sanitised). Falls back to the first row.
+         * Scan up to [maxScan] leading rows for the header row. The first
+         * row with [minMatches] known headers is NOT enough: exports put a
+         * summary block ("Name, Date, Amount") or a long account preamble
+         * above the real header, and taking the summary row reads every
+         * field from the wrong column. Score every candidate, then take
+         * the first row close to the best score (so a strong first section
+         * of a multi-section file still wins over a marginally stronger
+         * second section). Preamble lines become warnings (PAN-sanitised).
          */
         fun withDetectedHeader(
             document: CsvDocument,
             knownHeaders: Set<String>,
-            maxScan: Int = 15,
+            maxScan: Int = 50,
             minMatches: Int = 3,
         ): TabularData {
             val nonBlank = document.rows.filter { row -> row.fields.any { it.isNotBlank() } }
             val known = knownHeaders.map(::normalizeHeader).toSet()
-            val headerIndex = nonBlank.take(maxScan).indexOfFirst { row ->
-                row.fields.count { normalizeHeader(it) in known } >= minMatches
+            val scores = nonBlank.take(maxScan).map { row ->
+                row.fields.count { normalizeHeader(it) in known }
             }
+            val firstCandidate = scores.indexOfFirst { it >= minMatches }
+            if (firstCandidate < 0) return fromCsv(document)
+            // Only a summary block sits a few rows above the real header;
+            // a stronger header far below is a second section, and taking
+            // it would swallow the first section as "preamble".
+            val window = scores.subList(
+                firstCandidate, minOf(scores.size, firstCandidate + 11),
+            )
+            val best = window.maxOrNull() ?: 0
+            val headerIndex = firstCandidate +
+                window.indexOfFirst { it >= maxOf(minMatches, best - 2) }
             if (headerIndex <= 0) return fromCsv(document)
             val preamble = nonBlank.take(headerIndex)
             val header = nonBlank[headerIndex]
+            val (preamblePan, preambleAccount) = extractPreambleIdentity(
+                preamble.map { it.fields },
+            )
             return TabularData(
-                headers = header.fields.map { it.trim() },
+                headers = header.fields.map { it.trim() }
+                    .dropLastWhile { it.isEmpty() },
                 rows = nonBlank.drop(headerIndex + 1).map { TabularRow(it.lineNumber, it.fields) },
                 warnings = document.warnings + preamble.map {
                     "Skipped preamble line ${it.lineNumber}: " +
-                        maskPansInText(it.fields.joinToString(" ").trim()).take(120)
+                        maskPreambleText(it.fields.joinToString(" ").trim()).take(120)
                 },
+                preamblePanMasked = preamblePan,
+                preambleAccountMasked = preambleAccount,
             )
         }
     }
+}
+
+/**
+ * Holder identity from preamble rows above a header: a PAN anywhere
+ * (masked) and a labelled client/BO/account/folio reference. The
+ * preamble is quoted in warnings; the identity itself must be captured
+ * onto rows, not discarded, or every row loses holder attribution.
+ */
+internal fun extractPreambleIdentity(
+    preambleRows: List<List<String>>,
+): Pair<String?, String?> {
+    var panMasked: String? = null
+    var accountMasked: String? = null
+    val labelPattern = Regex(
+        """(?i)(?:client|bo|beneficiary\s+owner|demat\s+account|account|folio|dp)""" +
+            """\s*(?:id|no\.?|number)?\s*[:#\-]?\s*([A-Za-z0-9][A-Za-z0-9/\-]{3,})""",
+    )
+    for (fields in preambleRows) {
+        val joined = fields.joinToString(" ").trim()
+        if (panMasked == null) panMasked = findMaskedPan(joined)
+        if (accountMasked == null) {
+            // Two-cell form: "BO ID" | "1200000087654321".
+            val labelCell = fields.firstOrNull()?.trim().orEmpty()
+            val valueCell = fields.getOrNull(1)?.trim().orEmpty()
+            accountMasked = when {
+                Regex("""(?i)(client|bo|beneficiary owner|account|folio|dp)\s*(id|no\.?|number)?""")
+                    .matches(labelCell) && valueCell.isNotEmpty() &&
+                    maskPan(valueCell) == null ->
+                    maskAccountRef(valueCell)
+                else -> labelPattern.find(joined)?.groupValues?.get(1)
+                    ?.takeIf { maskPan(it) == null }
+                    ?.let(::maskAccountRef)
+            }
+        }
+    }
+    return panMasked to accountMasked
 }
 
 interface TabularParser {
@@ -81,6 +153,7 @@ object TabularParsers {
         GrowwParser,
         KuveraParser,
         UpstoxParser,
+        DepositoryTabularParser,
         GenericCsvParser,
     )
 
@@ -89,20 +162,56 @@ object TabularParsers {
 
     /** Parse CSV bytes, auto-detecting the broker format from headers. */
     fun parseCsv(bytes: ByteArray, forced: TabularParser? = null): ParseResult {
+        // CDSL DPC9 is tilde-delimited line-typed records; feeding it to
+        // the CSV reader would collapse every row into one mystery cell.
+        if ((forced == null || forced is DepositoryTabularParser) && looksLikeDpc9(bytes)) {
+            return parseDepositoryDpc9(bytes)
+        }
         val document = CsvParser.parse(bytes)
         val known = all.flatMap { (it as? KnownHeaders)?.knownHeaders ?: emptySet() }.toSet()
         val data = TabularData.withDetectedHeader(document, known)
         val parser = forced ?: detect(data.headers)
         val result = parser.parse(data)
-        val confidence = parser.headerConfidence(data.headers)
-        return if (forced == null && confidence < 0.4) {
-            result.copy(
-                warnings = result.warnings +
-                    "CSV headers only weakly match ${parser.source}; verify the format in review",
-            )
-        } else {
-            result
+        val extra = mutableListOf<String>()
+        // Duplicate header spellings: the first column wins in HeaderMap,
+        // so a second "Amount" column would be silently ignored.
+        val duplicateHeaders = data.headers.map(::normalizeHeader)
+            .filter { it.isNotEmpty() }.groupingBy { it }.eachCount()
+            .filterValues { it > 1 }.keys
+        if (duplicateHeaders.isNotEmpty()) {
+            extra += "Duplicate header column(s) ${duplicateHeaders.joinToString()}; " +
+                "only the first of each was read - verify no values were dropped"
         }
+        // A holdings/P&L snapshot is not a transaction export; importing
+        // its rows as trades invents dates and directions.
+        val normalized = data.headers.map(::normalizeHeader).toSet()
+        val holdingsLike = normalized.any {
+            it in setOf(
+                "quantityavailable", "unrealisedpl", "unrealizedpl", "unrealisedprofit",
+                "currentvalue", "investedvalue", "daychange", "holdingquantity",
+            )
+        } && normalized.none { it in setOf("tradetype", "transactiontype", "type", "side", "debitcredit") }
+        if (holdingsLike && parser !is DepositoryTabularParser) {
+            extra += "Headers look like a holdings/P&L snapshot, not a transaction " +
+                "export; rows are not dated trades - import a tradebook/statement instead"
+        }
+        if (forced == null) {
+            val ranked = all.map { it to it.headerConfidence(data.headers) }
+                .sortedByDescending { it.second }
+            val confidence = ranked.firstOrNull()?.second ?: 0.0
+            val runnerUp = ranked.getOrNull(1)
+            when {
+                confidence < 0.4 -> extra +=
+                    "CSV headers only weakly match ${parser.source}; verify the format in review"
+                // Wrong-parser-wins is the classic silent misread (Groww MF
+                // vs Kuvera, generic vs broker): name both candidates.
+                runnerUp != null && confidence - runnerUp.second < 0.10 &&
+                    runnerUp.second >= 0.4 -> extra +=
+                    "CSV headers match both ${parser.source} and ${runnerUp.first.source}; " +
+                        "imported as ${parser.source} - verify the format in review"
+            }
+        }
+        return if (extra.isEmpty()) result else result.copy(warnings = result.warnings + extra)
     }
 }
 
@@ -147,6 +256,49 @@ internal fun finishRow(tx: ParsedTransaction): ParsedTransaction {
     ) {
         warnings += "Quantity is zero on a ${tx.type} row; verify this is not an administrative row"
     }
+    // Column-swap guard: quantity x price is unchanged when the two
+    // columns are swapped, so the amount cross-check cannot catch it.
+    // A fractional quantity on an equity BUY/SELL (delivery shares are
+    // whole; MF units use PURCHASE/REDEMPTION) is the visible symptom.
+    if (tx.type in setOf(TxType.BUY, TxType.SELL) && tx.quantity != null &&
+        tx.quantity.remainder(java.math.BigDecimal.ONE).signum() != 0
+    ) {
+        warnings += "Fractional quantity on a ${tx.type} row; verify quantity/price " +
+            "columns are not swapped"
+    }
+    if (tx.price?.signum() == 0 && tx.type in setOf(
+            TxType.BUY, TxType.SELL, TxType.PURCHASE, TxType.REDEMPTION,
+        )
+    ) {
+        warnings += "Price is zero on a ${tx.type} row; verify cost basis in review"
+    }
+    if (tx.amount?.signum() == 0 && tx.type in setOf(
+            TxType.BUY, TxType.SELL, TxType.PURCHASE, TxType.REDEMPTION,
+            TxType.DIVIDEND, TxType.INTEREST,
+        )
+    ) {
+        warnings += "Amount is zero on a ${tx.type} row; verify this is not an administrative row"
+    }
+    // A negative magnitude reaching here was not absolutised by the
+    // parser; name it instead of letting it import as a positive.
+    if ((tx.quantity?.signum() ?: 0) < 0) {
+        warnings += "Negative quantity on a ${tx.type ?: "unclassified"} row; " +
+            "direction/quantity must be verified in review"
+    }
+    if ((tx.price?.signum() ?: 0) < 0) {
+        warnings += "Negative price on a ${tx.type ?: "unclassified"} row; " +
+            "price must be verified in review"
+    }
+    if ((tx.amount?.signum() ?: 0) < 0) {
+        warnings += "Negative amount on a ${tx.type ?: "unclassified"} row; " +
+            "direction/amount must be verified in review"
+    }
+    // A misread ISIN mints a bogus instrument and defeats dedup against
+    // the correct ISIN; the check digit catches most single-char errors.
+    val isin = tx.instrument.isin
+    if (isin != null && !isinCheckDigitValid(isin)) {
+        warnings += "ISIN $isin fails its check digit; verify the ISIN in review"
+    }
     // Free-text fields can embed a PAN (a narration, a name column, an
     // exchange/notes cell). Mask here, centrally, so no parser can leak
     // one into storage, review UI or logs via rawType/notes/instrument.
@@ -155,9 +307,74 @@ internal fun finishRow(tx: ParsedTransaction): ParsedTransaction {
             symbol = tx.instrument.symbol?.let(::maskPansInText),
             name = tx.instrument.name?.let(::maskPansInText),
         ),
+        // A misaligned column can put a PAN in the id cell too.
+        externalId = tx.externalId?.let(::maskPansInText),
         rawType = tx.rawType?.let(::maskPansInText),
         notes = tx.notes?.let(::maskPansInText),
-        confidence = minOf(tx.confidence, rowConfidence(tx)),
+        confidence = minOf(
+            tx.confidence, rowConfidence(tx), materialWarningCap(warnings),
+        ),
+        warnings = warnings.map(::maskPansInText).distinct(),
+    )
+}
+
+/**
+ * Confidence cap implied by a row's warnings. Material warnings
+ * (sign flips, mismatches, unrecognised status, grouping repairs)
+ * must cap confidence, or review sorting/filtering by confidence
+ * buries exactly the rows that need a human. Severe warnings cap at
+ * 0.6, material ones at 0.7; benign notes do not cap.
+ */
+internal fun materialWarningCap(warnings: List<String>): Double {
+    val text = warnings.joinToString(" ").lowercase()
+    val severe = listOf(
+        "check digit", "does not match", "balance check failed",
+        "not recognised", "missing or unparseable", "neither quantity",
+        "not identified", "classify manually", "no valid isin",
+        "without an isin", "negative",
+    ).any { it in text }
+    if (severe) return 0.6
+    val material = listOf(
+        "opposite leg", "reversal", "mismatch", "differs from",
+        "quantity is zero", "price is zero", "amount is zero",
+        "fractional quantity", "swapped", "grouping", "unquoted",
+        "duplicate", "corrected", "breakup", "summed", "merged",
+        "inferred", "outside", "period", "malformed", "pledge",
+        "not a recognised", "verify in review", "verify quantity",
+        "verify columns", "best-effort", "best effort",
+    ).any { it in text }
+    return if (material) 0.7 else 1.0
+}
+
+/** Holding counterpart of [finishRow]: masking, sign/check-digit
+ *  warnings, and the same material-warning confidence cap. */
+internal fun finishHolding(holding: ParsedHolding): ParsedHolding {
+    val warnings = holding.warnings.toMutableList()
+    if ((holding.quantity?.signum() ?: 0) < 0) {
+        warnings += "Negative holdings quantity; treated as unknown - verify in review"
+    }
+    if ((holding.price?.signum() ?: 0) < 0) {
+        warnings += "Negative holdings price; verify in review"
+    }
+    if ((holding.currentValue?.signum() ?: 0) < 0) {
+        warnings += "Negative holdings value; verify in review"
+    }
+    val isin = holding.instrument.isin
+    if (isin != null && !isinCheckDigitValid(isin)) {
+        warnings += "ISIN $isin fails its check digit; verify the ISIN in review"
+    }
+    if (isin == null) {
+        warnings += "Holdings row has no valid ISIN; kept for review by name only"
+    }
+    return holding.copy(
+        instrument = holding.instrument.copy(
+            symbol = holding.instrument.symbol?.let(::maskPansInText),
+            name = holding.instrument.name?.let(::maskPansInText),
+        ),
+        quantity = holding.quantity?.takeIf { it.signum() >= 0 },
+        price = holding.price?.takeIf { it.signum() >= 0 },
+        currentValue = holding.currentValue?.takeIf { it.signum() >= 0 },
+        confidence = minOf(holding.confidence, materialWarningCap(warnings)),
         warnings = warnings.map(::maskPansInText).distinct(),
     )
 }
@@ -172,34 +389,176 @@ internal data class UsableRows(
 /**
  * Drop rows that are not transactions but that multi-section exports
  * repeat inside the data: a repeated header row (Zerodha equity + F&O
- * sections, page-break headers in XLSX) and a totals/footer row. Each
- * is counted and warned, never silently swallowed, and never parsed as
- * a low-confidence mystery transaction.
+ * sections, page-break headers in XLSX), a totals/footer row, a footnote
+ * or section banner, and a *reordered* section header (following rows are
+ * then read against the new column order, recorded on each row). Each
+ * dropped row is counted and warned, never silently swallowed, and never
+ * parsed as a low-confidence mystery transaction.
  */
-internal fun usableRows(data: TabularData): UsableRows {
-    val headerKey = data.headers.map(::normalizeHeader)
+internal fun usableRows(
+    data: TabularData,
+    knownHeaders: Set<String> = emptySet(),
+): UsableRows {
+    var currentHeaders = data.headers
+    val known = knownHeaders.map(::normalizeHeader).toSet()
     val rows = mutableListOf<TabularRow>()
     val warnings = mutableListOf<String>()
     var skipped = 0
     for (row in data.rows) {
         val cells = row.fields.map { it.trim() }
+        val normalizedCells = cells.map(::normalizeHeader)
+        val headerKey = currentHeaders.map(::normalizeHeader)
         val isHeaderRepeat = cells.size >= headerKey.size &&
-            cells.take(headerKey.size).map(::normalizeHeader) == headerKey &&
+            normalizedCells.take(headerKey.size) == headerKey &&
             headerKey.any { it.isNotEmpty() }
-        val firstCell = cells.firstOrNull { it.isNotEmpty() }?.let(::normalizeHeader)
-        val isTotalRow = firstCell in setOf("total", "grandtotal", "subtotal", "nettotal") &&
-            cells.drop(1).all { it.isEmpty() || parseDecimal(it) != null }
+        val nonBlank = cells.filter { it.isNotEmpty() }
+        val firstIndex = cells.indexOfFirst { it.isNotEmpty() }
+        val firstCell = if (firstIndex >= 0) normalizedCells[firstIndex] else null
+        val firstText = nonBlank.firstOrNull()?.lowercase().orEmpty()
+        // "Total", "Total for FY 2023-24", "Grand Total:" - but not a
+        // security named "Total Energies" on a real trade row (its other
+        // cells carry a type/date, not just numbers).
+        val isTotalRow = (
+            firstCell in setOf(
+                "total", "grandtotal", "subtotal", "nettotal", "totalvalue",
+                "totalamount", "totalquantity", "netamount",
+            ) || Regex("""^(grand\s+|sub\s*|net\s+)?total\b""").containsMatchIn(firstText)
+            ) && cells.drop(firstIndex + 1).all {
+            it.isEmpty() || parseDecimal(it) != null ||
+                normalizeHeader(it) in setOf("inr", "rs", "rupees")
+        }
+        // Opening/closing balance rows are snapshots, not transactions,
+        // wherever the label sits (date column or type column).
+        val isBalanceRow = cells.any { cell ->
+            val text = cell.trim().lowercase()
+            text == "opening balance" || text == "closing balance" ||
+                text.startsWith("opening balance ") ||
+                text.startsWith("closing balance ") ||
+                text == "balance brought forward" ||
+                text == "balance carried forward" ||
+                text == "opening units" || text == "closing units"
+        }
+        val isFootnote = listOf(
+            "note:", "notes:", "note -", "disclaimer", "source:", "generated on",
+            "generated at", "generated by", "page ", "end of statement",
+            "end of report", "this is a computer", "computer generated",
+            "this statement", "figures in", "all amounts", "values in",
+            "amounts in", "statement period", "report generated",
+            "thank you", "registered office", "this is an electronically",
+            "electronically generated", "no signature",
+        ).any { firstText.startsWith(it) }
+        // A lone banner cell ("Equity", "Mutual Funds") between sections.
+        // Only recognised section words: a lone symbol cell may be a
+        // truncated trade and must stay a NeedsReview row, not a banner.
+        val isBanner = data.headers.size >= 3 && nonBlank.size == 1 &&
+            firstCell in setOf(
+                "equity", "equities", "mutualfund", "mutualfunds", "derivatives",
+                "futuresandoptions", "commodity", "currency", "debt", "bonds",
+                "holdings", "transactions", "summary", "demat", "folio",
+                "stock", "stocks", "shares", "etf", "etfs",
+            )
+        // A new section header: most cells are known header words and it
+        // is not the header already in force (that is the repeat above).
+        val knownMatches = normalizedCells.count { it.isNotEmpty() && it in known }
+        // A reordered repeat of the same columns is a section header
+        // too (same set, different order) - only an exact repeat is
+        // the header-repeat case above.
+        val isSectionHeader = known.isNotEmpty() && !isHeaderRepeat &&
+            knownMatches >= 3 && nonBlank.isNotEmpty() &&
+            knownMatches * 5 >= nonBlank.size * 3 &&
+            normalizedCells.take(headerKey.size) != headerKey
         when {
             isHeaderRepeat -> {
                 skipped++
                 warnings += "Line ${row.lineNumber}: repeated header row skipped"
             }
+            isSectionHeader -> {
+                skipped++
+                currentHeaders = cells
+                warnings += "Line ${row.lineNumber}: new section header row; " +
+                    "following rows read against its column order - verify in review"
+            }
             isTotalRow -> {
                 skipped++
                 warnings += "Line ${row.lineNumber}: totals/footer row skipped"
             }
-            else -> rows += row
+            isBalanceRow -> {
+                skipped++
+                warnings += "Line ${row.lineNumber}: opening/closing balance row skipped"
+            }
+            isFootnote || isBanner -> {
+                skipped++
+                warnings += "Line ${row.lineNumber}: footnote/section banner row skipped: " +
+                    maskPreambleText(nonBlank.joinToString(" ")).take(80)
+            }
+            else -> {
+                val repaired = repairUnquotedGrouping(row, currentHeaders)
+                rows += if (currentHeaders === data.headers) {
+                    repaired
+                } else {
+                    repaired.copy(headers = currentHeaders)
+                }
+            }
         }
     }
     return UsableRows(rows, warnings, skipped)
 }
+
+/**
+ * Unquoted Indian/western grouping ("1,00,000.00" typed into a CSV
+ * without quotes) splits one amount cell into fragments and shifts
+ * every later column. When a row has exactly the excess cells a
+ * grouping split explains, and re-joining consecutive fragments at a
+ * numeric column yields a validly grouped number, re-join them and
+ * flag the row (confidence is capped via the repair warning) instead
+ * of importing amount=1. Anything else is left untouched.
+ */
+internal fun repairUnquotedGrouping(row: TabularRow, headers: List<String>): TabularRow {
+    val excess = row.fields.size - headers.size
+    if (excess <= 0 || headers.isEmpty()) return row
+    val numericHeader = Regex(
+        """(?i)amount|price|quantity|qty|units|nav|value|total|rate|balance""",
+    )
+    for (start in headers.indices) {
+        val end = start + excess // inclusive fragment index
+        if (end >= row.fields.size) break
+        if (!numericHeader.containsMatchIn(headers[start]) && start != headers.lastIndex) {
+            continue
+        }
+        val fragments = row.fields.subList(start, end + 1).map { it.trim() }
+        val joined = fragments.joinToString(",")
+        val fragmentsNumeric = fragments.all { fragment ->
+            fragment.replace(Regex("""^[\(\-\+₹]"""), "")
+                .replace(Regex("""\)$"""), "")
+                .let { it.isNotEmpty() && it.all { c -> c.isDigit() || c == '.' } }
+        }
+        if (fragmentsNumeric && isValidGroupedNumber(joined) &&
+            parseDecimal(joined) != null
+        ) {
+            val fields = row.fields.subList(0, start) + joined +
+                row.fields.subList(end + 1, row.fields.size)
+            return row.copy(
+                fields = fields,
+                repairWarnings = row.repairWarnings +
+                    "Unquoted digit grouping in column '${headers[start]}' " +
+                    "re-joined as $joined; verify the amount in review",
+            )
+        }
+    }
+    return row
+}
+
+/**
+ * Preamble/banner text quoted in warnings can carry a full BO/client/
+ * account number (not just a PAN). Mask any long alphanumeric reference
+ * that contains a digit to its last 4 characters before quoting it.
+ */
+internal fun maskPreambleText(text: String): String =
+    Regex("""(?<![A-Za-z0-9])[A-Za-z0-9]{8,}(?![A-Za-z0-9])""")
+        .replace(maskPansInText(text)) { match ->
+            if (match.value.any { it.isDigit() }) {
+                "X".repeat(match.value.length - 4) + match.value.takeLast(4)
+            } else {
+                match.value
+            }
+        }

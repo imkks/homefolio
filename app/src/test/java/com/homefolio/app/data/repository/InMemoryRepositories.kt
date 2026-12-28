@@ -170,7 +170,7 @@ class InMemoryImportRepository(
             .mapNotNull { it.transaction.instrument.identityKey() }.toSet()
         val statementResolver = entry.resolver as? StatementIdentityResolver
         val holdingEvents = preview.holdings
-            .filter { it.instrument.identityKey() !in txInstrumentKeys }
+            .filter { it.rawFields["openingLot"] == "true" || it.instrument.identityKey() !in txInstrumentKeys }
             .mapNotNull { holding ->
                 val context = statementResolver?.resolve(holding)
                     ?: return@mapNotNull null
@@ -248,6 +248,7 @@ class InMemoryImportRepository(
             excludedCount = excluded.count { index ->
                 preview.transactions.any { it.index == index }
             },
+            supersededCount = plan.supersededIndexes.size,
             reconciliation = reconciliation,
         )
     }

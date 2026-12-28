@@ -79,7 +79,7 @@ internal val HfLineHeightStyle: LineHeightStyle = LineHeightStyle(
  * titles), hierarchy from size and colour. Sentence case everywhere; no
  * uppercase tracked labels, no italic, no negative tracking below display
  * size. Figures are serif and tabular — the ledger voice. [DisplayFigure]
- * is reserved for the Summary hero (and Data Health's review count);
+ * is reserved for the Summary hero only;
  * Detail, Tax and FirstRun heroes use [FigureLarge] so the Summary figure
  * stays the biggest in the app. Colour is left to the call site via
  * [TextStyle.copy]. Never set a raw `fontSize` at a call site — pick the
@@ -162,6 +162,17 @@ object HfTextStyles {
         lineHeightStyle = HfLineHeightStyle,
     )
 
+    /** Text entered in fields: CardTitle size, Normal weight — decided once. */
+    val Input: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        fontFeatureSettings = HfTabularFigures,
+        platformStyle = HfPlatformTextStyle,
+        lineHeightStyle = HfLineHeightStyle,
+    )
+
     /** Primary reading size: paragraphs and ledger-row labels. */
     val Body: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
@@ -184,10 +195,10 @@ object HfTextStyles {
         lineHeightStyle = HfLineHeightStyle,
     )
 
-    /** Labels, buttons, selected states. */
+    /** Labels, buttons, selected states. SemiBold, decided once — no call-site weight overrides. */
     val Label: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 18.sp,
         fontFeatureSettings = HfTabularFigures,
@@ -200,6 +211,7 @@ object HfTextStyles {
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
+        letterSpacing = 0.1.sp,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -233,6 +245,7 @@ object HfTextStyles {
         fontWeight = FontWeight.Normal,
         fontSize = 11.5.sp,
         lineHeight = 16.sp,
+        letterSpacing = 0.1.sp,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,

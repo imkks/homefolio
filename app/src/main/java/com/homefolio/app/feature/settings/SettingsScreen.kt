@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +35,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.BuildConfig
 import com.homefolio.app.feature.manual.AccountFormDialog
@@ -138,7 +140,7 @@ fun SettingsScreen(
                 )
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 40)) {
+            Column {
                 SectionTitle("Accounts")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -179,7 +181,7 @@ fun SettingsScreen(
                 )
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 80)) {
+            Column {
                 SectionTitle("Display")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -199,55 +201,20 @@ fun SettingsScreen(
                 Hairline()
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 120)) {
-                SectionTitle("Protection and price feeds")
+            Column {
+                SectionTitle("Privacy")
                 Spacer(Modifier.height(HfSpace.Md))
-                Hairline()
-                val autoLockSeconds = privacy.appLockPolicy.autoLockAfter.seconds
-                NavRow(
-                    label = "App lock and auto-lock",
-                    subtitle = if (!privacy.appLockPolicy.isEnabled) {
-                        "Off — turn on in Privacy centre"
-                    } else if (autoLockSeconds == 0L) {
-                        "On — auto-locks immediately"
-                    } else if (autoLockSeconds == 60L) {
-                        "On — auto-locks after 1 minute away"
-                    } else if (autoLockSeconds % 60L == 0L) {
-                        "On — auto-locks after ${autoLockSeconds / 60} minutes away"
-                    } else {
-                        "On — auto-locks after $autoLockSeconds seconds away"
-                    },
-                    onClick = onOpenPrivacy,
-                )
-                Hairline()
-                NavRow(
-                    label = "Price feed consent and sources",
-                    subtitle = "Bulk public files only by default; every request " +
-                        "is logged",
-                    onClick = onOpenPrivacy,
-                )
                 Hairline()
                 NavRow(
                     label = "Privacy centre",
-                    subtitle = "What left this phone, delete data, statement password",
+                    subtitle = "App lock, price feeds, encrypted backup, " +
+                        "what left this phone and delete data",
                     onClick = onOpenPrivacy,
                 )
                 Hairline()
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 160)) {
-                SectionTitle("Encrypted backup")
-                Spacer(Modifier.height(HfSpace.Md))
-                Hairline()
-                NavRow(
-                    label = "Save or restore a backup",
-                    subtitle = "Encrypted backup lives in Privacy centre",
-                    onClick = onOpenPrivacy,
-                )
-                Hairline()
-            }
-
-            Column(modifier = Modifier.hfEntrance(delayMillis = 200)) {
+            Column {
                 SectionTitle("About")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -284,7 +251,7 @@ fun SettingsScreen(
                 Hairline()
             }
 
-            Column(modifier = Modifier.hfEntrance(delayMillis = 240)) {
+            Column {
                 SectionTitle("Tax estimates")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -374,40 +341,86 @@ private fun ManageRow(
     onEdit: () -> Unit,
     onArchive: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = HfSpace.Sm)
-            .heightIn(min = HfShape.MinTouchTarget),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = HfColors.Ivory,
-                style = HfTextStyles.CardTitle,
-            )
-            Spacer(Modifier.height(HfSpace.Xs))
-            Text(
-                text = subtitle,
-                color = HfColors.MutedSlate,
-                style = HfTextStyles.Caption,
-            )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackActions = maxWidth < 340.dp
+        if (stackActions) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = HfSpace.Sm),
+            ) {
+                Text(
+                    text = title,
+                    color = HfColors.Ivory,
+                    style = HfTextStyles.CardTitle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(HfSpace.Xs))
+                Text(
+                    text = subtitle,
+                    color = HfColors.MutedSlate,
+                    style = HfTextStyles.Caption,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+                    RowAction(
+                        label = "Archive",
+                        color = HfColors.LossRose,
+                        contentDescription = "Archive $title",
+                        onClick = onArchive,
+                    )
+                    RowAction(
+                        label = "Edit",
+                        color = HfColors.Champagne,
+                        contentDescription = "Edit $title",
+                        onClick = onEdit,
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = HfSpace.Sm)
+                    .heightIn(min = HfShape.MinTouchTarget),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.CardTitle,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = subtitle,
+                        color = HfColors.MutedSlate,
+                        style = HfTextStyles.Caption,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(HfSpace.Sm))
+                RowAction(
+                    label = "Archive",
+                    color = HfColors.LossRose,
+                    contentDescription = "Archive $title",
+                    onClick = onArchive,
+                )
+                Spacer(Modifier.width(HfSpace.Sm))
+                RowAction(
+                    label = "Edit",
+                    color = HfColors.Champagne,
+                    contentDescription = "Edit $title",
+                    edge = true,
+                    onClick = onEdit,
+                )
+            }
         }
-        Spacer(Modifier.width(HfSpace.Sm))
-        RowAction(
-            label = "Archive",
-            color = HfColors.LossRose,
-            contentDescription = "Archive $title",
-            onClick = onArchive,
-        )
-        RowAction(
-            label = "Edit",
-            color = HfColors.Champagne,
-            contentDescription = "Edit $title",
-            edge = true,
-            onClick = onEdit,
-        )
     }
 }
 
@@ -440,7 +453,7 @@ private fun RowAction(
         Text(
             text = label,
             color = color,
-            style = HfTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+            style = HfTextStyles.Label,
             maxLines = 1,
             softWrap = false,
         )

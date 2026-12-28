@@ -3,6 +3,7 @@ package com.homefolio.app.feature.detail
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,13 +15,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -44,7 +41,9 @@ import com.homefolio.app.data.mapper.TaxClassSource
 import com.homefolio.app.data.mapper.TaxInstrumentInfo
 import com.homefolio.app.data.mapper.TaxOverride
 import com.homefolio.app.ui.components.Hairline
+import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.hfFieldColors
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
@@ -280,9 +279,8 @@ private fun TaxDetailsDialog(
     HfDialog(
         onDismissRequest = onDismiss,
         title = "Tax details",
-        confirmText = "Save",
+        confirmText = "Save tax details",
         onConfirm = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onSave(
                 TaxOverride(
                     key = TaxOverride.keyFor(instrument),
@@ -298,9 +296,10 @@ private fun TaxDetailsDialog(
         confirmEnabled = !fmvInvalid,
     ) {
         Column(
-            modifier = Modifier
-                .heightIn(max = 480.dp)
-                .verticalScroll(rememberScrollState()),
+            // No verticalScroll here: HfDialog content already
+            // scrolls vertically (bounded); nesting a second
+            // vertical scrollable is the v0.4.0 crash class.
+            modifier = Modifier,
             verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
         ) {
             Text(
@@ -358,10 +357,11 @@ private fun TaxDetailsDialog(
                         placeholder = {
                             Text(
                                 "Blank means automatic",
-                                style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+                                style = HfTextStyles.Input.copy(color = HfColors.MutedSlate),
                             )
                         },
                         singleLine = true,
+                        textStyle = HfTextStyles.Input.copy(color = HfColors.Ivory),
                         isError = fmvInvalid,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Decimal,
@@ -374,16 +374,7 @@ private fun TaxDetailsDialog(
                                     "Value per unit on 31 January 2018 in rupees"
                             },
                         shape = RoundedCornerShape(HfShape.ControlRadius),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = HfColors.Background,
-                            unfocusedContainerColor = HfColors.Background,
-                            focusedBorderColor = HfColors.Champagne,
-                            unfocusedBorderColor = HfColors.Hairline,
-                            focusedTextColor = HfColors.Ivory,
-                            unfocusedTextColor = HfColors.Ivory,
-                            cursorColor = HfColors.Champagne,
-                            errorBorderColor = HfColors.LossRose,
-                        ),
+                        colors = hfFieldColors(),
                     )
                     if (fmvInvalid) {
                         Text(
@@ -459,12 +450,10 @@ private fun <T> ChoiceGroup(
                     .fillMaxWidth()
                     .heightIn(min = HfShape.MinTouchTarget)
                     .clip(RoundedCornerShape(HfShape.ControlRadius))
-                    .clickable(role = Role.RadioButton) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    .selectable(selected = isSelected, role = Role.RadioButton) {
                         onSelect(value)
                     }
-                    .semantics {
-                        this.selected = isSelected
+                    .semantics(mergeDescendants = true) {
                         contentDescription = "$title: $label"
                     }
                     .padding(horizontal = HfSpace.Md, vertical = HfSpace.Sm),
@@ -477,7 +466,7 @@ private fun <T> ChoiceGroup(
                         .clip(CircleShape)
                         .border(
                             1.dp,
-                            if (isSelected) HfColors.Champagne else HfColors.Hairline,
+                            if (isSelected) HfColors.Champagne else HfColors.Outline,
                             CircleShape,
                         ),
                     contentAlignment = Alignment.Center,

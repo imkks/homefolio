@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -52,6 +51,9 @@ import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.FitText
+import com.homefolio.app.ui.components.hfFieldColors
+import com.homefolio.app.ui.components.HfChip
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfSpace
@@ -85,7 +87,7 @@ private enum class HoldingsFilter(val label: String, val classes: Set<AssetClass
         "Fixed & gold",
         setOf(AssetClass.SGB, AssetClass.FIXED_DEPOSIT, AssetClass.PPF, AssetClass.EPF),
     ),
-    CLOSED("Closed", null),
+    CLOSED("Fully sold", null),
 }
 
 /** Closed position with its display names resolved from portfolio data. */
@@ -215,6 +217,7 @@ fun HoldingsScreen(
                         contentDescription = "Add holding",
                         onClick = { showAddHolding = true },
                     )
+                    Spacer(Modifier.width(HfSpace.Sm))
                     HideAmountsIconButton(
                         hidden = amountsHidden,
                         onToggle = { state.toggleAmountsHidden() },
@@ -254,7 +257,7 @@ fun HoldingsScreen(
                     placeholder = {
                         Text(
                             text = "Search holdings",
-                            style = HfTextStyles.Body.copy(color = HfColors.MutedSlate),
+                            style = HfTextStyles.Input.copy(color = HfColors.MutedSlate),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
@@ -288,17 +291,9 @@ fun HoldingsScreen(
                         null
                     },
                     singleLine = true,
-                    textStyle = HfTextStyles.Body.copy(color = HfColors.Ivory),
+                    textStyle = HfTextStyles.Input.copy(color = HfColors.Ivory),
                     shape = RoundedCornerShape(HfShape.ControlRadius),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = HfColors.Raised,
-                        unfocusedContainerColor = HfColors.Raised,
-                        focusedBorderColor = HfColors.Champagne,
-                        unfocusedBorderColor = HfColors.Hairline,
-                        focusedTextColor = HfColors.Ivory,
-                        unfocusedTextColor = HfColors.Ivory,
-                        cursorColor = HfColors.Champagne,
-                    ),
+                    colors = hfFieldColors(),
                 )
             }
             item {
@@ -308,11 +303,11 @@ fun HoldingsScreen(
                     contentPadding = PaddingValues(horizontal = HfShape.PageMargin),
                 ) {
                     items(HoldingsFilter.entries, key = { it.name }) { option ->
-                        FilterChip(
+                        HfChip(
                             label = option.label,
                             selected = option == filter,
                             contentDescription = "Filter: ${option.label}",
-                            onSelect = { filter = option },
+                            onClick = { filter = option },
                         )
                     }
                     if (filter != HoldingsFilter.CLOSED) {
@@ -334,11 +329,11 @@ fun HoldingsScreen(
                             }
                         }
                         items(HoldingsSort.entries, key = { "sort-" + it.name }) { option ->
-                            SortChip(
+                            HfChip(
                                 label = option.label,
                                 selected = option == sort,
                                 contentDescription = "Sort by ${option.label}",
-                                onSelect = { sort = option },
+                                onClick = { sort = option },
                             )
                         }
                     }
@@ -358,8 +353,8 @@ fun HoldingsScreen(
                                 "Realised gain shown " +
                                     realisedShown.signedMoneyText()
                             },
-                            countText = "${closedShown.size} closed " +
-                                if (closedShown.size == 1) "position" else "positions",
+                            countText = "${closedShown.size} fully sold " +
+                                if (closedShown.size == 1) "holding" else "holdings",
                             metaText = buildString {
                                 append("Fully sold, FIFO")
                                 if (snapshot.isSample) append(" · Sample data")
@@ -388,7 +383,11 @@ fun HoldingsScreen(
                             "${shown.size} of ${snapshot.holdings.size} holdings"
                         },
                         metaText = buildString {
-                            append("Prices as of ${snapshot.asOf.dateShortText()}")
+                            append(
+                                state.pricesAsOf(data)?.let {
+                                    "Latest price: ${it.dateShortText()}"
+                                } ?: "No prices stored yet",
+                            )
                             if (snapshot.isSample) append(" · Sample data")
                             if (unknownShown > 0) {
                                 append(" · $unknownShown with unknown value excluded")
@@ -405,8 +404,8 @@ fun HoldingsScreen(
                             message = "Loading your ledger",
                         )
                         filter == HoldingsFilter.CLOSED -> EmptyState(
-                            title = "No closed positions",
-                            body = "Positions you sell in full will appear " +
+                            title = "No fully sold holdings",
+                            body = "Holdings you sell in full will appear " +
                                 "here with their realised gain.",
                             actionLabel = "Show all holdings",
                             onAction = { filter = HoldingsFilter.ALL },
@@ -449,7 +448,7 @@ fun HoldingsScreen(
                             top = HfSpace.SectionGap,
                         ),
                     ) {
-                        SectionTitle("Closed positions")
+                        SectionTitle("Fully sold holdings")
                         Spacer(Modifier.height(HfSpace.Xs))
                         Text(
                             text = "Fully sold. Realised gain uses FIFO; " +
@@ -593,77 +592,6 @@ private fun TotalStrip(
     }
 }
 
-/** Pill filter chip; selection is the champagne fill, as in scope chips. */
-@Composable
-private fun FilterChip(
-    label: String,
-    selected: Boolean,
-    contentDescription: String,
-    onSelect: () -> Unit,
-) {
-    val shape = RoundedCornerShape(HfShape.PillRadius)
-    Box(
-        modifier = Modifier
-            .heightIn(min = HfShape.MinTouchTarget)
-            .clip(shape)
-            .background(if (selected) HfColors.Champagne else HfColors.Raised)
-            .border(
-                width = 1.dp,
-                color = if (selected) HfColors.Champagne else HfColors.Hairline,
-                shape = shape,
-            )
-            .selectable(selected = selected, role = Role.Tab) { onSelect() }
-            .semantics { this.contentDescription = contentDescription }
-            .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = HfTextStyles.Label.copy(
-                color = if (selected) HfColors.OnChampagne else HfColors.Secondary,
-            ),
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-/** Sort chip in the filter row: same pill geometry as filter chips,
- * told apart by colour (higher surface, champagne when selected). */
-@Composable
-private fun SortChip(
-    label: String,
-    selected: Boolean,
-    contentDescription: String,
-    onSelect: () -> Unit,
-) {
-    val shape = RoundedCornerShape(HfShape.PillRadius)
-    Box(
-        modifier = Modifier
-            .heightIn(min = HfShape.MinTouchTarget)
-            .clip(shape)
-            .background(if (selected) HfColors.Higher else HfColors.Background)
-            .border(
-                width = 1.dp,
-                color = if (selected) HfColors.Champagne else HfColors.Hairline,
-                shape = shape,
-            )
-            .selectable(selected = selected, role = Role.Tab) { onSelect() }
-            .semantics { this.contentDescription = contentDescription }
-            .padding(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = HfTextStyles.Label.copy(
-                color = if (selected) HfColors.Champagne else HfColors.Secondary,
-            ),
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
 /**
  * One ledger row: name and owner on the left, value and gain in a
  * right-aligned tabular column, hairline below. No card per row.
@@ -705,7 +633,9 @@ private fun HoldingLedgerRow(
         append(if (amountsHidden) "Amount hidden. " else "Value $valueText. ")
         if (row.gainPercent != null && !amountsHidden) {
             append(
-                if ((row.gainPercent?.signum() ?: 0) >= 0) {
+                if ((row.gainPercent?.signum() ?: 0) == 0) {
+                    "No change. "
+                } else if ((row.gainPercent?.signum() ?: 0) > 0) {
                     "Gain ${row.gainPercent.percentPointsText()}. "
                 } else {
                     "Loss ${row.gainPercent.percentPointsText()}. "
@@ -720,13 +650,14 @@ private fun HoldingLedgerRow(
             val figureColumnMax = (maxWidth - HfShape.PageMargin * 2f) * 0.44f
             val valueStyle = rememberFittedTextStyle(
                 text = valueText,
-                style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
+                style = HfTextStyles.Figure.copy(color = HfColors.Ivory),
                 maxWidth = figureColumnMax,
             )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = HfShape.MinTouchTarget)
+                    .clip(RoundedCornerShape(HfShape.ControlRadius))
                     .clickable(role = Role.Button) { onClick() }
                     .semantics(mergeDescendants = true) {
                         contentDescription = spoken
@@ -844,12 +775,6 @@ private fun ClosedLedgerRow(
 ) {
     val position = row.position
     val gain = position.realisedGain
-    val gainText = when {
-        amountsHidden -> MASKED_AMOUNT
-        gain == null -> UNKNOWN_VALUE
-        gain.signum() >= 0 -> "▲ " + gain.signedMoneyText()
-        else -> "▼ " + gain.signedMoneyText()
-    }
     val metaText = buildString {
         append("Realised")
         if (!amountsHidden) {
@@ -861,12 +786,13 @@ private fun ClosedLedgerRow(
     val spoken = buildString {
         append("${row.name}, ${row.ownerText}")
         row.maskedIdentifier?.let { append(", $it") }
-        append(". Closed position. ")
+        append(". Fully sold holding. ")
         append(
             when {
                 amountsHidden -> "Amount hidden. "
                 gain == null -> "Realised gain unknown. "
-                gain.signum() >= 0 -> "Realised gain ${gain.signedMoneyText()}. "
+                gain.signum() == 0 -> "No realised gain or loss. "
+                gain.signum() > 0 -> "Realised gain ${gain.signedMoneyText()}. "
                 else -> "Realised loss ${gain.signedMoneyText()}. "
             },
         )
@@ -879,21 +805,11 @@ private fun ClosedLedgerRow(
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             // 44% of the content width inside the page margins.
             val figureColumnMax = (maxWidth - HfShape.PageMargin * 2f) * 0.44f
-            val gainStyle = rememberFittedTextStyle(
-                text = gainText,
-                style = HfTextStyles.SectionTitle.copy(
-                    color = when {
-                        gain == null -> HfColors.MutedSlate
-                        gain.signum() >= 0 -> HfColors.Champagne
-                        else -> HfColors.LossRose
-                    },
-                ),
-                maxWidth = figureColumnMax,
-            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = HfShape.MinTouchTarget)
+                    .clip(RoundedCornerShape(HfShape.ControlRadius))
                     .clickable(role = Role.Button) { onClick() }
                     .semantics(mergeDescendants = true) {
                         contentDescription = spoken
@@ -949,13 +865,24 @@ private fun ClosedLedgerRow(
                         .alignByBaseline(),
                     horizontalAlignment = Alignment.End,
                 ) {
-                    Text(
-                        text = gainText,
-                        style = gainStyle,
-                        maxLines = 1,
-                        softWrap = false,
-                        textAlign = TextAlign.End,
-                    )
+                    if (gain == null && !amountsHidden) {
+                        Text(
+                            text = UNKNOWN_VALUE,
+                            style = HfTextStyles.Figure.copy(color = HfColors.MutedSlate),
+                            maxLines = 1,
+                            softWrap = false,
+                            textAlign = TextAlign.End,
+                        )
+                    } else {
+                        DeltaText(
+                            amount = gain?.let {
+                                runCatching { it.longValueExact() }.getOrNull()
+                            },
+                            hidden = amountsHidden,
+                            style = HfTextStyles.Figure,
+                            textAlign = TextAlign.End,
+                        )
+                    }
                 }
             }
         }

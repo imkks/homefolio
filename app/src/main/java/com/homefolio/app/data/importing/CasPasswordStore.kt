@@ -26,36 +26,59 @@ class CasPasswordStore(context: Context) {
     private val blobFile: File
         get() = File(appContext.noBackupFilesDir, BLOB_FILE_NAME)
 
-    fun hasSavedPassword(): Boolean = blobFile.isFile
+    fun hasSavedPassword(): Boolean =
+        blobFile.isFile && blobFile.length() > GCM_IV_BYTES + GCM_TAG_BYTES
 
-    fun save(password: CharArray) {
+    /**
+     * Remember [password]; returns false instead of throwing when the
+     * keystore/blob write fails. This runs right after a successful
+     * parse in the UI, so a throw here would crash an import that had
+     * already worked — remembering is best-effort, importing is not.
+     * An empty password is never stored: such PDFs open without one.
+     */
+    fun save(password: CharArray): Boolean {
+        if (password.isEmpty()) return false
         val plain = String(password).toByteArray(Charsets.UTF_8)
-        try {
+        return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             val blob = cipher.iv + cipher.doFinal(plain)
             blobFile.parentFile?.mkdirs()
             val tmp = File(blobFile.parentFile, blobFile.name + ".tmp")
-            tmp.writeBytes(blob)
-            if (!tmp.renameTo(blobFile)) {
-                tmp.delete()
-                error("Could not save the statement password")
+            try {
+                tmp.writeBytes(blob)
+                if (!tmp.renameTo(blobFile)) {
+                    // Some filesystems refuse to rename over an
+                    // existing blob; replace it explicitly.
+                    blobFile.delete()
+                    if (!tmp.renameTo(blobFile)) return false
+                }
+                true
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
+        } catch (e: Exception) {
+            false
         } finally {
             plain.fill(0)
         }
     }
 
-    /** Null when nothing is saved or the blob cannot be decrypted. */
+    /**
+     * Null when nothing is saved. A blob that no longer decrypts
+     * (keystore key gone after a lock-screen/OEM change, corrupted
+     * file) is deleted so the app stops claiming a password is saved
+     * and the next import prompts cleanly instead of failing first.
+     */
     fun load(): CharArray? {
-        if (!blobFile.isFile) return null
-        return runCatching {
+        if (!hasSavedPassword()) return null
+        val loaded = runCatching {
             val blob = blobFile.readBytes()
             require(blob.size > GCM_IV_BYTES)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(
                 Cipher.DECRYPT_MODE,
-                existingKey() ?: return null,
+                existingKey() ?: error("saved-password key is gone"),
                 GCMParameterSpec(GCM_TAG_BITS, blob.copyOfRange(0, GCM_IV_BYTES)),
             )
             val plain = cipher.doFinal(blob.copyOfRange(GCM_IV_BYTES, blob.size))
@@ -65,6 +88,8 @@ class CasPasswordStore(context: Context) {
                 plain.fill(0)
             }
         }.getOrNull()
+        if (loaded == null) runCatching { blobFile.delete() }
+        return loaded
     }
 
     fun delete() {
@@ -121,5 +146,6 @@ class CasPasswordStore(context: Context) {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val GCM_IV_BYTES = 12
         const val GCM_TAG_BITS = 128
+        const val GCM_TAG_BYTES = GCM_TAG_BITS / 8
     }
 }

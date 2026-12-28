@@ -21,12 +21,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -36,6 +38,7 @@ import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIconTile
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
@@ -58,6 +61,10 @@ fun FirstRunScreen(
     onRestoreBackup: (() -> Unit)? = null,
     restoreStatus: String? = null,
 ) {
+    var busy by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(busy) {
+        if (busy) { kotlinx.coroutines.delay(900); busy = false }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -106,24 +113,24 @@ fun FirstRunScreen(
                     title = "Explore sample data",
                     subtitle = "A made-up family portfolio, nothing of yours",
                     emphasized = false,
-                    modifier = Modifier.hfEntrance(delayMillis = 40),
-                    onClick = onExploreSample,
+                    enabled = !busy,
+                    onClick = { busy = true; onExploreSample() },
                 )
                 FirstRunOption(
                     icon = HfIcons.doc,
                     title = "Import a statement",
                     subtitle = "CAMS, KFintech, MFCentral, NSDL or CDSL CAS, read on this phone",
                     emphasized = true,
-                    modifier = Modifier.hfEntrance(delayMillis = 80),
-                    onClick = onImportStatement,
+                    enabled = !busy,
+                    onClick = { busy = true; onImportStatement() },
                 )
                 FirstRunOption(
                     icon = HfIcons.edit,
                     title = "Start manually",
                     subtitle = "Add holdings yourself, one at a time",
                     emphasized = false,
-                    modifier = Modifier.hfEntrance(delayMillis = 120),
-                    onClick = onStartManually,
+                    enabled = !busy,
+                    onClick = { busy = true; onStartManually() },
                 )
                 if (onRestoreBackup != null) {
                     FirstRunOption(
@@ -131,8 +138,8 @@ fun FirstRunScreen(
                         title = "Restore from backup",
                         subtitle = "Open an encrypted .hfbackup file from another phone",
                         emphasized = false,
-                        modifier = Modifier.hfEntrance(delayMillis = 140),
-                        onClick = onRestoreBackup,
+                        enabled = !busy,
+                        onClick = { busy = true; onRestoreBackup() },
                     )
                 }
             }
@@ -144,12 +151,12 @@ fun FirstRunScreen(
                 )
             }
 
-            SectionCard(modifier = Modifier.hfEntrance(delayMillis = 160)) {
+            SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     HfIcon(
                         icon = HfIcons.shield,
                         contentDescription = null,
-                        tint = HfColors.Champagne,
+                        tint = HfColors.Secondary,
                     )
                     Spacer(Modifier.width(HfSpace.Md))
                     Text(
@@ -159,18 +166,18 @@ fun FirstRunScreen(
                 }
                 Spacer(Modifier.height(HfSpace.Md))
                 Text(
-                    text = "Nothing personal, ever",
+                    text = "Prices only, when you allow it",
                     style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
                 )
                 Spacer(Modifier.height(HfSpace.Sm))
                 Text(
-                    text = "Only public prices from AMFI and NSE, when you allow it. You can see every request.",
+                    text = "When you allow a price refresh, Homefolio asks mfapi.in for mutual fund prices and Yahoo Finance for share prices. It sends only the fund or share codes being priced — never your amounts, PAN or statements. Every request is logged in Privacy centre.",
                     style = HfTextStyles.Body.copy(color = HfColors.Secondary),
                 )
             }
 
             Text(
-                text = "Works fully offline. Save an encrypted backup anytime from Settings or Privacy.",
+                text = "Works fully offline. Save an encrypted backup anytime from Privacy centre.",
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = HfSpace.Xl),
@@ -188,23 +195,15 @@ private fun FirstRunOption(
     subtitle: String,
     emphasized: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     val container = if (emphasized) HfColors.Champagne else HfColors.Raised
     val titleColor = if (emphasized) HfColors.OnChampagne else HfColors.Ivory
     val subtitleColor = if (emphasized) HfColors.OnChampagne else HfColors.Secondary
     Surface(
-        onClick = {
-            haptics.performHapticFeedback(
-                if (emphasized) {
-                    HapticFeedbackType.LongPress
-                } else {
-                    HapticFeedbackType.TextHandleMove
-                }
-            )
-            onClick()
-        },
+        onClick = onClick,
+        enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 72.dp)
@@ -216,29 +215,14 @@ private fun FirstRunOption(
         border = if (emphasized) {
             null
         } else {
-            BorderStroke(1.dp, HfColors.Hairline)
+            BorderStroke(1.dp, HfColors.Outline)
         },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = HfSpace.Xl, vertical = HfSpace.Lg),
             verticalAlignment = Alignment.Top,
         ) {
-            // Icon sits in a nested 12dp tile: card 16, tile 12, icon 20.
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(HfShape.ControlRadius))
-                    .background(
-                        if (emphasized) {
-                            HfColors.OnChampagne.copy(alpha = 0.12f)
-                        } else {
-                            HfColors.Higher
-                        }
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                HfIcon(icon = icon, contentDescription = null, tint = titleColor)
-            }
+            HfIconTile(icon = icon, tint = titleColor)
             Spacer(Modifier.width(HfSpace.Lg))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

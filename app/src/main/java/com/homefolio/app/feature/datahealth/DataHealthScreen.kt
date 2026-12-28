@@ -22,11 +22,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -35,12 +36,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.homefolio.app.ui.components.ArchMark
+import com.homefolio.app.ui.components.DoubleArchMark
+import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
@@ -83,6 +86,7 @@ fun DataHealthScreen(
     val amountsHidden by state.amountsHidden.collectAsState()
     val loaded by state.loaded.collectAsState()
     val taxOverrides by state.taxOverrides.collectAsState()
+    var retryKey by remember { mutableStateOf(0) }
 
     val effectiveAsOf = remember(data.isSample) { state.effectiveAsOf(data.isSample) }
     val classifiedMfIds = remember(data.instruments, taxOverrides) {
@@ -97,7 +101,7 @@ fun DataHealthScreen(
     // Defensive: a health check must never take the app down. The pure
     // logic tolerates missing rows; if anything still fails, say so
     // plainly instead of crashing or showing a false all-clear.
-    val report = remember(data, scope, effectiveAsOf, classifiedMfIds) {
+    val report = remember(data, scope, effectiveAsOf, classifiedMfIds, retryKey) {
         runCatching {
             DataHealth.compute(
                 data = data,
@@ -128,34 +132,42 @@ fun DataHealthScreen(
         )
 
         when {
+            !loaded -> LedgerLoadingState(
+                message = "Loading your ledger",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+
             report == null -> EmptyState(
                 title = "Data health could not be checked",
-                body = "Your ledger is unchanged. Go back and try again; " +
+                body = "Your ledger is unchanged. Try again; " +
                     "totals still leave unknown values out.",
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .hfEntrance(),
-                actionLabel = "Back",
-                onAction = onBack,
+                actionLabel = "Try again",
+                onAction = { retryKey++ },
             )
 
             report.holdingsChecked == 0 -> EmptyState(
-                title = if (loaded) "No holdings yet" else "Loading your ledger",
+                title = "No holdings yet",
                 body = "Once holdings are added or a statement is imported, " +
                     "anything missing or stale will be listed here.",
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .hfEntrance(),
             )
 
             report.isAllClear -> Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .hfEntrance(),
             ) {
                 EmptyState(
                     title = "Nothing needs attention",
-                    body = "Every holding in this scope has a purchase date, " +
+                    body = "Every holding shown has a purchase date, " +
                         "cost and a current price, and no duplicates or " +
                         "missing identifiers were found.",
                 )
@@ -171,7 +183,7 @@ fun DataHealthScreen(
             }
 
             else -> LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(
                     horizontal = HfShape.PageMargin,
                     vertical = HfSpace.Xl,
@@ -194,7 +206,7 @@ fun DataHealthScreen(
                                 contentDescription =
                                     "${report.totalItems} things to review"
                             },
-                            style = HfTextStyles.DisplayFigure.copy(
+                            style = HfTextStyles.FigureLarge.copy(
                                 color = HfColors.Ivory,
                             ),
                             maxLines = 1,
@@ -259,12 +271,7 @@ fun DataHealthScreen(
                     item(key = "group:${group.kind.name}") {
                         Column(
                             modifier = Modifier
-                                .hfEntrance(
-                                    delayMillis = (40 * (groupIndex + 1)).coerceAtMost(160),
-                                )
                                 .padding(
-                                    start = HfSpace.Xl,
-                                    end = HfSpace.Xl,
                                     top = if (groupIndex == 0) {
                                         0.dp
                                     } else {
@@ -366,7 +373,7 @@ private fun HealthRow(
     }
     val dateLine = when {
         item.kind == DataHealthKind.STALE_PRICE && item.priceAsOf != null ->
-            "Price as of ${item.priceAsOf.dateText()}"
+            "Latest price: ${item.priceAsOf.dateText()}"
         item.kind == DataHealthKind.POSSIBLE_DUPLICATE && item.eventDate != null ->
             "Entry date ${item.eventDate.dateText()}"
         else -> null
@@ -383,14 +390,12 @@ private fun HealthRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = HfSpace.Xl),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(HfShape.ControlRadius))
                 .clickable(role = Role.Button) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
                 }
                 .semantics(mergeDescendants = true) { contentDescription = spoken }
@@ -427,17 +432,15 @@ private fun HealthRow(
                 Text(
                     text = item.fixHint,
                     style = HfTextStyles.BodySmall.copy(
-                        color = HfColors.Champagne,
-                        fontWeight = FontWeight.Medium,
+                        color = HfColors.Secondary,
                     ),
                 )
             }
             Spacer(Modifier.width(HfSpace.Md))
-            // No chevron offset: the 20dp box spans the CardTitle line,
-            // matching MoreRow on the More screen.
             HfIcon(
                 icon = HfIcons.chevronRight,
                 contentDescription = null,
+                modifier = Modifier.offset(y = (-1).dp),
                 tint = HfColors.MutedSlate,
             )
         }
@@ -449,9 +452,9 @@ private fun HealthRow(
 private fun HealthFooter(isSample: Boolean) {
     // Xl here plus the caller's 20dp page margin puts the arch mark on
     // the same 40dp edge as the hero text and the group rows.
-    Column(modifier = Modifier.padding(horizontal = HfSpace.Xl)) {
+    Column {
         Row(verticalAlignment = Alignment.Top) {
-            ArchMark(modifier = Modifier.size(20.dp))
+            DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkSmall))
             Spacer(Modifier.width(HfSpace.Md))
             Text(
                 text = "Unknown values stay out of totals. They are never " +
@@ -538,35 +541,22 @@ fun DataHealthEntryRow(
                 .fillMaxWidth()
                 .heightIn(min = 64.dp)
                 .clip(RoundedCornerShape(HfShape.ControlRadius))
-                .clickable(role = Role.Button) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
+                .clickable(role = Role.Button) { onClick() }
                 .semantics(mergeDescendants = true) {
                     contentDescription = "Data health. $subtitle"
                 }
-                // 64dp pitch like the MoreRows below this row on More:
-                // Md top (the NavRow title offset) + Sm bottom.
-                .padding(top = HfSpace.Md, bottom = HfSpace.Sm),
+                .padding(vertical = HfSpace.Md),
             verticalAlignment = Alignment.Top,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(HfShape.ControlRadius))
-                    .background(HfColors.Higher),
-                contentAlignment = Alignment.Center,
-            ) {
-                HfIcon(
-                    icon = HfIcons.shield,
-                    contentDescription = null,
-                    tint = if ((itemCount ?: 0) > 0) {
-                        HfColors.LossRose
-                    } else {
-                        HfColors.Secondary
-                    },
-                )
-            }
+            HfIcon(
+                icon = HfIcons.shield,
+                contentDescription = null,
+                tint = if ((itemCount ?: 0) > 0) {
+                    HfColors.LossRose
+                } else {
+                    HfColors.Secondary
+                },
+            )
             Spacer(Modifier.width(HfSpace.Lg))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -576,14 +566,16 @@ fun DataHealthEntryRow(
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
                     text = subtitle,
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+                    style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                    maxLines = 3,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(HfSpace.Md))
             HfIcon(
                 icon = HfIcons.chevronRight,
                 contentDescription = null,
-                modifier = Modifier.offset(y = (-3).dp),
+                modifier = Modifier.offset(y = (-1).dp),
                 tint = HfColors.MutedSlate,
             )
         }

@@ -24,7 +24,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.MASKED_AMOUNT
@@ -89,14 +89,22 @@ fun ValueChart(
     val haptics = LocalHapticFeedback.current
     var scrubIndex by remember(points) { mutableStateOf<Int?>(null) }
     var dragging by remember { mutableStateOf(false) }
+    var lastTickMs by remember { mutableStateOf(0L) }
 
     if (points.isEmpty()) {
-        Canvas(
+        Box(
             modifier = modifier
                 .fillMaxWidth()
                 .height(120.dp)
                 .semantics { this.contentDescription = contentDescription },
-        ) {}
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "No price history yet — refresh prices to start the chart",
+                style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
+                textAlign = TextAlign.Center,
+            )
+        }
         return
     }
 
@@ -104,7 +112,11 @@ fun ValueChart(
         if (index != scrubIndex) {
             scrubIndex = index
             if (index != null) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val now = System.currentTimeMillis()
+                if (now - lastTickMs >= 40L) {
+                    lastTickMs = now
+                    HfHaptics.scrubTick(haptics)
+                }
             }
         }
     }
@@ -203,9 +215,11 @@ fun ValueChart(
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (readoutBenchmark != null) {
+                // Second readout line is always reserved so the plot
+                // never jumps when a benchmark appears/disappears.
+                if (true) {
                     Text(
-                        text = "vs $readoutBenchmark",
+                        text = if (readoutBenchmark != null) "vs $readoutBenchmark" else " ",
                         style = HfTextStyles.MonoCaption.copy(
                             color = HfColors.Secondary,
                         ),
@@ -322,15 +336,15 @@ fun ValueChart(
                     val y = topPad + fraction * usableHeight
                     drawLine(
                         color = HfColors.GridLine,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
+                        start = Offset(sidePad, y),
+                        end = Offset(size.width - sidePad, y),
                         strokeWidth = 1.dp.toPx(),
                     )
                 }
                 drawLine(
                     color = HfColors.Hairline,
-                    start = Offset(0f, baselineY),
-                    end = Offset(size.width, baselineY),
+                    start = Offset(sidePad, baselineY),
+                    end = Offset(size.width - sidePad, baselineY),
                     strokeWidth = 1.dp.toPx(),
                 )
 
@@ -371,6 +385,13 @@ fun ValueChart(
                                     path.cubicTo(midX, previous.y, midX, at.y, at.x, at.y)
                                 }
                             }
+                            val wash = Path().apply {
+                                addPath(path)
+                                lineTo(segment.last().x, baselineY)
+                                lineTo(segment.first().x, baselineY)
+                                close()
+                            }
+                            drawPath(wash, color = HfColors.IvoryWash)
                             drawPath(
                                 path,
                                 color = HfColors.Champagne,
@@ -409,7 +430,7 @@ fun ValueChart(
                     )
                     drawCircle(
                         color = HfColors.Ivory,
-                        radius = HfSpace.Xs.toPx(),
+                        radius = HfSpace.Xs.toPx() - 0.5.dp.toPx(),
                         center = end,
                         style = Stroke(width = 1.dp.toPx()),
                     )
@@ -422,7 +443,7 @@ fun ValueChart(
                         ((scrubbed.date.toEpochDay() - minDay) / daySpan).toFloat() *
                         usableWidth
                     drawLine(
-                        color = HfColors.Champagne,
+                        color = HfColors.MutedSlate,
                         start = Offset(scrubX, topPad - HfSpace.Xs.toPx()),
                         end = Offset(scrubX, baselineY),
                         strokeWidth = 1.dp.toPx(),
@@ -447,7 +468,7 @@ fun ValueChart(
                         )
                         drawCircle(
                             color = HfColors.Ivory,
-                            radius = HfSpace.Xs.toPx(),
+                            radius = HfSpace.Xs.toPx() - 0.5.dp.toPx(),
                             center = at,
                             style = Stroke(width = 1.dp.toPx()),
                         )
@@ -575,8 +596,12 @@ internal fun rememberFittedTextStyle(
             if (measuredPx <= 0 || measuredPx <= availablePx) {
                 style
             } else {
-                val rawScale = (availablePx / measuredPx).coerceIn(minScale, 1f)
-                val scale = ((rawScale * 50f).toInt() / 50f).coerceAtLeast(minScale)
+                val baseSp = if (style.fontSize.isSpecified) style.fontSize.value else 15f
+                val floorSp = if (baseSp >= 24f) 18f else 12f
+                val floorScale = (floorSp / baseSp).coerceAtLeast(minScale)
+                val rawScale = (availablePx / measuredPx).coerceIn(floorScale, 1f)
+                val quantisedSp = kotlin.math.floor(baseSp * rawScale * 2f) / 2f
+                val scale = (quantisedSp / baseSp).coerceAtLeast(floorScale)
                 style.copy(
                     fontSize = style.fontSize * scale,
                     lineHeight = if (style.lineHeight.isSpecified) {
