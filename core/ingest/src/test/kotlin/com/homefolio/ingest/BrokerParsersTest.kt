@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -121,5 +122,287 @@ class BrokerParsersTest {
         assertNull(tx.amount)
         assertTrue(tx.warnings.isNotEmpty())
         assertTrue(tx.confidence < 1.0)
+    }
+
+    @Test
+    fun `exact ordered heading recipes match and parse positionally`() {
+        // Chavanni recipes/bundled/*.toml headings, verbatim and in order.
+        val groww = TabularParsers.parseCsv(
+            """
+            Stock name,Symbol,ISIN,Type,Quantity,Value,Exchange,Exchange Order Id,Execution date and time,Order status
+            Sample Alpha Motors Ltd,SAMPLEALPHA,INE000A01018,BUY,10,12505.00,NSE,GRW-ORD-1001,15-04-2025 10:15:00,Executed
+            Sample Alpha Motors Ltd,SAMPLEALPHA,INE000A01018,SELL,4,5200.00,NSE,GRW-ORD-1002,20-05-2025 14:30:00,Executed
+            Sample Beta Energy Ltd,SAMPLEBETA,INE000A01026,BUY,2,4800.00,NSE,GRW-ORD-1003,22-06-2025 11:00:00,Pending
+            """.trimIndent().toByteArray(),
+        )
+        assertEquals(SourceKind.GROWW, groww.source)
+        assertEquals(2, groww.transactions.size)
+        assertEquals(1, groww.skippedRows)
+        assertEquals("GRW-ORD-1001", groww.transactions[0].externalId)
+        assertNull(groww.transactions[0].price)
+        assertEquals(0, BigDecimal("12505.00").compareTo(groww.transactions[0].amount))
+        assertTrue(groww.warnings.any { "groww_stocks_order_history" in it })
+
+        val kuvera = TabularParsers.parseCsv(
+            """
+            Date,Folio Number,Name of the Fund,ISIN,Order,Units,NAV,Amount (INR)
+            15-04-2025,SAMPLE-FOL-01,Sample Flexi Cap Direct Growth,INF000A01017,buy,100,125.50,12550.00
+            20-05-2025,SAMPLE-FOL-01,Sample Flexi Cap Direct Growth,INF000A01017,sell,25,132.00,3300.00
+            """.trimIndent().toByteArray(),
+        )
+        assertEquals(SourceKind.KUVERA, kuvera.source)
+        assertEquals(TxType.PURCHASE, kuvera.transactions[0].type)
+        assertEquals(TxType.REDEMPTION, kuvera.transactions[1].type)
+        // Folio column is the recipe account: masked + hashed, never raw.
+        assertEquals(kuvera.transactions[0].instrument.folioMasked,
+            kuvera.transactions[0].accountMasked)
+        assertEquals(32, kuvera.transactions[0].rawFields["account_hash"]?.length)
+        assertFalse(kuvera.toString().contains("SAMPLE-FOL-01"))
+
+        val upstox = TabularParsers.parseCsv(
+            """
+            Trade Date,Trade Time,Scrip Name,ISIN,Exchange,Segment,Side,Quantity,Price,Trade Value,Trade Num
+            15-04-2025,10:20:00,Sample Alpha Motors Ltd,INE000A01018,NSE,EQ,BUY,15,1200.00,18000.00,UPX-9001
+            20-05-2025,15:10:00,Sample Alpha Motors Ltd,INE000A01018,NSE,NFO,SELL,5,1300.00,6500.00,UPX-9002
+            """.trimIndent().toByteArray(),
+        )
+        assertEquals(SourceKind.UPSTOX, upstox.source)
+        // Segment is recipe-ignore in Chavanni, but the F&O allowlist
+        // still drops the NFO row here.
+        assertEquals(1, upstox.transactions.size)
+        assertEquals(1, upstox.skippedRows)
+        assertEquals("UPX-9001", upstox.transactions[0].externalId)
+        assertTrue(upstox.warnings.any { "upstox_equity_tradebook" in it })
+    }
+
+    @Test
+    fun `reordered recipe headings are not an exact recipe match`() {
+        val reordered = listOf(
+            "Symbol", "Stock name", "ISIN", "Type", "Quantity", "Value",
+            "Exchange", "Exchange Order Id", "Execution date and time",
+            "Order status",
+        )
+        assertTrue(GrowwParser.headerConfidence(reordered) < 1.0)
+        val exact = listOf(
+            "Stock name", "Symbol", "ISIN", "Type", "Quantity", "Value",
+            "Exchange", "Exchange Order Id", "Execution date and time",
+            "Order status",
+        )
+        assertEquals(1.0, GrowwParser.headerConfidence(exact))
+        // Case change also breaks exactness (schema.py preserves case).
+        assertTrue(
+            GrowwParser.headerConfidence(exact.map { it.lowercase() }) < 1.0,
+        )
+    }
+
+    @Test
+    fun `broker parsers refuse files missing required headers`() {
+        assertThrows(CsvException::class.java) {
+            TabularParsers.parseCsv(
+                "symbol,trade_type,quantity\nRELIANCE,buy,10\n".toByteArray(),
+                forced = ZerodhaTradebookParser,
+            )
+        }
+        assertThrows(CsvException::class.java) {
+            TabularParsers.parseCsv(
+                "Stock Name,Symbol,Type,Quantity\nReliance,RELIANCE,Buy,10\n"
+                    .toByteArray(),
+                forced = GrowwParser,
+            )
+        }
+        assertThrows(CsvException::class.java) {
+            TabularParsers.parseCsv(
+                "Date,Name of the Fund,Order,Units\n01-04-2024,Fund,buy,10\n"
+                    .toByteArray(),
+                forced = KuveraParser,
+            )
+        }
+        assertThrows(CsvException::class.java) {
+            TabularParsers.parseCsv(
+                "Trade Date,Scrip Name,Side,Quantity\n01-04-2024,Reliance,BUY,10\n"
+                    .toByteArray(),
+                forced = UpstoxParser,
+            )
+        }
+    }
+
+    @Test
+    fun `segment allowlist drops derivatives for every broker`() {
+        val groww = TabularParsers.parseCsv(
+            """
+            Stock Name,Symbol,ISIN,Type,Quantity,Value,Date,Order Id,Status,Segment
+            Reliance,RELIANCE,INE002A01018,Buy,10,25005.00,01-04-2024,GW1,Executed,EQ
+            Nifty Future,NIFTYFUT,,Buy,50,100000.00,01-04-2024,GW2,Executed,NFO
+            """.trimIndent().toByteArray(),
+            forced = GrowwParser,
+        )
+        assertEquals(1, groww.transactions.size)
+        assertEquals(1, groww.skippedRows)
+
+        val kuvera = TabularParsers.parseCsv(
+            """
+            Date,Scheme Name,Folio Number,ISIN,Transaction Type,Amount,Units,NAV,Segment
+            01/04/2024,Synthetic Fund,87654321,INF000B00002,Purchase,10000.00,80.000,125.00,MF
+            02/04/2024,Synthetic Fund,87654321,INF000B00002,Purchase,10000.00,80.000,125.00,CDS
+            """.trimIndent().toByteArray(),
+            forced = KuveraParser,
+        )
+        assertEquals(1, kuvera.transactions.size)
+        assertEquals(1, kuvera.skippedRows)
+    }
+
+    @Test
+    fun `charges components summed and total plus components questioned`() {
+        val summed = TabularParsers.parseCsv(
+            """
+            Symbol,Scrip Name,ISIN,Trade Date,Trade Type,Quantity,Price,Trade ID,Segment,Brokerage,STT,GST,Stamp Duty
+            RELIANCE,Reliance,INE002A01018,01-Apr-2024,Buy,10,2500.50,UT1,EQ,20.00,25.00,3.60,0.75
+            """.trimIndent().toByteArray(),
+            forced = UpstoxParser,
+        )
+        assertEquals(
+            0,
+            BigDecimal("49.35").compareTo(summed.transactions.single().charges),
+        )
+
+        val total = TabularParsers.parseCsv(
+            """
+            Stock Name,Symbol,ISIN,Type,Quantity,Price,Amount,Date,Order Id,Status,Total Charges,Brokerage,STT
+            Reliance,RELIANCE,INE002A01018,Buy,10,2500.50,25005.00,01-04-2024,GW1,Executed,49.35,20.00,25.00
+            """.trimIndent().toByteArray(),
+            forced = GrowwParser,
+        )
+        // Total + components: neither summed (double count) nor
+        // total-alone (guess) - charges unknown with a question.
+        assertNull(total.transactions.single().charges)
+        assertTrue(
+            total.transactions.single().warnings.any { "charges question" in it },
+        )
+
+        val negative = TabularParsers.parseCsv(
+            """
+            Symbol,Scrip Name,ISIN,Trade Date,Trade Type,Quantity,Price,Trade ID,Segment,Brokerage,STT
+            RELIANCE,Reliance,INE002A01018,01-Apr-2024,Buy,10,2500.50,UT1,EQ,20.00,-25.00
+            """.trimIndent().toByteArray(),
+            forced = UpstoxParser,
+        )
+        // Negative component is not a credit: charges unknown, not  -5/20.
+        assertNull(negative.transactions.single().charges)
+    }
+
+    @Test
+    fun `trade id dedup is per account hash and rows sort buy before sell`() {
+        val result = TabularParsers.parseCsv(
+            """
+            symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id,order_id,order_execution_time,client_id
+            RELIANCE,INE002A01018,2024-04-02,NSE,EQ,sell,5,2600.00,T1,O1,2024-04-02 10:00:00,AB1234
+            RELIANCE,INE002A01018,2024-04-01,NSE,EQ,buy,10,2500.50,T2,O2,2024-04-01 09:15:00,AB1234
+            RELIANCE,INE002A01018,2024-04-01,NSE,EQ,buy,10,2500.50,T2,O2,2024-04-01 09:15:00,AB1234
+            RELIANCE,INE002A01018,2024-04-01,NSE,EQ,buy,10,2500.50,T2,O2,2024-04-01 09:15:00,CD1234
+            """.trimIndent().toByteArray(),
+            forced = ZerodhaTradebookParser,
+        )
+        // Identical T2 in AB1234 dropped once; same T2 in CD1234 kept
+        // (masked refs collide on 1234, account hashes do not).
+        assertEquals(3, result.transactions.size)
+        assertEquals(1, result.skippedRows)
+        assertTrue(result.warnings.any { "duplicate" in it && "trade_id" in it })
+        val hashes = result.transactions.map { it.rawFields["account_hash"] }
+        assertEquals(2, hashes.toSet().size)
+        assertFalse(result.toString().contains("AB1234"))
+        // Chronological, buy leg before the later sell.
+        assertEquals(TxType.BUY, result.transactions[0].type)
+        assertEquals(TxType.SELL, result.transactions[2].type)
+        assertEquals(LocalDate.of(2024, 4, 1), result.transactions[0].tradeDate)
+    }
+
+    @Test
+    fun `round2 zerodha differing trade id dropped exchange kept`() {
+        val result = TabularParsers.parseCsv(
+            """
+            symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id,order_id,order_execution_time,client_id
+            RELIANCE,INE002A01018,2024-04-01,NSE,EQ,buy,10,2500.50,T9,O1,2024-04-01 09:15:00,AB1234
+            RELIANCE,INE002A01018,2024-04-01,NSE,EQ,buy,99,9999.00,T9,O1,2024-04-01 09:16:00,AB1234
+            RELIANCE,INE002A01018,2024-04-01,BSE,EQ,buy,5,2501.00,T9,O2,2024-04-01 09:17:00,AB1234
+            """.trimIndent().toByteArray(),
+            forced = ZerodhaTradebookParser,
+        )
+        // Chavanni zerodha.py:767-778: repeat key dropped even when
+        // fields differ (first wins); exchange is part of the key.
+        assertEquals(2, result.transactions.size)
+        assertEquals(1, result.skippedRows)
+        assertEquals(0, BigDecimal("10").compareTo(result.transactions[0].quantity))
+        assertTrue(result.warnings.any { "differing" in it })
+    }
+
+    @Test
+    fun `round2 recipe brokers keep repeat ids and file order`() {
+        val groww = TabularParsers.parseCsv(
+            """
+            Stock name,Symbol,ISIN,Type,Quantity,Value,Exchange,Exchange Order Id,Execution date and time,Order status
+            Reliance,RELIANCE,INE002A01018,BUY,10,25005.00,NSE,GW9,02-04-2024 10:00:00,Executed
+            Reliance,RELIANCE,INE002A01018,BUY,10,25005.00,NSE,GW9,01-04-2024 10:00:00,Executed
+            """.trimIndent().toByteArray(),
+        )
+        // Mapped/recipe readers occurrence-index repeats and keep
+        // file order; only Zerodha dedups and sorts.
+        assertEquals(2, groww.transactions.size)
+        assertEquals(0, groww.skippedRows)
+        assertEquals(LocalDate.of(2024, 4, 2), groww.transactions[0].tradeDate)
+        assertEquals(LocalDate.of(2024, 4, 1), groww.transactions[1].tradeDate)
+
+        val upstox = TabularParsers.parseCsv(
+            """
+            Trade Date,Trade Time,Scrip Name,ISIN,Exchange,Segment,Side,Quantity,Price,Trade Value,Trade Num
+            02-04-2024,10:00:00,Reliance,INE002A01018,NSE,EQ,BUY,10,2500.50,25005.00,UP9
+            01-04-2024,10:00:00,Reliance,INE002A01018,NSE,EQ,BUY,10,2500.50,25005.00,UP9
+            """.trimIndent().toByteArray(),
+        )
+        assertEquals(2, upstox.transactions.size)
+        assertEquals(LocalDate.of(2024, 4, 2), upstox.transactions[0].tradeDate)
+    }
+
+    @Test
+    fun `round2 generic charges components summed total questioned`() {
+        val summed = TabularParsers.parseCsv(
+            """
+            date,type,symbol,quantity,price,amount,brokerage,stt,gst
+            2024-04-01,buy,RELIANCE,10,2500.50,25005.00,20.00,25.00,3.60
+            """.trimIndent().toByteArray(),
+            forced = GenericCsvParser,
+        )
+        assertEquals(
+            0,
+            BigDecimal("48.60").compareTo(summed.transactions.single().charges),
+        )
+        val total = TabularParsers.parseCsv(
+            """
+            date,type,symbol,quantity,price,amount,total charges,brokerage,stt
+            2024-04-01,buy,RELIANCE,10,2500.50,25005.00,48.60,20.00,25.00
+            """.trimIndent().toByteArray(),
+            forced = GenericCsvParser,
+        )
+        assertNull(total.transactions.single().charges)
+        assertTrue(
+            total.transactions.single().warnings.any { "charges question" in it },
+        )
+    }
+
+    @Test
+    fun `round2 unknown broker csv reaches column mapper`() {
+        val result = TabularParsers.parseCsv(
+            """
+            Day,Scrip,Side,Qty,Rate,Net Amt,Brokerage,Order Status
+            2024-04-01,RELIANCE,BUY,10,2500,25020,20,Completed
+            2024-04-02,RELIANCE,SELL,5,2600,12990,10,Completed
+            2024-04-03,TCS,BUY,2,4000,8000,0,Rejected
+            """.trimIndent().toByteArray(),
+        )
+        // Mapper gate was dead for CSV (defaultMapping.typeSource
+        // is always null); effective mapping proves COLUMN source.
+        assertEquals(SourceKind.COLUMN_MAPPING, result.source)
+        assertEquals(2, result.transactions.size)
+        assertEquals(TxType.BUY, result.transactions[0].type)
+        assertEquals(TxType.SELL, result.transactions[1].type)
     }
 }

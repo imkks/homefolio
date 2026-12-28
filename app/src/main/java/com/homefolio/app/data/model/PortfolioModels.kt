@@ -39,6 +39,20 @@ const val UNKNOWN_DISPLAY: String = "—"
 fun BigDecimal?.displayMoneyOrUnknown(decimals: Int = 0): String =
     this?.let { Money(it).formatIndian(decimals = decimals) } ?: UNKNOWN_DISPLAY
 
+/**
+ * Where one ledger event came from, when an import batch created it
+ * (or a later import matched it as a duplicate): the ingest
+ * SourceKind name and the source row's external id (trade/order id).
+ * Ledger events themselves store only the coarse EventSource, so
+ * without this the dedup rules that key on the exact source and
+ * external id (same-id duplicate/conflict, proven-distinct trade
+ * ids, cross-source date-shift) can never fire against stored rows.
+ */
+data class ImportProvenance(
+    val sourceKind: String,
+    val externalId: String? = null,
+)
+
 /** Everything a repository needs to derive a snapshot. Room replaces the
  *  in-memory source later without changing this shape. */
 data class PortfolioData(
@@ -65,6 +79,8 @@ data class PortfolioData(
      * tax classification; absent = unknown, name heuristic applies.
      */
     val amfiCategories: Map<UUID, String> = emptyMap(),
+    /** Import provenance per ledger event id; absent = manual/unknown. */
+    val importProvenance: Map<UUID, ImportProvenance> = emptyMap(),
     val isSample: Boolean = false,
 ) {
     val instrumentsById: Map<UUID, Instrument> get() = instruments.associateBy { it.id }

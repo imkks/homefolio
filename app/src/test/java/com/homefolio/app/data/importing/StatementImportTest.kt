@@ -1,8 +1,11 @@
 package com.homefolio.app.data.importing
 
+import com.homefolio.app.data.model.ImportProvenance
 import com.homefolio.app.data.model.PortfolioData
 import com.homefolio.ingest.InstrumentRef
+import com.homefolio.ingest.ParseResult
 import com.homefolio.ingest.ParsedTransaction
+import com.homefolio.ingest.buildPreview
 import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.TxType
 import com.homefolio.model.Account
@@ -139,6 +142,105 @@ class StatementImportTest {
         assertEquals("INF204K01UN5", existing.single().instrument.isin)
     }
 
+    // Round 4: stored rows must carry their import source/external
+    // id into dedup. Without provenance wiring these all degraded:
+    // a corrected row with the same trade id imported as New, a
+    // proven-distinct trade id conflicted, and a same-source
+    // next-day repeat read as a cross-source conflict.
+    @Test
+    fun `existing transactions carry import provenance into dedup`() {
+        val instrument = Instrument(
+            assetClass = AssetClass.EQUITY,
+            name = "Reliance",
+            isin = "INE002A01018",
+            symbol = "RELIANCE",
+        )
+        val event = Buy(
+            meta = EventMeta(
+                accountId = UUID.randomUUID(),
+                instrumentId = instrument.id,
+                businessDate = LocalDate.of(2024, 4, 1),
+                dedupKey = "ingest:" + "b".repeat(64),
+                source = EventSource.BROKER_IMPORT,
+            ),
+            quantity = BigDecimal("10"),
+            pricePerUnit = BigDecimal("2500"),
+            totalCost = Money(BigDecimal("25000")),
+        )
+        val data = PortfolioData(
+            instruments = listOf(instrument),
+            events = listOf(event),
+            importProvenance = mapOf(
+                event.id to ImportProvenance(
+                    sourceKind = "ZERODHA_TRADEBOOK",
+                    externalId = "T1",
+                ),
+            ),
+        )
+        val existing = existingTransactions(data)
+        assertEquals(SourceKind.ZERODHA_TRADEBOOK, existing.single().source)
+        assertEquals("T1", existing.single().externalId)
+
+        fun incoming(
+            date: LocalDate,
+            quantity: String,
+            price: String,
+            amount: String,
+            externalId: String?,
+        ) = ParsedTransaction(
+            source = SourceKind.ZERODHA_TRADEBOOK,
+            externalId = externalId,
+            instrument = InstrumentRef(
+                isin = "INE002A01018", symbol = "RELIANCE",
+            ),
+            type = TxType.BUY,
+            tradeDate = date,
+            quantity = BigDecimal(quantity),
+            price = BigDecimal(price),
+            amount = BigDecimal(amount),
+            currency = "INR",
+        )
+        // Same trade id, corrected quantity/amount: conflict.
+        val corrected = buildPreview(
+            ParseResult(
+                SourceKind.ZERODHA_TRADEBOOK,
+                listOf(
+                    incoming(
+                        LocalDate.of(2024, 4, 1), "12", "2400", "28800", "T1",
+                    ),
+                ),
+            ),
+            existing = existing,
+        )
+        assertEquals(1, corrected.conflictCount, corrected.toString())
+        // Different trade id proves a distinct same-day trade: new.
+        val distinct = buildPreview(
+            ParseResult(
+                SourceKind.ZERODHA_TRADEBOOK,
+                listOf(
+                    incoming(
+                        LocalDate.of(2024, 4, 1), "12", "2400", "28800", "T2",
+                    ),
+                ),
+            ),
+            existing = existing,
+        )
+        assertEquals(1, distinct.newCount, distinct.toString())
+        // Same source, next day, same numbers: a genuine repeat.
+        val nextDay = buildPreview(
+            ParseResult(
+                SourceKind.ZERODHA_TRADEBOOK,
+                listOf(
+                    incoming(
+                        LocalDate.of(2024, 4, 2), "10", "2500", "25000", "T3",
+                    ),
+                ),
+            ),
+            existing = existing,
+        )
+        assertEquals(1, nextDay.newCount, nextDay.toString())
+    }
+
     @Test
     fun `groww mutual fund and sgb tranche classify accurately and equity existing tx uses BUY`() {
         val growwMfTx = ParsedTransaction(
@@ -216,5 +318,32 @@ class StatementImportTest {
         assertTrue(context?.instrumentId != existing.id)
         assertEquals(1, resolver.plannedInstruments.size)
         assertEquals("INE999A01099", resolver.plannedInstruments.values.single().isin)
+    }
+
+    @Test
+    fun `resolver canonicalises x and bullet masks to one account`() {
+        val person = Person(displayName = "Holder", panMasked = "••••••1234")
+        val account = Account(
+            personId = person.id,
+            type = AccountType.MF_FOLIO,
+            label = "CAMS ••••••4821",
+            identifierMasked = "••••••4821",
+        )
+        val data = PortfolioData(people = listOf(person), accounts = listOf(account))
+        val resolver = StatementIdentityResolver(data, SourceKind.CAMS_CAS)
+        val context = resolver.resolve(
+            ParsedTransaction(
+                source = SourceKind.CAMS_CAS,
+                instrument = InstrumentRef(
+                    isin = "INF204K01UN5", folioMasked = "XXXXXX4821",
+                ),
+                panMasked = "XXXXX1234F",
+            ),
+        )
+        assertEquals(account.id, context?.accountId)
+        assertTrue(resolver.plannedAccounts.isEmpty())
+        assertEquals("masked:4821", canonicalMaskedRefKey("XXXX-4821"))
+        assertEquals("masked:4821", canonicalMaskedRefKey("Folio ••4821"))
+        assertEquals("full:12344821", canonicalMaskedRefKey("12344821"))
     }
 }

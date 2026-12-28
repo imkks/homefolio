@@ -188,8 +188,8 @@ class WorksheetHarvestIncomeTest {
 
     @Test fun `pre april 2020 dividends exempt with 115BBDA excess`() {
         val events = listOf(
-            IncomeEvent("1", d("2019-08-01"), IncomeKind.DIVIDEND_EQUITY, bd("900000")),
-            IncomeEvent("2", d("2019-11-01"), IncomeKind.DIVIDEND_EQUITY, bd("300000")),
+            IncomeEvent("1", d("2019-08-01"), IncomeKind.DIVIDEND_EQUITY, bd("900000"), payerDomestic = true),
+            IncomeEvent("2", d("2019-11-01"), IncomeKind.DIVIDEND_EQUITY, bd("300000"), payerDomestic = true),
             IncomeEvent("3", d("2019-09-01"), IncomeKind.MF_IDCW, bd("50000")),
             IncomeEvent("4", d("2020-03-31"), IncomeKind.FD_INTEREST, bd("40000")),
         )

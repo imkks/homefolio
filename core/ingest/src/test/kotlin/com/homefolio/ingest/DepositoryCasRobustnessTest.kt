@@ -53,32 +53,41 @@ class DepositoryCasRobustnessTest {
         assertNull(buy.price)
         assertNull(buy.amount)
         assertEquals("SET1001", buy.externalId)
-        assertEquals("XXXXXXXXXXXX4321", buy.accountMasked)
+        assertEquals("••••••4321", buy.accountMasked)
         assertEquals(SYNTHETIC_PAN_MASKED, buy.panMasked)
         assertEquals(TxType.TRANSFER_OUT, result.transactions[1].type)
-        assertEquals(TxType.CORPORATE_ACTION, result.transactions[2].type)
+        // Literal port (cdsl_dpc9.py:1047-1075): legacy SOT rows are
+        // always transfers; bonus quality rides in rawFields, pledge
+        // and dividend narrations do not retype the leg.
+        assertEquals(TxType.TRANSFER_IN, result.transactions[2].type)
+        assertEquals("true", result.transactions[2].rawFields["cost_known"])
         assertNull(result.transactions[2].amount)
-        // Pledge changes encumbrance, not ownership: NeedsReview, counted.
-        assertNull(result.transactions[3].type)
+        assertEquals(TxType.TRANSFER_OUT, result.transactions[3].type)
         assertTrue(result.transactions[3].warnings.any { "Pledge/earmark" in it })
         val dividend = result.transactions[4]
-        assertEquals(TxType.DIVIDEND, dividend.type)
-        assertBd("1500.00", dividend.amount)
-        assertNull(dividend.quantity)
+        assertEquals(TxType.TRANSFER_IN, dividend.type)
+        assertNull(dividend.amount)
+        assertBd("15", dividend.quantity)
 
         assertEquals(3, result.holdings.size)
-        val reliance = result.holdings[0]
+        // Snapshots sort by (BO, ISIN, date) (cdsl_dpc9.py:1196-1209).
+        val reliance = result.holdings.first {
+            it.instrument.isin == "INE002A01018"
+        }
         // Total (100), not free balance (90): pledged units are still owned.
         assertBd("100", reliance.quantity)
-        assertBd("1228.80", reliance.price)
+        // Snapshot carries value only; market price column is not read.
+        assertNull(reliance.price)
         assertBd("122880.00", reliance.currentValue)
-        assertEquals("XXXXXXXXXXXX4321", reliance.accountMasked)
+        assertEquals("••••••4321", reliance.accountMasked)
         // Stated total 7 vs breakup 5: total kept, mismatch named.
-        assertBd("7", result.holdings[1].quantity)
-        assertTrue(result.holdings[1].warnings.any { "breakup" in it })
+        val tcs = result.holdings.first { it.instrument.isin == "INE467B01029" }
+        assertBd("7", tcs.quantity)
+        assertTrue(tcs.warnings.any { "breakup" in it })
         // No total column value: summed from the breakup, SGB grams kept.
-        assertBd("10", result.holdings[2].quantity)
-        assertTrue(result.holdings[2].warnings.any { "summed" in it })
+        val sgb = result.holdings.first { it.instrument.isin == "IN0020200104" }
+        assertBd("10", sgb.quantity)
+        assertTrue(sgb.warnings.any { "summed" in it })
         // Section header + totals row skipped and counted.
         assertEquals(2, result.skippedRows)
         assertTrue(result.warnings.any { "without execution" in it })
@@ -87,7 +96,7 @@ class DepositoryCasRobustnessTest {
     @Test
     fun `cdsl iso udiff sot and soh summary not double counted`() {
         val csv = """
-            Src,BnfclOwnrId,ISIN,ExecDt,CdtDbtInd,PossBookd,AcctTp,BookgNrrtnCd,SctiesSttlmtTxId,TxnDesc,StmtFrmDt,StmtToDt,RjctnRsnCd
+            Src,BnfclOwnrId,ISIN,ExecDt,CdtDbtInd,PossBookd,AcctTp,BookgNrrtnCd,SctiesSttlmTxId,TxnDesc,StmtFrmDt,StmtToDt,RjctnRsnCd
             CDSL,1200000087654321,INE002A01018,2024-04-01,CR,10,CB,ONCR,SET2001,Market purchase,2024-04-01,2024-04-30,
             CDSL,1200000087654321,INE002A01018,2024-04-03,CR,10,CB,BON,SET2002,Bonus corporate action,2024-04-01,2024-04-30,
             CDSL,1200000087654321,INE040A01034,2024-04-04,DR,40,PSB,PLGS,SET2003,Pledge,2024-04-01,2024-04-30,
@@ -96,12 +105,18 @@ class DepositoryCasRobustnessTest {
             CDSL,1200000087654321,INE002A01018,S,100,2024-04-30
             CDSL,1200000087654321,INE002A01018,B,90,2024-04-30
             CDSL,1200000087654321,INE002A01018,B,10,2024-04-30
-        """.trimIndent()
+        """.trimIndent() + "\n"
+        // Trailing newline: without it the oracle truncation guard
+        // (cdsl_dpc9.py:66-69,884-889) rightly skips the open last
+        // row, which is not what this test is about.
         val result = TabularParsers.parseCsv(csv.toByteArray())
         assertEquals(SourceKind.CDSL_CAS, result.source)
         assertEquals(2, result.transactions.size)
         assertEquals(TxType.TRANSFER_IN, result.transactions[0].type)
-        assertEquals(TxType.CORPORATE_ACTION, result.transactions[1].type)
+        // BON booking code: TRANSFER_IN + bonus quality, not a
+        // corporate-action leg (cdsl_dpc9.py:640-660,46-57).
+        assertEquals(TxType.TRANSFER_IN, result.transactions[1].type)
+        assertEquals("true", result.transactions[1].rawFields["cost_known"])
         assertEquals(LocalDate.of(2024, 4, 1), result.periodStart)
         assertEquals(LocalDate.of(2024, 4, 30), result.periodEnd)
         val holding = result.holdings.single()
@@ -127,24 +142,25 @@ class DepositoryCasRobustnessTest {
         assertEquals(2, result.holdings.size)
         assertBd("100", result.holdings[0].quantity)
         assertBd("122880.00", result.holdings[0].currentValue)
-        assertEquals("XXXX5678", result.holdings[0].accountMasked)
+        assertEquals("••••••5678", result.holdings[0].accountMasked)
         assertTrue(result.warnings.any { "Holdings-only" in it })
     }
 
     @Test
-    fun `depository unknown direction and invalid isin stay in review`() {
+    fun `depository unknown direction and invalid isin are skipped named`() {
         val csv = """
             Txn Date,ISIN,Security Description,Debit/Credit,Quantity,Description
             01-04-2024,INE002A01018,RELIANCE INDUSTRIES LTD,XX,10,Mystery movement
             02-04-2024,NOT-AN-ISIN,UNKNOWN SECURITY,CR,25,Credit
         """.trimIndent()
+        // Literal port: unsupported Debit/Credit marker and invalid
+        // ISIN rows are skipped with named warnings
+        // (cdsl_dpc9.py:1014-1027,1056-1063), never guessed.
         val result = TabularParsers.parseCsv(csv.toByteArray())
-        assertEquals(2, result.transactions.size)
-        assertNull(result.transactions[0].type)
-        assertTrue(result.transactions[0].warnings.any { "not recognised" in it })
-        assertEquals(TxType.TRANSFER_IN, result.transactions[1].type)
-        assertNull(result.transactions[1].instrument.isin)
-        assertTrue(result.transactions[1].warnings.any { "no valid ISIN" in it })
+        assertEquals(0, result.transactions.size)
+        assertTrue(result.warnings.any { "unsupported Debit/Credit" in it })
+        // Unknown marker + incomplete open last row, both counted.
+        assertEquals(2, result.skippedRows)
     }
 
     @Test
@@ -187,10 +203,12 @@ class DepositoryCasRobustnessTest {
         assertBd("292.50", dividend.amount)
         assertNull(dividend.quantity)
         assertNull(dividend.price)
-        // Partially cancelled may have a filled leg: kept, but warned.
-        assertEquals(TxType.BUY, result.transactions[2].type)
-        assertTrue(result.transactions[2].warnings.any { "not a recognised" in it })
-        assertTrue(result.transactions[3].warnings.any { "not a recognised" in it })
+        // Unknown status words are a question (Chavanni blocks):
+        // rows kept unclassified for review, never imported as buys.
+        assertNull(result.transactions[2].type)
+        assertTrue(result.transactions[2].warnings.any { "status question" in it })
+        assertNull(result.transactions[3].type)
+        assertTrue(result.transactions[3].warnings.any { "status question" in it })
     }
 
     @Test
@@ -319,11 +337,14 @@ class DepositoryCasRobustnessTest {
         assertEquals(LocalDate.of(2024, 4, 1), first.tradeDate)
         assertBd("10", first.quantity)
         assertNull(first.amount)
-        assertEquals("XXXXXXXXXXXX4321", first.accountMasked)
-        assertEquals(TxType.CORPORATE_ACTION, result.transactions[1].type)
+        assertEquals("••••••4321", first.accountMasked)
+        // cdsl_dpc9.py: bonus credit is TRANSFER_IN, cost_known=true
+        // (transfer_quality), not a corporate-action leg.
+        assertEquals(TxType.TRANSFER_IN, result.transactions[1].type)
+        assertEquals("true", result.transactions[1].rawFields["cost_known"])
         assertEquals(TxType.TRANSFER_OUT, result.transactions[2].type)
         assertBd("1650.00", result.transactions[2].price)
-        assertNull(result.transactions[2].amount)
+        assertBd("8250.00", result.transactions[2].amount)
         val holding = result.holdings.single()
         assertBd("120", holding.quantity)
         assertBd("147456.00", holding.currentValue)

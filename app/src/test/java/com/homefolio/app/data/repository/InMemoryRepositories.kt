@@ -141,9 +141,24 @@ class InMemoryImportRepository(
         val now = clock()
         val excluded = options.excludedIndexes +
             options.reviewEdits.filterValues { !it.included }.keys
+        // Same pre-validation as the Room repository: blockers
+        // refuse the commit before any write.
+        val beforeCommit = source.observe().first()
+        val reversedIds = beforeCommit.events
+            .filterIsInstance<Reversal>()
+            .map { it.reversesEventId }.toSet()
+        val currentExistingIds = beforeCommit.events
+            .filter { it !is Reversal && it.id !in reversedIds }
+            .map { it.id }.toSet()
         val plan = planImportRows(
-            preview, options.conflictChoices, options.includeConflicts, excluded,
+            preview, options.conflictChoices, options.includeConflicts,
+            excluded,
+            currentExistingIds = currentExistingIds,
+            settledRemainderIndexes = options.settledRemainderIndexes,
         )
+        check(plan.blockers.isEmpty()) {
+            "Import blocked: " + plan.blockers.joinToString(" ")
+        }
         // Effective row per index: a valid included edit replaces the
         // statement row; an invalid edit never reaches the ledger.
         var invalidEdits = 0
@@ -160,7 +175,11 @@ class InMemoryImportRepository(
             } else {
                 row.transaction
             }
-            row.index to tx
+            // Settled-remainder / released quantity, as in Room.
+            row.index to tx?.let { t ->
+                plan.quantityOverrides[row.index]
+                    ?.let { q -> t.copy(quantity = q) } ?: t
+            }
         }
         val insertRows = preview.transactions
             .filter { it.index in plan.insertIndexes }

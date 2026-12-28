@@ -76,6 +76,27 @@ object Endpoints {
     /** Yahoo needs an exchange suffix for Indian listings: RELIANCE -> RELIANCE.NS */
     fun yahooSymbol(nseSymbol: String): String =
         if (nseSymbol.contains('.')) nseSymbol else "$nseSymbol.NS"
+
+    /** BSE UDiFF bhavcopy CSV for a trading date (plain CSV, not zipped). */
+    fun bseBhavcopyCsv(date: LocalDate): String {
+        val d = date.format(DateTimeFormatter.BASIC_ISO_DATE)
+        return "https://www.bseindia.com/download/BhavCopy/Equity/" +
+            "BhavCopy_BSE_CM_0_0_0_${d}_F_0000.CSV"
+    }
+
+    /** Protean CRA NPS NAV zip for a date: NAV_File_DDMMYYYY.zip */
+    fun npsNavZip(date: LocalDate): String {
+        val d = date.format(DateTimeFormatter.ofPattern("ddMMuuuu"))
+        return "https://www.npscra.proteantech.in/download/NAV_File_$d.zip"
+    }
+
+    /** NSE index constituent CSV; [fileName] must be a known index list. */
+    fun equityMetadataCsv(fileName: String): String {
+        require(EquityMetadataFeed.INDEX_CAP_SOURCES.any { it.first == fileName }) {
+            "Unknown index constituent file: $fileName"
+        }
+        return "https://nsearchives.nseindia.com/content/indices/$fileName"
+    }
 }
 
 /**
@@ -208,6 +229,27 @@ class FeedGateway(
                     "Logged symbol does not match the Yahoo URL"
                 }
             }
+            FeedSource.BSE_BHAVCOPY -> {
+                require(
+                    Regex("""/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_\d{8}_F_0000\.CSV""")
+                        .matches(path),
+                ) { "Unexpected BSE bhavcopy path: $path" }
+                requireBulk()
+            }
+            FeedSource.NPS_NAV -> {
+                require(Regex("""/download/NAV_File_\d{8}\.zip""").matches(path)) {
+                    "Unexpected NPS NAV path: $path"
+                }
+                requireBulk()
+            }
+            FeedSource.EQUITY_METADATA -> {
+                val fileName = path.removePrefix("/content/indices/")
+                require(
+                    path.startsWith("/content/indices/") &&
+                        EquityMetadataFeed.INDEX_CAP_SOURCES.any { it.first == fileName },
+                ) { "Unexpected equity metadata path: $path" }
+                requireBulk()
+            }
         }
     }
 
@@ -295,5 +337,37 @@ class FeedGateway(
             "Yahoo currency mismatch for $symbol: ${chart.currency}"
         }
         return chart
+    }
+
+    /** BSE bulk closes for [date]; [today] rejects future-dated rows. */
+    fun bseEquityCloses(date: LocalDate, today: LocalDate): ParseResult<BseBhavcopyRow> {
+        val r = fetch(
+            FeedSource.BSE_BHAVCOPY, RequestPurpose.EQUITY_CLOSE_BULK,
+            Endpoints.bseBhavcopyCsv(date), listOf(SentIdentifier.NoneBulk),
+        )
+        return BseBhavcopyParser.parseCsv(r.bodyText, today)
+    }
+
+    /**
+     * NPS bulk NAVs for [date]. The strict parser refuses the whole file
+     * on any bad row, and the rows' date must match the requested file.
+     */
+    fun npsNavs(date: LocalDate, today: LocalDate): List<NpsNavRow> {
+        val r = fetch(
+            FeedSource.NPS_NAV, RequestPurpose.NPS_NAV_BULK,
+            Endpoints.npsNavZip(date), listOf(SentIdentifier.NoneBulk),
+        )
+        return NpsNavParser.parseZip(r.body, expectedDate = date, today = today)
+    }
+
+    /** One NSE index constituent list (sector / market-cap metadata). */
+    fun equityMetadata(fileName: String): List<IndexConstituent> {
+        val r = fetch(
+            FeedSource.EQUITY_METADATA, RequestPurpose.EQUITY_METADATA_BULK,
+            Endpoints.equityMetadataCsv(fileName), listOf(SentIdentifier.NoneBulk),
+        )
+        val rows = EquityMetadataFeed.parseIndexCsv(r.bodyText)
+        require(rows.isNotEmpty()) { "Index constituent file $fileName parsed to no rows" }
+        return rows
     }
 }

@@ -256,6 +256,7 @@ class TaxWiringTest {
                 TaxInstrumentInfo(
                     name = "Parag Parikh Flexi Cap Fund",
                     modelAssetClass = ModelAssetClass.MUTUAL_FUND,
+                    amfiCategory = "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)",
                 )
             },
             asOf = LocalDate.of(2026, 6, 1),

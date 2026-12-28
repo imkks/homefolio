@@ -1,6 +1,7 @@
 package com.homefolio.ledger
 
 import com.homefolio.model.LedgerEvent
+import com.homefolio.model.OpeningLot
 import com.homefolio.model.Reversal
 import java.time.LocalDate
 import java.util.UUID
@@ -83,20 +84,34 @@ class AppendOnlyLedger(initial: Collection<LedgerEvent> = emptyList()) {
 
 }
 
+/**
+ * How an event with no business date is treated by an as-of projection.
+ * [INCLUDE] is the current-holdings reading: the event exists now, its
+ * date is merely unknown. [EXCLUDE] is the historical reading: an
+ * undated event cannot be placed on or before a past date, so counting
+ * it there would fabricate history. An undated [OpeningLot] is
+ * pre-existing under both readings (that is what an opening lot means).
+ */
+enum class UndatedEventPolicy { INCLUDE, EXCLUDE }
+
 /** Shared effective-event computation for [AppendOnlyLedger] and the projector. */
 internal fun effectiveEventsOf(
     events: Collection<LedgerEvent>,
     asOf: LocalDate?,
+    undated: UndatedEventPolicy = UndatedEventPolicy.INCLUDE,
 ): List<LedgerEvent> {
-    fun reached(date: LocalDate?): Boolean =
-        asOf == null || date == null || !date.isAfter(asOf)
+    fun reached(event: LedgerEvent): Boolean {
+        val date = event.meta.businessDate
+        if (date != null) return asOf == null || !date.isAfter(asOf)
+        return undated == UndatedEventPolicy.INCLUDE || event is OpeningLot
+    }
     val reversed = events.filterIsInstance<Reversal>()
-        .filter { reached(it.meta.businessDate) }
+        .filter { reached(it) }
         .map { it.reversesEventId }
         .toSet()
     val sorted = LedgerOrdering.sorted(
         events.filter { event ->
-            event !is Reversal && event.id !in reversed && reached(event.meta.businessDate)
+            event !is Reversal && event.id !in reversed && reached(event)
         },
     )
     // Mirror AppendOnlyLedger identity in the projector: a repeated event

@@ -1,6 +1,12 @@
 package com.homefolio.app.feature.datahealth
 
 import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.app.feature.healthdepth.AccountLabels
+import com.homefolio.app.feature.healthdepth.Alerts
+import com.homefolio.app.feature.healthdepth.InstrumentDepth
+import com.homefolio.app.feature.healthdepth.PeopleDepth
+import com.homefolio.app.feature.healthdepth.Reconcile
+import com.homefolio.app.feature.healthdepth.Staleness
 import com.homefolio.ledger.Holding
 import com.homefolio.ledger.HoldingsProjector
 import com.homefolio.model.AssetClass
@@ -83,6 +89,49 @@ enum class DataHealthKind(
         title = "Missing identifiers",
         explanation = "Without an ISIN, scheme code or symbol, prices and " +
             "statements cannot be matched reliably.",
+    ),
+    OVERSOLD(
+        title = "Sold more than held",
+        explanation = "A sale is larger than the units bought on or before " +
+            "its date, so its gain cannot be worked out.",
+    ),
+    SALE_PROCEEDS_UNKNOWN(
+        title = "Sale proceeds unknown",
+        explanation = "A sale has no price, so realised gain and tax " +
+            "leave it out. It is never counted as ₹0.",
+    ),
+    BALANCE_STALE(
+        title = "Balance may be out of date",
+        explanation = "EPF, PPF, NPS, deposit and SGB balances age: past " +
+            "maturity, or no interest or update in over a year, the " +
+            "shown balance may be understated.",
+    ),
+    STATEMENT_STALE(
+        title = "Statement due",
+        explanation = "A statement source has not been imported within " +
+            "its limit, so holdings cannot be reconciled against it.",
+    ),
+    POSSIBLE_DOUBLE_COUNT(
+        title = "Possible double count",
+        explanation = "The same shares may be counted in two accounts — " +
+            "broker trades plus a depository snapshot of the same units.",
+    ),
+    ISIN_LINK_SUGGESTION(
+        title = "Possible same holding twice",
+        explanation = "Two holdings look like the same instrument, one " +
+            "with an ISIN and one without. Linking is suggested, never " +
+            "done automatically.",
+    ),
+    OWNER_MISMATCH(
+        title = "Account owner mismatch",
+        explanation = "Entries sit under a different person than the " +
+            "account owner, so per-person totals and tax scope disagree.",
+    ),
+    PEOPLE_SUGGESTION(
+        title = "People and joint accounts",
+        explanation = "Possible duplicate people, masked-PAN collisions " +
+            "and possible joint accounts. Suggestions only — nothing " +
+            "is merged automatically.",
     ),
     OTHER_INCOMPLETE(
         title = "Other incomplete holdings",
@@ -197,6 +246,12 @@ object DataHealth {
         today: LocalDate = asOf,
         taxClassifiedInstrumentIds: Set<UUID> = emptySet(),
         staleAfterDays: Long = DEFAULT_STALE_AFTER_DAYS,
+        /**
+         * Latest import per statement source, for statement-due items.
+         * Empty (the default) means the caller has no import history to
+         * judge from, so no statement item is invented.
+         */
+        statementFacts: List<Alerts.StatementFact> = emptyList(),
     ): DataHealthReport {
         val instruments = data.instrumentsById
         val accounts = data.accountsById
@@ -501,6 +556,278 @@ object DataHealth {
                 affectedKeys += holdingIdOf(holding) + "|" + holding.key.personId
             },
         )
+
+        // ---- Stream E depth signals (Chavanni data_health parity) ----
+        fun holdingTargetFor(instrumentId: UUID, accountId: UUID): DataHealthTarget =
+            if (holdings.any {
+                    it.key.instrumentId == instrumentId && it.key.accountId == accountId
+                }
+            ) {
+                DataHealthTarget.Holding("$instrumentId|$accountId")
+            } else {
+                DataHealthTarget.HoldingsList
+            }
+
+        // Oversold / unmatched disposals from the projection itself.
+        for (issue in projection.issues) {
+            if (issue.reason != QualityReason.OVERSOLD) continue
+            val event = effectiveEvents.firstOrNull { it.id == issue.eventId }
+                ?: continue
+            items += DataHealthItem(
+                id = "${DataHealthKind.OVERSOLD.name}:${event.id}",
+                kind = DataHealthKind.OVERSOLD,
+                title = instruments[event.meta.instrumentId]?.name
+                    ?.takeIf { it.isNotBlank() } ?: "Unknown holding",
+                context = accounts[event.meta.accountId]?.let { account ->
+                    AccountLabels.label(
+                        account.institution ?: account.label,
+                        account.identifierMasked,
+                        account.type,
+                    )
+                },
+                detail = "A sale is larger than the units held on or " +
+                    "before its date, so part of it has no lots to match.",
+                fixHint = "Open the holding and check for a missing " +
+                    "purchase, bonus or transfer in before the sale.",
+                target = holdingTargetFor(
+                    event.meta.instrumentId, event.meta.accountId,
+                ),
+                instrumentId = event.meta.instrumentId,
+                accountId = event.meta.accountId,
+                eventDate = event.meta.businessDate,
+            )
+        }
+
+        // Sales with unknown proceeds (disposal reasons are about the
+        // sale itself; a held lot never adds to them).
+        val proceedsUnknown = projection.realizedGains
+            .filter { it.proceeds == null }
+            .groupBy { it.key.instrumentId to it.key.accountId }
+        for ((key, gains) in proceedsUnknown) {
+            val (instrumentId, accountId) = key
+            items += DataHealthItem(
+                id = "${DataHealthKind.SALE_PROCEEDS_UNKNOWN.name}:" +
+                    "$instrumentId|$accountId",
+                kind = DataHealthKind.SALE_PROCEEDS_UNKNOWN,
+                title = instruments[instrumentId]?.name
+                    ?.takeIf { it.isNotBlank() } ?: "Unknown holding",
+                context = accounts[accountId]?.label,
+                detail = if (gains.size == 1) {
+                    "One sale has no proceeds recorded."
+                } else {
+                    "${gains.size} sales have no proceeds recorded."
+                },
+                fixHint = "Open the holding and edit the sale to add " +
+                    "its proceeds, or import the tradebook that has them.",
+                target = holdingTargetFor(instrumentId, accountId),
+                instrumentId = instrumentId,
+                accountId = accountId,
+                entryCount = gains.size,
+            )
+        }
+
+        // Balance-age for snapshot classes + SGB past maturity. The
+        // price/balance date is the snapshot date; FD terms encoded in
+        // the instrument name ("· matures yyyy-MM-dd") are honoured.
+        val maturityInName = Regex("""matures (\d{4}-\d{2}-\d{2})""")
+        for (holding in holdings) {
+            val instrument = instrumentOf(holding) ?: continue
+            val quote = data.prices[holding.key.instrumentId]
+            val snapshotDate = quote?.asOfDate
+            val reason: String? = when (instrument.assetClass) {
+                AssetClass.FIXED_DEPOSIT -> InstrumentDepth.fdStaleReason(
+                    asOf = today,
+                    maturityDate = maturityInName.find(instrument.name)
+                        ?.groupValues?.get(1)
+                        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                    lastInterestOrSnapshot = effectiveEvents
+                        .filter {
+                            it.meta.instrumentId == instrument.id &&
+                                it.meta.accountId == holding.key.accountId &&
+                                it is Interest
+                        }
+                        .mapNotNull { it.meta.businessDate }
+                        .maxOrNull() ?: snapshotDate,
+                    firstContribution = holding.lots
+                        .mapNotNull { it.acquiredDate }.minOrNull(),
+                )
+                AssetClass.EPF, AssetClass.PPF, AssetClass.NPS,
+                AssetClass.CASH,
+                -> snapshotDate?.takeIf {
+                    ChronoUnit.DAYS.between(it, today) >= InstrumentDepth.FD_STALE_DAYS
+                }?.let {
+                    "This balance is from $it, over a year ago. Update " +
+                        "it so net worth and gains stay honest."
+                }
+                AssetClass.SGB -> com.homefolio.tax.SgbTranches
+                    .lookup(instrument.isin, instrument.symbol)
+                    ?.takeIf { it.maturityDate.isBefore(today) }
+                    ?.let {
+                        "This Sovereign Gold Bond matured on " +
+                            "${it.maturityDate} but still shows an open " +
+                            "balance. Record the redemption when it is paid."
+                    }
+                else -> null
+            }
+            if (reason != null) {
+                add(
+                    item(
+                        kind = DataHealthKind.BALANCE_STALE,
+                        holding = holding,
+                        detail = reason,
+                        fixHint = "Open the holding and record interest, " +
+                            "a contribution, or an updated balance.",
+                        priceAsOf = snapshotDate,
+                    ),
+                    holding,
+                    incomplete = false,
+                )
+            }
+        }
+
+        // Statement due / coverage gaps, when import history is known.
+        for (fact in statementFacts) {
+            val limit = Staleness.statementLimitDays(fact.sourceKind) ?: continue
+            val label = Staleness.sourceLabel(fact.sourceKind)
+            val latest = fact.latestImportDate
+            val age = latest?.let { ChronoUnit.DAYS.between(it, today) }
+            if (latest == null || (age != null && age > limit)) {
+                items += DataHealthItem(
+                    id = "${DataHealthKind.STATEMENT_STALE.name}:${fact.sourceKind}",
+                    kind = DataHealthKind.STATEMENT_STALE,
+                    title = label,
+                    context = null,
+                    detail = if (latest == null) {
+                        "No import from this source is recorded."
+                    } else {
+                        "The latest import is $age days old (limit $limit days)."
+                    },
+                    fixHint = "Import a fresh statement from Inbox.",
+                    target = DataHealthTarget.HoldingsList,
+                    eventDate = latest,
+                )
+            }
+            for (gap in Staleness.coverageGaps(fact.coverage)) {
+                items += DataHealthItem(
+                    id = "${DataHealthKind.STATEMENT_STALE.name}:gap:" +
+                        "${fact.sourceKind}:${gap.start}",
+                    kind = DataHealthKind.STATEMENT_STALE,
+                    title = label,
+                    context = null,
+                    detail = "No coverage from ${gap.start} to ${gap.end} " +
+                        "(${gap.days} days); transactions then may be missing.",
+                    fixHint = "Import a statement covering that window.",
+                    target = DataHealthTarget.HoldingsList,
+                    eventDate = gap.start,
+                )
+            }
+        }
+
+        // Possible broker-vs-depository double counts (report only).
+        for (found in Reconcile.possibleDoubleCounts(
+            holdings = holdings.map {
+                Triple(it.key.accountId, it.key.instrumentId, it.quantity)
+            },
+            accountsById = accounts,
+            instrumentNames = instruments.mapValues { it.value.name },
+            events = effectiveEvents,
+        )) {
+            items += DataHealthItem(
+                id = "${DataHealthKind.POSSIBLE_DOUBLE_COUNT.name}:" +
+                    "${found.instrumentId}:${found.units}",
+                kind = DataHealthKind.POSSIBLE_DOUBLE_COUNT,
+                title = found.instrumentName,
+                context = found.accountLabels.joinToString(" · ")
+                    .ifBlank { null },
+                detail = "The same quantity sits in two accounts, one a " +
+                    "statement snapshot and the other explained by " +
+                    "purchases. They may be the same shares counted twice.",
+                fixHint = "Check both accounts; reverse the snapshot " +
+                    "entry if the trades already explain these units.",
+                target = DataHealthTarget.HoldingsList,
+                instrumentId = found.instrumentId,
+                quantityAffected = found.units,
+            )
+        }
+
+        // ISIN-link suggestions: similar names, one side has an ISIN.
+        val openInstrumentIds = holdings.map { it.key.instrumentId }.toSet()
+        val openInstruments = data.instruments.filter { it.id in openInstrumentIds }
+        for (i in openInstruments.indices) {
+            for (j in i + 1 until openInstruments.size) {
+                val a = openInstruments[i]
+                val b = openInstruments[j]
+                if (a.assetClass != b.assetClass) continue
+                val oneHasIsin = a.isin.isNullOrBlank() xor b.isin.isNullOrBlank()
+                if (!oneHasIsin) continue
+                if (!PeopleDepth.similarNames(a.name, b.name)) continue
+                val withoutIsin = if (a.isin.isNullOrBlank()) a else b
+                val withIsin = if (withoutIsin === a) b else a
+                val holding = holdings.firstOrNull {
+                    it.key.instrumentId == withoutIsin.id
+                } ?: continue
+                items += DataHealthItem(
+                    id = "${DataHealthKind.ISIN_LINK_SUGGESTION.name}:" +
+                        "${withoutIsin.id}:${withIsin.id}",
+                    kind = DataHealthKind.ISIN_LINK_SUGGESTION,
+                    title = withoutIsin.name,
+                    context = "Possibly the same as ${withIsin.name}",
+                    detail = "One holding carries ISIN ${withIsin.isin} " +
+                        "and the other has none, with a similar name.",
+                    fixHint = "If they are the same instrument, re-import " +
+                        "a statement carrying the ISIN so they merge; " +
+                        "nothing is linked automatically.",
+                    target = DataHealthTarget.Holding(holdingIdOf(holding)),
+                    instrumentId = withoutIsin.id,
+                    accountId = holding.key.accountId,
+                )
+            }
+        }
+
+        // Entries filed under a different person than the account owner.
+        val mismatchedAccounts = effectiveEvents
+            .filter { event ->
+                val owner = accounts[event.meta.accountId]?.personId
+                owner != null && event.meta.personId != null &&
+                    event.meta.personId != owner
+            }
+            .groupBy { it.meta.accountId }
+        for ((accountId, events) in mismatchedAccounts) {
+            val account = accounts[accountId] ?: continue
+            val ownerName = people[account.personId]?.displayName
+            items += DataHealthItem(
+                id = "${DataHealthKind.OWNER_MISMATCH.name}:$accountId",
+                kind = DataHealthKind.OWNER_MISMATCH,
+                title = account.label,
+                context = ownerName?.let { "Owner: $it" },
+                detail = "${events.size} entr" +
+                    (if (events.size == 1) "y sits" else "ies sit") +
+                    " under a different person than the account owner.",
+                fixHint = "Reassign the account to the right person in " +
+                    "Settings, under Accounts — its entries move with it.",
+                target = DataHealthTarget.AccountSettings,
+                accountId = accountId,
+                entryCount = events.size,
+            )
+        }
+
+        // People suggestions (family scope only; a person scope should
+        // not surface other people's possible duplicates).
+        if (scope is PanScope.Family) {
+            for (suggestion in PeopleDepth.suggestions(data.people, data.accounts)) {
+                items += DataHealthItem(
+                    id = "${DataHealthKind.PEOPLE_SUGGESTION.name}:" +
+                        "${suggestion.kind}:" +
+                        suggestion.personIds.joinToString(","),
+                    kind = DataHealthKind.PEOPLE_SUGGESTION,
+                    title = suggestion.title,
+                    context = null,
+                    detail = suggestion.detail,
+                    fixHint = "Review people and accounts in Settings.",
+                    target = DataHealthTarget.AccountSettings,
+                )
+            }
+        }
 
         val groups = DataHealthKind.entries.mapNotNull { kind ->
             val groupItems = items

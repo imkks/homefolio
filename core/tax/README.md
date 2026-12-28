@@ -29,6 +29,11 @@ Locked invariants:
 | `IncomeSummariser.summarise(events, fy)` | dividends/interest FY summary by tax treatment |
 | `MfTaxClassifier.classify(name, amfiCategory, saleDate)` | MF tax class (equity/specified/other) from AMFI category or scheme name, sale-date aware for the 1 Apr 2025 specified-fund definition change; unsettled names get the class with more tax, labelled a guess |
 | `Fmv2018.lookup(isin)` | bundled 31-Jan-2018 FMV table (3,102 listed ISINs, SHA-256 verified, from Chavanni's NSE/BSE bhavcopy build); MF NAVs are not in it and stay unknown until user-entered |
+| `EpfTax.compute(years, opening...)` | EPF two-account taxable-interest split (Rule 9D) |
+| `BonusStripping.evaluate(...)` | s.94(8) ignored loss -> bonus-lot cost |
+| `Speculative.match(trades)` / `setOff(...)` | intraday same-day matching; 4-year speculation loss set-off |
+| `CarryForward.liveTotal/expired` | 8y capital / 4y speculation loss vintage expiry |
+| `TaxPack.build(estimate, income, speculative?)` | tax-pack CSV bundle (filename -> content) |
 | `SgbTranches.lookup(isin, symbol)` + flag helpers | 67 SGB tranches (issue/maturity) for the original-issue + maturity-redemption exemption conditions |
 
 Integration point: this module conceptually depends on `:core:model` and

@@ -55,7 +55,13 @@ import java.time.LocalDate
  *    Chavanni keeps detected_pan server-side.
  *  - casparser CDSL never populates bonds[] (SGB/bonds arrive as
  *    holdings-table rows); Chavanni's bond branch therefore has no CDSL
- *    input and is not reproduced for CDSL. NSDL keeps the legacy parser.
+ *    input and is not reproduced. NSDL consolidated statements in the
+ *    same casparser layout (roster + holding statement + MF units
+ *    held) run through this parser with source NSDL_CAS and the
+ *    _parse_demat_cas NSDL balance-shortfall rule; casparser's own
+ *    nsdl.py is not in the Chavanni tree, so NSDL-specific cell
+ *    templates beyond the shared layout remain unverified and the
+ *    legacy reader stays as zero-holdings fallback.
  */
 object CdslCasParser {
 
@@ -99,6 +105,25 @@ object CdslCasParser {
         return "Central Depository Services (India) Limited" in head ||
             ("HOLDING STATEMENT AS ON" in text.uppercase() &&
                 "MUTUAL FUND UNITS HELD AS ON" in text.uppercase())
+    }
+
+    /**
+     * NSDL consolidated CAS in the casparser layout: issuer header
+     * plus the holdings/MF-units section markers (or an NSDL summary
+     * roster row). Plain NSDL transaction statements keep the legacy
+     * reader, which imports their transaction rows.
+     */
+    fun looksLikeNsdlCas(text: String): Boolean {
+        val head = text.lines().take(120).joinToString("\n")
+        val upper = text.uppercase()
+        val issuer = "National Securities Depository" in head ||
+            "NSDL" in head.uppercase()
+        if (!issuer) return false
+        return ("HOLDING STATEMENT" in upper && "AS ON" in upper &&
+            "MUTUAL FUND UNITS HELD AS ON" in upper) ||
+            Regex(
+                "(?im)^NSDL\\s+Demat\\s+Account\\b.*DP\\s*Id\\s*:",
+            ).containsMatchIn(text)
     }
 
     // --- decimal helpers: cdsl.py _to_decimal/_opt_decimal/_looks_numeric ---
@@ -212,8 +237,13 @@ object CdslCasParser {
     private fun tokens(line: String): List<String> =
         line.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
 
-    fun parse(rawText: String): ParseResult {
-        val text = normalizeCasText(rawText)
+    fun parse(
+        rawText: String,
+        sourceKind: SourceKind = SourceKind.CDSL_CAS,
+    ): ParseResult {
+        // Positioned extraction primary: tab cells keep blank
+        // columns as explicit nil tokens (see DepositoryParity.kt).
+        val text = positionedCellsToLines(normalizeCasText(rawText))
         val lines = text.lines()
 
         // _find_period
@@ -255,17 +285,21 @@ object CdslCasParser {
                 }
                 continue
             }
-            summaryDematRow(txt)?.let { (ac, key) ->
+            summaryDematRow(txt, pendingOwners)?.let { (ac, key) ->
                 if (key !in accountsByKey) {
                     accountsByKey[key] = ac
                     orderedAccounts += ac
                 }
+                // Owners belong to the account they precede; the next
+                // account must not inherit them.
+                pendingOwners = mutableListOf()
                 return@let
             }
             if (mfFoliosAccount == null) {
                 summaryMfFoliosRow(txt, pendingOwners)?.let {
                     mfFoliosAccount = it
                     orderedAccounts += it
+                    pendingOwners = mutableListOf()
                 }
             }
         }
@@ -373,11 +407,32 @@ object CdslCasParser {
             }
             if (SECTION_DPC_RE.containsMatchIn(txt)) continue
 
-            if ("statement of transactions" in ltxt) {
+            if ("statement of transactions" in ltxt ||
+                "transaction statement" in ltxt
+            ) {
+                // casparser switches holdings mode OFF at the
+                // transaction section (Chavanni demat CAS is
+                // holdings only, cas_pdf.py:277 _parse_demat_cas);
+                // NSDL prints the heading as "Transaction
+                // Statement", CDSL as "Statement of Transactions".
                 curMode = null
                 continue
             }
             if ("holding statement" in ltxt && "as on" in ltxt) {
+                if (curAccount == null) {
+                    // No per-account DP Name/BO ID section header
+                    // preceded the table (NSDL consolidated layout
+                    // goes roster -> HOLDING STATEMENT): attribute
+                    // to the sole roster demat account. With several
+                    // roster accounts the table stays unattributed
+                    // rather than guessing an owner.
+                    val dematAccounts = orderedAccounts.filter {
+                        it.dpId.isNotEmpty() || it.clientId.isNotEmpty()
+                    }
+                    if (dematAccounts.size == 1) {
+                        curAccount = dematAccounts[0]
+                    }
+                }
                 curMode = "equities"
                 continue
             }
@@ -455,6 +510,7 @@ object CdslCasParser {
         }
 
         return convertDematCas(
+            sourceKind = sourceKind,
             accounts = orderedAccounts,
             periodStart = periodStart,
             periodEnd = periodEnd,
@@ -468,6 +524,7 @@ object CdslCasParser {
 
     private fun summaryDematRow(
         txt: String,
+        owners: List<String>,
     ): Pair<DematAccount, Triple<String, String, String>>? {
         // _is_summary_demat_row + _account_from_summary_row: type cell,
         // broker + "DP Id:.. Client Id:.." , folios, value (last two
@@ -492,7 +549,7 @@ object CdslCasParser {
             clientId = dpc.groupValues[2],
             folios = folios,
             balance = balance,
-            ownersPanMasked = emptyList(),
+            ownersPanMasked = owners.toList(),
         )
         return ac to accountKey(typeWord, ac.dpId, ac.clientId)
     }
@@ -702,7 +759,11 @@ object CdslCasParser {
         val discIdx = folioEnd + 1
         val hasDistribCol = discIdx < cells.size && !looksNumeric(cells[discIdx])
         val dataStart = discIdx + if (hasDistribCol) 1 else 0
-        val numerics = cells.drop(dataStart).filter { looksNumeric(it) }
+        // Dash/NA placeholders are cells too: dropping them shifts
+        // invested/value/pnl one column left (casparser keeps cells).
+        val numerics = cells.drop(dataStart).filter {
+            looksNumeric(it) || it in setOf("-", "--", "NA", "N.A")
+        }
         if (numerics.size < 3) return null
 
         if (isin == null) {
@@ -754,7 +815,10 @@ object CdslCasParser {
     }
 
     /** _merge_isin_rows for equities (qty/value/price). */
-    private fun mergeEquityRows(rows: List<EquityRow>): List<EquityRow> {
+    private fun mergeEquityRows(
+        rows: List<EquityRow>,
+        warnings: MutableList<String>,
+    ): List<EquityRow> {
         val merged = mutableListOf<EquityRow>()
         val pos = mutableMapOf<String, Int>()
         for (row in rows) {
@@ -767,6 +831,21 @@ object CdslCasParser {
                 continue
             }
             val prev = merged[at]
+            // Exact repeat print (summary/detailed or page repeat):
+            // keep one copy instead of summing a double-count.
+            // Split rows with different qty/value still merge below
+            // (cas_pdf.py:85 _merge_isin_rows).
+            if (prev.numShares.compareTo(row.numShares) == 0 &&
+                prev.value.compareTo(row.value) == 0
+            ) {
+                // Named superset: Chavanni _merge_isin_rows sums
+                // (cas_pdf.py:85-123); Homefolio keeps one exact
+                // repeat, but never silently.
+                warnings += "Exact duplicate holding row for $isin " +
+                    "(${row.numShares} units) read once, not summed - " +
+                    "verify it is a page/summary repeat in review"
+                continue
+            }
             val q = prev.numShares + row.numShares
             val v = prev.value.abs() + row.value.abs()
             merged[at] = prev.copy(
@@ -780,7 +859,10 @@ object CdslCasParser {
     }
 
     /** _merge_isin_rows for mutual funds (qty/value/nav/total_cost). */
-    private fun mergeMfRows(rows: List<MfRow>): List<MfRow> {
+    private fun mergeMfRows(
+        rows: List<MfRow>,
+        warnings: MutableList<String>,
+    ): List<MfRow> {
         val merged = mutableListOf<MfRow>()
         val pos = mutableMapOf<String, Int>()
         for (row in rows) {
@@ -793,6 +875,15 @@ object CdslCasParser {
                 continue
             }
             val prev = merged[at]
+            if (prev.balance.compareTo(row.balance) == 0 &&
+                prev.value.compareTo(row.value) == 0 &&
+                prev.folio == row.folio
+            ) {
+                warnings += "Exact duplicate holding row for $isin " +
+                    "(${row.balance} units) read once, not summed - " +
+                    "verify it is a page/summary repeat in review"
+                continue
+            }
             val q = prev.balance + row.balance
             val v = prev.value.abs() + row.value.abs()
             val cPrev = realTotalCost(prev.totalCost)
@@ -814,6 +905,7 @@ object CdslCasParser {
      * warnings, equities, demat MFs, NPS warning, opening-balance warning.
      */
     private fun convertDematCas(
+        sourceKind: SourceKind,
         accounts: List<DematAccount>,
         periodStart: LocalDate?,
         periodEnd: LocalDate?,
@@ -823,12 +915,13 @@ object CdslCasParser {
     ): ParseResult {
         val warnings = parseWarnings.toMutableList()
         var noIsinRows = 0
+        var zeroQtyRows = 0
         val holdings = mutableListOf<ParsedHolding>()
         var anyOpening = false
 
         for (acc in accounts) {
-            val equities = mergeEquityRows(acc.equities)
-            val mutualFunds = mergeMfRows(acc.mutualFunds)
+            val equities = mergeEquityRows(acc.equities, warnings)
+            val mutualFunds = mergeMfRows(acc.mutualFunds, warnings)
             val accType = acc.type.uppercase()
             val isMfFoliosPseudo =
                 "MUTUAL FUND FOLIO" in accType ||
@@ -842,13 +935,13 @@ object CdslCasParser {
                     if (mf.isin.isBlank()) { noIsinRows++; continue }
                     val folioExt = mf.folio?.takeIf { it.isNotBlank() } ?: "SOA-MF"
                     val qty = mf.balance.abs()
-                    if (qty.signum() <= 0) continue // _append_opening_holding
+                    if (qty.signum() <= 0) { zeroQtyRows++; continue } // _append_opening_holding
                     val nav = mf.nav.abs()
                     val value = mf.value.abs()
                     val costGiven = realTotalCost(mf.totalCost)
                     anyOpening = true
                     holdings += ParsedHolding(
-                        source = SourceKind.CDSL_CAS,
+                        source = sourceKind,
                         sourceRow = mf.sourceRow,
                         instrument = InstrumentRef(
                             isin = mf.isin.uppercase(),
@@ -873,6 +966,13 @@ object CdslCasParser {
                         rawFields = sanitizeRawFields(
                             buildMap {
                                 put("soa_mf_from_demat_cas", "true")
+                                put("openingLot", "true")
+                                put("holdingKind", "closing")
+                                put(
+                                    "costKnown",
+                                    (costGiven != null).toString(),
+                                )
+                                put("acquiredKnown", "false")
                                 mf.ucc?.let { put("ucc", it) }
                                 mf.pnl?.let { put("pnl", it.toPlainString()) }
                                 mf.returnPct?.let {
@@ -885,7 +985,14 @@ object CdslCasParser {
                 continue
             }
 
-            val instLabel = if ("CDSL" in accType) "CDSL" else "NSDL"
+            // cas_pdf.py: inst_label CDSL if acc_type or file_type.
+            val instLabel = if ("CDSL" in accType ||
+                sourceKind == SourceKind.CDSL_CAS
+            ) {
+                "CDSL"
+            } else {
+                "NSDL"
+            }
             val extId = if (acc.dpId.isNotEmpty() || acc.clientId.isNotEmpty()) {
                 acc.dpId + acc.clientId
             } else {
@@ -894,13 +1001,20 @@ object CdslCasParser {
             val holdingsSum = equities.fold(BigDecimal.ZERO) { a, e -> a + e.value.abs() } +
                 mutualFunds.fold(BigDecimal.ZERO) { a, m -> a + m.value.abs() }
             val reportedBalance = acc.balance.abs()
-            if (instLabel == "NSDL") {
+            if (sourceKind == SourceKind.NSDL_CAS || instLabel == "NSDL") {
                 if (reportedBalance - holdingsSum > BigDecimal("1.00")) {
                     warnings += "$instLabel Demat Account (${acc.name.ifEmpty { extId }}): " +
                         "the holdings read add up to $holdingsSum but the " +
                         "statement total is $reportedBalance. A holding row " +
                         "or a whole section may not have been read."
                 }
+            } else if (equities.isEmpty() && mutualFunds.isEmpty() &&
+                reportedBalance > BigDecimal("1.00")
+            ) {
+                warnings += "$instLabel Demat Account (${acc.name.ifEmpty { extId }}): " +
+                    "the statement reports $reportedBalance but no " +
+                    "holdings rows were read. A holding row or a whole " +
+                    "section may not have been read."
             } else if (reportedBalance > BigDecimal("1.00") &&
                 (reportedBalance - holdingsSum).abs() > BigDecimal("1.00")
             ) {
@@ -920,10 +1034,10 @@ object CdslCasParser {
             for (eq in equities) {
                 if (eq.isin.isBlank()) { noIsinRows++; continue }
                 val qty = eq.numShares.abs()
-                if (qty.signum() <= 0) continue
+                if (qty.signum() <= 0) { zeroQtyRows++; continue }
                 anyOpening = true
                 holdings += ParsedHolding(
-                    source = SourceKind.CDSL_CAS,
+                    source = sourceKind,
                     sourceRow = eq.sourceRow,
                     instrument = InstrumentRef(
                         isin = eq.isin.uppercase(),
@@ -938,7 +1052,13 @@ object CdslCasParser {
                     panMasked = panMasked,
                     confidence = 0.9,
                     rawFields = sanitizeRawFields(
-                        mapOf("broker_name" to acc.name),
+                        mapOf(
+                            "broker_name" to acc.name,
+                            "openingLot" to "true",
+                            "holdingKind" to "closing",
+                            "costKnown" to "false",
+                            "acquiredKnown" to "false",
+                        ),
                     ),
                 )
             }
@@ -947,11 +1067,11 @@ object CdslCasParser {
             for (mf in mutualFunds) {
                 if (mf.isin.isBlank()) { noIsinRows++; continue }
                 val qty = mf.balance.abs()
-                if (qty.signum() <= 0) continue
+                if (qty.signum() <= 0) { zeroQtyRows++; continue }
                 val costGiven = realTotalCost(mf.totalCost)
                 anyOpening = true
                 holdings += ParsedHolding(
-                    source = SourceKind.CDSL_CAS,
+                    source = sourceKind,
                     sourceRow = mf.sourceRow,
                     instrument = InstrumentRef(
                         isin = mf.isin.uppercase(),
@@ -974,6 +1094,10 @@ object CdslCasParser {
                     rawFields = sanitizeRawFields(
                         buildMap {
                             put("broker_name", acc.name)
+                            put("openingLot", "true")
+                            put("holdingKind", "closing")
+                            put("costKnown", (costGiven != null).toString())
+                            put("acquiredKnown", "false")
                             mf.ucc?.let { put("ucc", it) }
                         },
                     ),
@@ -990,16 +1114,25 @@ object CdslCasParser {
         if (accounts.isEmpty() || holdings.isEmpty()) {
             // Chavanni raises IngestionError here; Homefolio surfaces a
             // stage-named warning and the caller falls back to legacy.
+            val issuer = if (sourceKind == SourceKind.CDSL_CAS) {
+                "CDSL"
+            } else {
+                "NSDL"
+            }
+            // Round 4: cas_pdf.py raises the NPS-only error only
+            // when no accounts were read at all; accounts present
+            // but holdings empty is the generic unreadable case,
+            // and the NPS-skipped warning below must not duplicate.
             warnings += if (npsSchemeCount > 0 && accounts.isEmpty()) {
-                "This CDSL CAS PDF contains only NPS holdings. NPS holdings " +
+                "This $issuer CAS PDF contains only NPS holdings. NPS holdings " +
                     "in a depository CAS are not supported yet (stage: parse)"
             } else {
-                "Could not read any accounts or holdings from this CDSL CAS " +
+                "Could not read any accounts or holdings from this $issuer CAS " +
                     "PDF (stage: parse). Its layout may not be supported, or " +
                     "its holdings pages could not be read."
             }
         }
-        if (npsSchemeCount > 0) {
+        if (npsSchemeCount > 0 && accounts.isNotEmpty()) {
             warnings += "NPS holdings ($npsSchemeCount schemes) detected in " +
                 "Demat CAS; NPS ledger tracking is not yet supported and " +
                 "was skipped."
@@ -1010,14 +1143,14 @@ object CdslCasParser {
                 "already explained by your other records and updates Reconcile."
         }
         return ParseResult(
-            source = SourceKind.CDSL_CAS,
+            source = sourceKind,
             transactions = emptyList(),
             holdings = holdings,
             panMasked = firstPanMasked,
             periodStart = periodStart,
             periodEnd = periodEnd,
             warnings = warnings,
-            skippedRows = 0,
+            skippedRows = noIsinRows + zeroQtyRows,
         )
     }
 

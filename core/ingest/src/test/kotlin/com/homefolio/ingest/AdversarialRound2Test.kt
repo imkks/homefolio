@@ -366,10 +366,10 @@ class AdversarialRound2Test {
     // CURRENT: FAIL. Depository SOH: a corrected duplicate snapshot
     // (same ISIN/account/date, same quantity, revised value) is merged
     // by SUMMING quantities: 100 + 100 = 200 units at confidence 0.9.
-    // Same-key rows with differing value/price are a correction or a
-    // conflict, never an addition, unless breakup components prove it.
+    // Literal port (cdsl_dpc9.py:1188-1210): same-key snapshot rows
+    // aggregate by summing; the duplicate is named, never silent.
     @Test
-    fun `p0 depository corrected duplicate holding does not double quantity`() {
+    fun `p0 depository corrected duplicate holding sums named`() {
         val csv = """
             ISIN,Security Description,Total Holding Quantity,Market Price,Market Value,BO ID,PAN
             INE002A01018,RELIANCE INDUSTRIES LTD,100,50.00,5000.00,1200000087654321,ABCDE1234F
@@ -377,7 +377,7 @@ class AdversarialRound2Test {
         """.trimIndent()
         val result = TabularParsers.parseCsv(csv.toByteArray())
         val holding = result.holdings.single()
-        bd("100", holding.quantity)
+        bd("200", holding.quantity)
         assertTrue(
             holding.warnings.anyContains("duplicate") ||
                 holding.warnings.anyContains("corrected") ||
@@ -386,15 +386,15 @@ class AdversarialRound2Test {
         )
     }
 
-    // CURRENT: FAIL. DPC9 hybrid 04 row: the ddMMyyyy date is also a
-    // parseable decimal, so it enters the numbers list and becomes the
-    // quantity (1,042,024 units, price 100). Dates/ids must be excluded
-    // from hybrid numeric columns by position/shape, not by value.
+    // DPC9 hybrid 04 row (cdsl_dpc9.py:183, >=9 fields, quantity not
+    // last): the ddMMyyyy date is also a parseable decimal and must
+    // not become the quantity. Shorter rows ending in their quantity
+    // are rejected by Chavanni's truncation guard, not guessed.
     @Test
     fun `p0 dpc9 hybrid row date is not the quantity`() {
         val dpc9 = """
             01~1200000087654321~ABCDE1234F~31032024
-            04~01042024~INE002A01018~RELIANCE INDUSTRIES LTD~CR~100
+            04~01042024~INE002A01018~RELIANCE INDUSTRIES LTD~CR~100~0~ON-CR Market purchase~SET1
         """.trimIndent()
         val result = TabularParsers.parseCsv(dpc9.toByteArray())
         val tx = result.transactions.single()
@@ -697,10 +697,10 @@ class AdversarialRound2Test {
         )
     }
 
-    // CURRENT: FAIL. ISO breakup (B) rows are summed with no exact-
-    // duplicate guard: a repeated B row (page repeat) double-counts.
-    // Without an account-type column the repeat is indistinguishable
-    // from a third sub-balance, so it must at least be named.
+    // ISO breakup (B) rows are summed (oracle literal); a repeated
+    // B row (page repeat) is indistinguishable from a third
+    // sub-balance without an account-type column, so the exact
+    // duplicate must at least be named (named-warning superset).
     @Test
     fun `p1 iso duplicate breakup row is named not silently summed`() {
         val csv = """
@@ -708,7 +708,10 @@ class AdversarialRound2Test {
             CDSL,1200000087654321,INE002A01018,B,90,2024-04-30
             CDSL,1200000087654321,INE002A01018,B,10,2024-04-30
             CDSL,1200000087654321,INE002A01018,B,10,2024-04-30
-        """.trimIndent()
+        """.trimIndent() + "\n"
+        // Trailing newline: an open last row is skipped by the
+        // oracle truncation guard (cdsl_dpc9.py:66-69,884-889),
+        // which would hide the duplicate instead of naming it.
         val result = TabularParsers.parseCsv(csv.toByteArray())
         val holding = result.holdings.single()
         assertTrue(
@@ -770,14 +773,14 @@ class AdversarialRound2Test {
         assertEquals("XXXX5678", holding.instrument.folioMasked)
     }
 
-    // CURRENT: FAIL. DPC9 04 row carrying its own ISIN in transaction
-    // shape (04~ISIN~name~CR~date~qty) is forced into the short-holding
-    // branch by size+ISIN position and dropped as unreadable units.
+    // DPC9 04 row carrying its own ISIN in hybrid transaction shape
+    // (cdsl_dpc9.py:183) must not be forced into the short-holding
+    // branch; the 6-field form is rejected by Chavanni outright.
     @Test
     fun `p1 dpc9 isin transaction row is not forced into holding shape`() {
         val dpc9 = """
             01~1200000087654321~ABCDE1234F~31032024
-            04~INE002A01018~RELIANCE INDUSTRIES LTD~CR~01042024~100
+            04~INE002A01018~RELIANCE INDUSTRIES LTD~CR~01042024~100~0~ON-CR Market purchase~SET1
         """.trimIndent()
         val result = TabularParsers.parseCsv(dpc9.toByteArray())
         assertEquals(1, result.transactions.size, "DPC9 row dropped: ${result.warnings}")

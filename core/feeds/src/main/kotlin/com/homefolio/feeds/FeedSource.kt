@@ -54,6 +54,32 @@ enum class FeedSource(
         // Benchmark.kt for the source choice.
         enabledByDefaultAfterConsent = true,
     ),
+    BSE_BHAVCOPY(
+        displayName = "BSE end-of-day bhavcopy",
+        host = "www.bseindia.com",
+        identifiersSent = "none — one bulk file with every traded security; nothing about you is in the request",
+        // Bulk file like NSE's, but only fetched when a held equity was
+        // not priced by NSE (BSE-only listings), per Chavanni's policy.
+        enabledByDefaultAfterConsent = true,
+    ),
+    NPS_NAV(
+        displayName = "NPS scheme NAV file (Protean CRA)",
+        host = "www.npscra.proteantech.in",
+        identifiersSent = "none — one bulk file with every NPS scheme's NAV; nothing about you is in the request",
+        // Off by default even after consent: Protean's terms do not
+        // clearly permit automatic fetching (see NpsNav.kt). Explicit
+        // opt-in only, like the per-holding lookups.
+        enabledByDefaultAfterConsent = false,
+    ),
+    EQUITY_METADATA(
+        displayName = "NSE index constituents (sector / market cap)",
+        host = "nsearchives.nseindia.com",
+        identifiersSent = "none — bulk index constituent files, the same for every user",
+        // Bulk file, but the app does not fetch it yet (no sector/cap
+        // persistence). Off by default so a future fetch never runs
+        // under consent granted before this source was disclosed.
+        enabledByDefaultAfterConsent = false,
+    ),
 }
 
 enum class ConsentState { NOT_ASKED, GRANTED, DENIED }

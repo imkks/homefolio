@@ -1186,9 +1186,14 @@ class AdversarialCasTest {
         assertTrue(tx.confidence <= 0.7, "confidence ${tx.confidence} must be low")
     }
 
-    // CURRENT: FAIL. Status vocabulary covers cancelled/rejected/failed
-    // but not reversed/refunded: a reversed purchase imports as a fresh
-    // purchase and double-counts against the original.
+    // Oracle: reversed/refunded are NOT in the closed status
+    // vocabulary (status_columns.py:10-38), so Chavanni neither
+    // imports nor skips them — the mapped reader raises a status
+    // question and the rows stay pending (mapped.py:403-410,
+    // 437-455). Homefolio equivalent: kept unclassified
+    // (type null = needs-review) with the status question named,
+    // never as a fresh purchase. (Test previously expected a
+    // skip, which the oracle does not do.)
     @Test
     fun `csv status reversed does not import as fresh purchase`() {
         val csv = """
@@ -1199,9 +1204,18 @@ class AdversarialCasTest {
         val result = TabularParsers.parseCsv(csv.toByteArray(), forced = GenericCsvParser)
         assertTrue(
             result.transactions.none { it.type == TxType.PURCHASE || it.type == TxType.BUY },
-            "reversed/refunded rows must skip or flip: ${result.transactions}",
+            "reversed/refunded rows must not import as purchases: ${result.transactions}",
         )
-        assertTrue(result.skippedRows >= 1, "skipped=${result.skippedRows}")
+        assertEquals(2, result.transactions.size)
+        assertTrue(
+            result.transactions.all { tx ->
+                tx.type == null &&
+                    tx.warnings.any { "status question" in it }
+            },
+            "unknown status must stay unclassified with a question: " +
+                "${result.transactions}",
+        )
+        assertEquals(0, result.skippedRows)
     }
 
     // CURRENT: FAIL. usableRows only recognises a bare "Total" first

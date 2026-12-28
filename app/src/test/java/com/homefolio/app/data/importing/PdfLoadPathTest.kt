@@ -295,6 +295,116 @@ class PdfLoadPathTest {
             .compareTo(result.transactions.single().quantity))
     }
 
+
+    @Test
+    fun `saved password retries reactively only without supplied password`() {
+        val extractor = object : PdfTextExtractor {
+            override fun extract(
+                pdfBytes: ByteArray,
+                password: CharArray?,
+            ): ExtractedText {
+                if (password == null || String(password) != "saved-pw") {
+                    throw WrongPdfPasswordException()
+                }
+                return ExtractedText(listOf(casText))
+            }
+        }
+        val parser = StatementParser(extractor)
+        val wrong = "wrong".toCharArray()
+        val saved = "saved-pw".toCharArray()
+        val result = parser.parseWithSavedPasswords(
+            pdfBytes(), "cas.pdf", "application/pdf",
+        ) { listOf(wrong, saved) }
+        assertEquals(1, result.transactions.size)
+        assertTrue(result.warnings.first().contains("saved CAS password"))
+        // Saved arrays are wiped by the retry seam.
+        assertTrue(saved.all { it == '\u0000' })
+
+        // A supplied-but-wrong password never falls through to saved.
+        var providerCalled = false
+        assertThrows(WrongPdfPasswordException::class.java) {
+            parser.parseWithSavedPasswords(
+                pdfBytes(), "cas.pdf", "application/pdf",
+                password = "typed-wrong".toCharArray(),
+            ) {
+                providerCalled = true
+                listOf("saved-pw".toCharArray())
+            }
+        }
+        assertTrue(!providerCalled)
+    }
+
+    @Test
+    fun `zip tie break is deterministic regardless of entry order`() {
+        val parser = StatementParser(
+            FakeExtractor(ExtractedText(listOf(casText))),
+        )
+        val first = casText.replace("50,000.00", "50,000.00").toByteArray()
+        val second = casText.replace("12345678", "87654321").toByteArray()
+        val forward = parser.parse(
+            zipOf("a.txt" to first, "b.txt" to second),
+            "statement.zip", "application/zip",
+        )
+        val reversed = parser.parse(
+            zipOf("b.txt" to second, "a.txt" to first),
+            "statement.zip", "application/zip",
+        )
+        assertEquals(1, forward.transactions.size)
+        assertEquals(
+            forward.transactions.single().instrument.folioMasked,
+            reversed.transactions.single().instrument.folioMasked,
+        )
+    }
+
+    @Test
+    fun `alternate modes never repeat the primary layout`() {
+        assertEquals(
+            listOf(
+                PdfExtractionMode.SORTED,
+                PdfExtractionMode.LAYOUT,
+                PdfExtractionMode.CONTENT_ORDER,
+            ),
+            pdfAlternateModes(primaryWasPositioned = true),
+        )
+        assertEquals(
+            PdfExtractionMode.POSITIONED,
+            pdfAlternateModes(primaryWasPositioned = false).first(),
+        )
+    }
+
+    @Test
+    fun `positioned extraction is primary for mf and depository cas`() {
+        // MF CAS (casparser/MFCentral positioned atoms).
+        assertTrue(
+            positionedPrimaryForHead(
+                "CONSOLIDATED ACCOUNT STATEMENT\nCAMS\nFOLIO NO: 123",
+            ),
+        )
+        assertTrue(
+            positionedPrimaryForHead("MFCENTRAL CONSOLIDATED ACCOUNT SUMMARY"),
+        )
+        assertTrue(
+            positionedPrimaryForHead(
+                "KFINTECH\nCONSOLIDATED ACCOUNT STATEMENT\nFOLIO",
+            ),
+        )
+        // Depository CAS.
+        assertTrue(
+            positionedPrimaryForHead(
+                "CENTRAL DEPOSITORY SERVICES (INDIA) LIMITED\nBO ID: 120816",
+            ),
+        )
+        assertTrue(
+            positionedPrimaryForHead(
+                "NATIONAL SECURITIES DEPOSITORY LIMITED\nDP ID: IN300000",
+            ),
+        )
+        // A broker contract note mentioning a registrar is not a CAS.
+        org.junit.jupiter.api.Assertions.assertFalse(
+            positionedPrimaryForHead("ZERODHA CONTRACT NOTE\nTRADE DATE"),
+        )
+    }
+
     private fun zipOf(vararg entries: Pair<String, ByteArray>): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->

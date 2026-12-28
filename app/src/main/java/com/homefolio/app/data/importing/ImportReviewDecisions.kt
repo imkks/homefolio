@@ -74,6 +74,13 @@ data class ImportRowPlan(
     /** Settled rows released because their broker row will not insert:
      * index -> quantity to insert (remainder + released settlement). */
     val quantityOverrides: Map<Int, BigDecimal> = emptyMap(),
+    /**
+     * Pre-validation blockers (Chavanni common.py:137-181
+     * `commit_blockers`): when non-empty the commit must not
+     * execute — preview again or answer the named question.
+     * Blocked rows are excluded from [insertIndexes] regardless.
+     */
+    val blockers: List<String> = emptyList(),
 )
 
 /**
@@ -84,19 +91,59 @@ data class ImportRowPlan(
  * replace choice for that row (or the legacy global keep-both flag,
  * used only when no per-row choice exists). Undecided conflicts keep
  * the existing ledger row — a conflict is never auto-imported.
+ *
+ * REPLACE is one-to-one (Chavanni commit.py:941-978): one ledger
+ * row (or one earlier batch row) is replaced by at most one
+ * statement row; a second claim, a target that is not a ledger id
+ * or an earlier batch row being imported, or — when
+ * [currentExistingIds] is supplied — a target that has left the
+ * ledger since the preview (commit.py:1287-1305) is a blocker and
+ * the row does not insert, instead of silently keeping both rows.
+ * A partly-settled remainder is the depository question
+ * (common.py:172-179): unanswered it blocks; excluding the row is
+ * the Skip answer and naming it in [settledRemainderIndexes] is
+ * the Add answer.
  */
 fun planImportRows(
     preview: ImportPreview,
     choices: Map<Int, RowConflictChoice> = emptyMap(),
     legacyIncludeConflicts: Boolean = false,
     excludedIndexes: Set<Int> = emptySet(),
+    currentExistingIds: Set<UUID>? = null,
+    settledRemainderIndexes: Set<Int> = emptySet(),
 ): ImportRowPlan {
     val insert = linkedSetOf<Int>()
     val replaceIds = linkedMapOf<Int, UUID>()
     val superseded = linkedSetOf<Int>()
+    val blockers = mutableListOf<String>()
     var skipped = 0
     var keptBoth = 0
     var replaced = 0
+
+    val rowsByIndex = preview.transactions.associateBy { it.index }
+    for (index in excludedIndexes.sorted()) {
+        if (index !in rowsByIndex) {
+            blockers += "Review exclusion names row $index, which is not " +
+                "in this preview. Preview the file again."
+        }
+    }
+    for (index in choices.keys.sorted()) {
+        val row = rowsByIndex[index]
+        when {
+            row == null -> blockers += "Conflict answer names row $index, " +
+                "which is not in this preview. Preview the file again."
+            row.classification !is Classification.Conflict ->
+                blockers += "Conflict answer names row $index, which is " +
+                    "not a conflict in this preview. Preview the file again."
+        }
+    }
+    for (index in settledRemainderIndexes.sorted()) {
+        val row = rowsByIndex[index]
+        if (row == null || row.classification !is Classification.Settled) {
+            blockers += "Depository answer names row $index, which is " +
+                "not a settled row in this preview. Preview the file again."
+        }
+    }
 
     for (row in preview.transactions) {
         when (val classification = row.classification) {
@@ -104,7 +151,36 @@ fun planImportRows(
                 if (row.index !in excludedIndexes) insert += row.index
             }
 
-            is Classification.Duplicate -> Unit // never inserted
+            is Classification.Duplicate -> {
+                // An excluded duplicate is the user's Skip; it does
+                // not block on staleness (core Pipeline skips
+                // excluded rows before its stale checks too).
+                if (row.index !in excludedIndexes) {
+                    // Stale preview: the row this duplicate was held
+                    // by has left the ledger (commit.py:857-902).
+                    val ledgerId = runCatching {
+                        UUID.fromString(classification.existingId)
+                    }.getOrNull()
+                    val batchIndex = classification.existingId
+                        .removePrefix("batch:")
+                        .takeIf {
+                            classification.existingId.startsWith("batch:")
+                        }?.toIntOrNull()
+                    when {
+                        batchIndex != null && (batchIndex >= row.index ||
+                            batchIndex !in rowsByIndex) ->
+                            blockers += "Row ${row.index} was a " +
+                                "duplicate of batch row $batchIndex, " +
+                                "which is not an earlier row of this " +
+                                "preview. Preview the file again."
+                        currentExistingIds != null && ledgerId != null &&
+                            ledgerId !in currentExistingIds ->
+                            blockers += "Row ${row.index} was a " +
+                                "duplicate of a ledger row that is " +
+                                "no longer there. Preview the file again."
+                    }
+                }
+            }
 
             // Settled rows handled in the release pass below.
             is Classification.Settled -> Unit
@@ -122,25 +198,66 @@ fun planImportRows(
                     skipped++
                     continue
                 }
-                insert += row.index
                 when (choice) {
-                    RowConflictChoice.KEEP_BOTH -> keptBoth++
+                    RowConflictChoice.KEEP_BOTH -> {
+                        insert += row.index
+                        keptBoth++
+                    }
                     RowConflictChoice.REPLACE_EXISTING -> {
-                        replaced++
                         val existingId = classification.existingId
-                        val ledgerId = runCatching { UUID.fromString(existingId) }
-                            .getOrNull()
-                        if (ledgerId != null) {
-                            replaceIds[row.index] = ledgerId
-                        } else {
-                            // Batch-internal conflict ("batch:<index>"):
-                            // replacing means the earlier statement row
-                            // in this same file must not also insert.
-                            existingId.removePrefix("batch:").toIntOrNull()
-                                ?.let { earlier ->
-                                    superseded += earlier
-                                    insert -= earlier
+                        val ledgerId = runCatching {
+                            UUID.fromString(existingId)
+                        }.getOrNull()
+                        val batchIndex = existingId.removePrefix("batch:")
+                            .takeIf { existingId.startsWith("batch:") }
+                            ?.toIntOrNull()
+                        when {
+                            ledgerId != null && ledgerId in replaceIds.values -> {
+                                blockers += "Rows would replace the same " +
+                                    "ledger row twice (row ${row.index} " +
+                                    "is the second). Choose skip or " +
+                                    "keep-both for one of them."
+                                skipped++
+                            }
+                            ledgerId != null && currentExistingIds != null &&
+                                ledgerId !in currentExistingIds -> {
+                                blockers += "Row ${row.index} would " +
+                                    "replace a ledger row that is no " +
+                                    "longer there (changed or deleted " +
+                                    "after the preview). Preview the " +
+                                    "file again."
+                                skipped++
+                            }
+                            ledgerId != null -> {
+                                insert += row.index
+                                replaced++
+                                replaceIds[row.index] = ledgerId
+                            }
+                            batchIndex != null && batchIndex < row.index &&
+                                batchIndex in insert &&
+                                batchIndex !in superseded -> {
+                                // Batch-internal conflict: replacing
+                                // means the earlier statement row in
+                                // this same file must not also insert.
+                                insert += row.index
+                                replaced++
+                                superseded += batchIndex
+                                insert -= batchIndex
+                                // If the superseded row was itself
+                                // replacing a ledger row, that
+                                // replacement no longer happens.
+                                if (replaceIds.remove(batchIndex) != null) {
+                                    replaced--
                                 }
+                            }
+                            else -> {
+                                blockers += "Row ${row.index} would " +
+                                    "replace \"$existingId\", which is " +
+                                    "not a ledger row or an earlier " +
+                                    "row being imported. Preview the " +
+                                    "file again."
+                                skipped++
+                            }
                         }
                     }
                     RowConflictChoice.KEEP_EXISTING -> Unit // handled above
@@ -151,15 +268,17 @@ fun planImportRows(
     // Settlement release: if the broker row(s) a settled depository
     // row delivers will not insert (excluded/superseded in this
     // batch), the settled quantity is released and the depository
-    // row inserts for remainder + released, so units are not lost.
+    // row inserts for the released quantity, so units are not lost.
     // Allocations against pre-existing ledger trades stay settled.
+    // The unexplained remainder inserts only on an explicit Add
+    // answer; unanswered it blocks (see above) instead of being
+    // silently included with a release or silently dropped.
     val quantityOverrides = linkedMapOf<Int, BigDecimal>()
     for (row in preview.transactions) {
         val classification = row.classification as? Classification.Settled
             ?: continue
         if (row.index in excludedIndexes) { skipped++; continue }
         var released = BigDecimal.ZERO
-        var stillSettled = BigDecimal.ZERO
         for (alloc in classification.allocations) {
             val batchRefs = alloc.refs.mapNotNull {
                 it.removePrefix("batch:").toIntOrNull()
@@ -168,12 +287,23 @@ fun planImportRows(
                 batchRefs.none { it in insert }
             ) {
                 released += alloc.quantity
-            } else {
-                stillSettled += alloc.quantity
             }
         }
-        val insertQty = classification.remainderQuantity + released
-        if (released.signum() > 0 && insertQty.signum() > 0) {
+        val remainderAnswered = row.index in settledRemainderIndexes
+        if (classification.remainderQuantity.signum() > 0 &&
+            !remainderAnswered
+        ) {
+            blockers += "Answer: choose Add or Skip for the unmatched " +
+                "depository remainder on row ${row.index} " +
+                "(${classification.reason}). Exclude the row to skip it."
+        }
+        val insertQty = released +
+            if (remainderAnswered) {
+                classification.remainderQuantity
+            } else {
+                BigDecimal.ZERO
+            }
+        if (insertQty.signum() > 0) {
             insert += row.index
             quantityOverrides[row.index] = insertQty
         } else {
@@ -188,6 +318,7 @@ fun planImportRows(
         conflictsSkipped = skipped,
         conflictsKeptBoth = keptBoth,
         conflictsReplaced = replaced,
+        blockers = blockers,
     )
 }
 

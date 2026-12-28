@@ -9,17 +9,22 @@ import java.nio.charset.StandardCharsets
  * Strict CSV reader (RFC 4180 core):
  *  - quoted fields, `""` escapes, embedded commas/newlines inside quotes
  *  - CRLF, LF or CR record separators
- *  - BOM-aware decoding: UTF-8 / UTF-16LE / UTF-16BE; otherwise strict
- *    UTF-8 with a Windows-1252 fallback (common in Indian broker exports),
- *    reported as a warning rather than silently mangling text
+ *  - BOM-aware decoding: UTF-8 / UTF-16LE / UTF-16BE, plus UTF-16
+ *    without a BOM when the NUL-byte pattern proves it (Excel's
+ *    "Unicode text" export); otherwise strict UTF-8 with a
+ *    Windows-1252 fallback (common in Indian broker exports),
+ *    reported as a warning rather than silently mangling text.
+ *    A declared BOM encoding that is malformed is an error, never
+ *    replacement-character text. UTF-32 is refused by name.
  *  - unterminated quotes, stray quotes and NUL bytes are hard errors
  *    ([CsvException]) — a silently mis-parsed money file is worse than a
  *    rejected one
  *  - ragged rows are errors in strict mode, padded-with-warning otherwise
  *  - size/row caps so a hostile or accidental huge file fails fast
  *
- * The delimiter is a comma unless the first record clearly uses tabs or
- * semicolons (some exports do); the choice is reported in [CsvDocument].
+ * The delimiter is a comma unless the first records clearly use tabs,
+ * semicolons or pipes (some exports do); the choice is reported in
+ * [CsvDocument].
  */
 
 class CsvException(message: String) : Exception(maskPansInText(message))
@@ -118,14 +123,46 @@ object CsvParser {
         if (forced != null) {
             return Decoded(String(bytes, forced), forced.name(), emptyList())
         }
-        // BOM sniffing first.
+        // UTF-32 BOMs first: FF FE is also the UTF-16LE BOM, and
+        // reading UTF-32LE as UTF-16LE would interleave NULs.
+        if (bytes.startsWith(0xFF, 0xFE, 0x00, 0x00) ||
+            bytes.startsWith(0x00, 0x00, 0xFE, 0xFF)
+        ) {
+            throw CsvException(
+                "File is UTF-32 text; re-save it as UTF-8 or UTF-16 CSV",
+            )
+        }
+        // BOM sniffing: the BOM declares the encoding, so malformed
+        // bytes under it are an error, not replacement characters.
         when {
-            bytes.startsWith(0xEF, 0xBB, 0xBF) ->
-                return Decoded(String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8), "UTF-8", emptyList())
-            bytes.startsWith(0xFF, 0xFE) ->
-                return Decoded(String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16LE), "UTF-16LE", emptyList())
-            bytes.startsWith(0xFE, 0xFF) ->
-                return Decoded(String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE), "UTF-16BE", emptyList())
+            bytes.startsWith(0xEF, 0xBB, 0xBF) -> return Decoded(
+                decodeStrict(bytes, 3, StandardCharsets.UTF_8, "UTF-8"),
+                "UTF-8", emptyList(),
+            )
+            bytes.startsWith(0xFF, 0xFE) -> return Decoded(
+                decodeStrict(bytes, 2, StandardCharsets.UTF_16LE, "UTF-16LE"),
+                "UTF-16LE", emptyList(),
+            )
+            bytes.startsWith(0xFE, 0xFF) -> return Decoded(
+                decodeStrict(bytes, 2, StandardCharsets.UTF_16BE, "UTF-16BE"),
+                "UTF-16BE", emptyList(),
+            )
+        }
+        // UTF-16 without a BOM: ASCII-heavy CSV text has a NUL in
+        // every second byte, all on the same side. That pattern
+        // proves the encoding; guessing from a few NULs would not.
+        sniffUtf16(bytes)?.let { charset ->
+            val label = if (charset == StandardCharsets.UTF_16LE) {
+                "UTF-16LE"
+            } else {
+                "UTF-16BE"
+            }
+            return Decoded(
+                decodeStrict(bytes, 0, charset, label),
+                label,
+                listOf("File has no byte-order mark; decoded as $label " +
+                    "from its NUL-byte pattern"),
+            )
         }
         val strictUtf8 = StandardCharsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
@@ -141,6 +178,44 @@ object CsvParser {
         }
     }
 
+    private fun decodeStrict(
+        bytes: ByteArray,
+        offset: Int,
+        charset: Charset,
+        label: String,
+    ): String {
+        val decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(
+                ByteBuffer.wrap(bytes, offset, bytes.size - offset),
+            ).toString()
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            throw CsvException("File declares $label but is not valid $label text")
+        }
+    }
+
+    /** UTF-16LE/BE when >=1/4 of sampled pairs have a NUL on one side only. */
+    private fun sniffUtf16(bytes: ByteArray): Charset? {
+        val sample = minOf(bytes.size, 4096)
+        if (sample < 4) return null
+        var evenNul = 0
+        var oddNul = 0
+        var i = 0
+        while (i + 1 < sample) {
+            if (bytes[i].toInt() == 0) evenNul++
+            if (bytes[i + 1].toInt() == 0) oddNul++
+            i += 2
+        }
+        val pairs = sample / 2
+        return when {
+            oddNul >= 2 && oddNul >= pairs / 4 && evenNul == 0 -> StandardCharsets.UTF_16LE
+            evenNul >= 2 && evenNul >= pairs / 4 && oddNul == 0 -> StandardCharsets.UTF_16BE
+            else -> null
+        }
+    }
+
     private fun ByteArray.startsWith(vararg prefix: Int): Boolean =
         size >= prefix.size && prefix.indices.all { (this[it].toInt() and 0xFF) == prefix[it] }
 
@@ -153,7 +228,7 @@ object CsvParser {
         val lines = text.lineSequence().filter { it.isNotBlank() }.take(15).toList()
         var best = ','
         var bestScore = 0 to 0
-        for (candidate in listOf(',', '\t', ';')) {
+        for (candidate in listOf(',', '\t', ';', '|')) {
             var linesWith = 0
             var total = 0
             for (line in lines) {
@@ -179,6 +254,21 @@ object CsvParser {
         return if (bestScore.second > 0) best else ','
     }
 
+    /** `="1001"` (already unquoted once) -> `1001`; else unchanged. */
+    private fun unwrapExcelText(value: String): String {
+        val trimmed = value.trim()
+        if (trimmed.length < 3 || !trimmed.startsWith("=\"") ||
+            !trimmed.endsWith('"')
+        ) {
+            return value
+        }
+        val inner = trimmed.substring(2, trimmed.length - 1)
+        // A lone quote inside means this was not one Excel text
+        // formula; leave the cell exactly as printed.
+        if (inner.replace("\"\"", "").contains('"')) return value
+        return inner.replace("\"\"", "\"")
+    }
+
     private fun tokenize(text: String, delimiter: Char): List<CsvRow> {
         val rows = mutableListOf<CsvRow>()
         var fields = mutableListOf<String>()
@@ -199,7 +289,11 @@ object CsvParser {
             if (field.length > MAX_FIELD_CHARS) {
                 throw CsvException("Line $recordStartLine: field exceeds $MAX_FIELD_CHARS characters")
             }
-            fields += field.toString()
+            // Excel text formula kept as a quoted cell: "=""1001"""
+            // is the text 1001 (Chavanni csv_guard.py
+            // _unwrap_excel_text), not a formula to import literally.
+            val rawField = field.toString()
+            fields += if (quotedField) unwrapExcelText(rawField) else rawField
             field.setLength(0)
             quotedField = false
             afterQuote = false
@@ -232,6 +326,17 @@ object CsvParser {
                 continue
             }
             when {
+                // Excel text formula, unquoted form: ="1001" and
+                // ="a,b" are the text inside the quotes (Chavanni
+                // csv_guard.py _unwrap_excel_text). Enter quoted
+                // mode so a delimiter inside stays in the cell;
+                // the closing quote then ends the field as usual.
+                ch == '=' && !quotedField && !afterQuote &&
+                    field.all { it == ' ' || it == '\t' } &&
+                    i + 1 < text.length && text[i + 1] == '"' -> {
+                    field.setLength(0)
+                    inQuotes = true; quotedField = true; i += 2
+                }
                 // Excel/broker exports pad cells: ` "a,b" , c` is a
                 // quoted field with surrounding spaces, not damage.
                 ch == '"' && !quotedField && field.all { it == ' ' || it == '\t' } -> {

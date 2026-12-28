@@ -64,7 +64,7 @@ class CdslFaithfulTest {
         bd("1228.80", reliance.price)
         bd("122880.00", reliance.currentValue)
         assertNull(reliance.averageCost) // cost unknown, never value-as-cost
-        assertTrue(reliance.accountMasked!!.startsWith("XXXX"))
+        assertTrue(reliance.accountMasked!!.startsWith("••••••"))
         assertTrue(reliance.accountMasked!!.endsWith("5678"))
         val hdfc = result.holdings.first { it.instrument.isin == "INE040A01034" }
         bd("15", hdfc.quantity)

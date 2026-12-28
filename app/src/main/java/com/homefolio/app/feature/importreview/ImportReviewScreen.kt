@@ -890,6 +890,45 @@ fun ImportReviewScreen(
                 }
             }
 
+            // The depository question: a partly-settled row's
+            // unmatched remainder is never auto-imported or silently
+            // dropped — Add or Skip per row, and commit stays
+            // blocked until each is answered.
+            val partlySettled = preview.transactions.filter { row ->
+                (row.classification as? Classification.Settled)
+                    ?.fullySettled == false
+            }
+            if (partlySettled.isNotEmpty()) {
+                SectionBlock("Unmatched depository remainder") {
+                    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
+                        Text(
+                            text = "Part of each row below is already " +
+                                "counted through a broker trade. The " +
+                                "rest is not explained by any trade " +
+                                "in your ledger. Choose Add or Skip " +
+                                "for the remainder of each row.",
+                            color = HfColors.Secondary,
+                            style = HfTextStyles.BodySmall,
+                        )
+                        partlySettled.forEach { row ->
+                            SettledRemainderCard(
+                                row = row,
+                                answer = importState
+                                    .settledRemainderAnswers[row.index],
+                                enabled = !importState.busy &&
+                                    importState.phase == ImportPhase.PREVIEW,
+                                onAnswer = { add ->
+                                    HfHaptics.confirm(haptics)
+                                    state.setSettledRemainderAnswer(
+                                        row.index, add,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             if (importState.needsReview.isNotEmpty()) {
                 SectionBlock("Needs review") {
                     Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
@@ -955,6 +994,12 @@ fun ImportReviewScreen(
                                     state.toggleRowExcluded(row.index)
                                 },
                                 statusOverride = when {
+                                    importState.settledRemainderAnswers[row.index] == true ->
+                                        "Partly settled — adding remainder" to
+                                            HfColors.Secondary
+                                    importState.settledRemainderAnswers[row.index] == false ->
+                                        "Partly settled — skipping remainder" to
+                                            HfColors.MutedSlate
                                     row.index in importState.excludedIndexes ->
                                         "Excluded by you" to HfColors.MutedSlate
                                     row.classification is Classification.Conflict ->
@@ -1050,6 +1095,8 @@ fun ImportReviewScreen(
                 }
                 Text(
                     text = when {
+                        importState.blockers.isNotEmpty() ->
+                            importState.blockers.joinToString(" ")
                         blockingCount > 0 ->
                             "Fix or exclude $blockingCount " +
                                 "needs-review " +
@@ -1086,7 +1133,8 @@ fun ImportReviewScreen(
                         state.commitImport()
                     },
                     enabled = !importState.busy && importState.commitCount > 0 &&
-                        blockingCount == 0,
+                        blockingCount == 0 &&
+                        importState.blockers.isEmpty(),
                 )
                 SecondaryButton(
                     text = "Cancel import",
@@ -1196,14 +1244,21 @@ private fun TransactionRow(
     onToggleExcluded: () -> Unit = {},
 ) {
     val tx = row.transaction
-    val status = statusOverride?.first ?: when (row.classification) {
+    val status = statusOverride?.first ?: when (val classification = row.classification) {
         Classification.New -> "New"
         is Classification.Duplicate -> "Duplicate — skipped"
+        is Classification.Settled ->
+            if (classification.fullySettled) {
+                "Settles broker trade — skipped"
+            } else {
+                "Partly settled — remainder needs answer"
+            }
         is Classification.Conflict -> "Conflict — needs decision"
     }
     val statusColor = statusOverride?.second ?: when (row.classification) {
         Classification.New -> HfColors.Ivory
         is Classification.Duplicate -> HfColors.MutedSlate
+        is Classification.Settled -> HfColors.MutedSlate
         is Classification.Conflict -> HfColors.LossRose
     }
     Column(
@@ -1289,7 +1344,9 @@ private fun TransactionRow(
                     amountLabel = "amount",
                 ),
                 extra = (row.classification as? Classification.Duplicate)
-                    ?.let { duplicateReasonText(it) },
+                    ?.let { duplicateReasonText(it) }
+                    ?: (row.classification as? Classification.Settled)
+                        ?.reason,
             ),
         )
         if (showIncludeToggle) {
@@ -1351,6 +1408,92 @@ private fun plainFieldName(field: String): String = when (field) {
  * sit on hairline rows so the difference is readable at a glance;
  * selection is the champagne fill, as elsewhere.
  */
+/**
+ * One partly-settled depository row with its Add/Skip answer for
+ * the unmatched remainder. Unanswered blocks commit, so the
+ * no-answer state says so plainly.
+ */
+@Composable
+private fun SettledRemainderCard(
+    row: ClassifiedTransaction,
+    answer: Boolean?,
+    enabled: Boolean = true,
+    onAnswer: (Boolean) -> Unit,
+) {
+    val tx = row.transaction
+    val settled = row.classification as? Classification.Settled
+    SectionCard {
+        Text(
+            text = tx.instrument.name ?: tx.instrument.symbol
+                ?: "Unknown instrument",
+            color = HfColors.Ivory,
+            style = HfTextStyles.CardTitle,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(HfSpace.Xs))
+        Text(
+            text = buildString {
+                settled?.let {
+                    append(
+                        "${it.settledQuantity.quantityText()} of " +
+                            "${(it.settledQuantity + it.remainderQuantity).quantityText()} " +
+                            "units settle a broker trade already " +
+                            "counted. ",
+                    )
+                    append(
+                        "The other ${it.remainderQuantity.quantityText()} " +
+                            "units are unmatched.",
+                    )
+                }
+                folioOrAccountText(
+                    tx.instrument.folioMasked, tx.accountMasked,
+                )?.let { append(" $it.") }
+                tx.sourceRow?.let { append(" Statement row $it.") }
+            },
+            color = HfColors.LossRose,
+            style = HfTextStyles.BodySmall,
+        )
+        Spacer(Modifier.height(HfSpace.Lg))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .clip(RoundedCornerShape(HfShape.ControlRadius))
+                .border(1.dp, HfColors.Outline, RoundedCornerShape(HfShape.ControlRadius))
+                .padding(HfSpace.Xs),
+            horizontalArrangement = Arrangement.spacedBy(HfSpace.Xs),
+        ) {
+            DecisionOption(
+                label = "Add remainder",
+                enabled = enabled,
+                selected = answer == true,
+                onSelect = { onAnswer(true) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            DecisionOption(
+                label = "Skip remainder",
+                enabled = enabled,
+                selected = answer == false,
+                onSelect = { onAnswer(false) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+        Spacer(Modifier.height(HfSpace.Md))
+        Text(
+            text = when (answer) {
+                true -> "Only the unmatched remainder will be " +
+                    "added, with unknown cost."
+                false -> "The remainder will not be added."
+                null -> "No answer yet. Nothing can be added " +
+                    "until you choose Add or Skip."
+            },
+            color = HfColors.MutedSlate,
+            style = HfTextStyles.BodySmall,
+        )
+    }
+}
+
 @Composable
 private fun ConflictRowCard(
     row: ClassifiedTransaction,

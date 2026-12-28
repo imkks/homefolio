@@ -90,6 +90,8 @@ val STATEMENT_MIME_TYPES = arrayOf(
     "application/x-zip-compressed",
     "application/octet-stream",
     "binary/octet-stream",
+    "application/json",
+    "text/plain",
 )
 
 /**
@@ -278,8 +280,10 @@ fun InboxScreen(
                     Spacer(Modifier.height(HfSpace.Sm))
                     Text(
                         text = "CAMS, KFintech or MFCentral CAS, NSDL/CDSL CAS, " +
-                            "or a Zerodha, Groww, Kuvera or Upstox export " +
-                            "(PDF, CSV or XLSX). Read on this phone; you " +
+                            "a Zerodha, Groww, Kuvera or Upstox export, " +
+                            "any broker CSV/XLSX (columns matched for " +
+                            "you), or a statement-v1 JSON. Read on " +
+                            "this phone; you " +
                             "review every row before anything is added.",
                         color = HfColors.Secondary,
                         style = HfTextStyles.BodySmall,

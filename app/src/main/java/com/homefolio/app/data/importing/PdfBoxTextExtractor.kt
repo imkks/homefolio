@@ -172,18 +172,76 @@ internal fun isBlankPdfPassword(password: CharArray?): Boolean =
  * failure names its stage in plain language. Nothing is written
  * anywhere on failure.
  *
- * Also implements [AlternatePdfTextExtractor]: when the primary
- * sort-by-position extraction parses to a suspiciously low yield
- * (multi-column CAS layouts interleave, tight column gaps merge
- * tokens), the parser retries with layout-preserving and
- * content-order extraction before giving up.
+ * Also implements [AlternatePdfTextExtractor]: positioned-cell
+ * extraction is the primary seam for depository AND mutual-fund
+ * CAS (the casparser/MFCentral positioned-atom path Chavanni
+ * uses, cas_pdf.py:792-852, mfcentral_cas.py:338-460), sorted text
+ * for other statements; when the primary parses to a suspiciously
+ * low yield the parser retries the other layouts — never the
+ * layout that was already primary — before giving up.
  */
+internal enum class PdfExtractionMode { SORTED, LAYOUT, CONTENT_ORDER, POSITIONED }
+
+/**
+ * Alternate layouts in retry order for a primary that was (or was
+ * not) positioned extraction. The primary layout is never retried:
+ * it already produced the low yield that triggered the retry.
+ */
+/**
+ * Positioned extraction is primary for every CAS Chavanni reads
+ * through positioned atoms: CDSL/NSDL depository CAS and
+ * CAMS/KFintech/MFCentral MF CAS. [headUpper] is the first ~60
+ * lines of the sorted pass, uppercased. A statement that merely
+ * mentions a registrar in a footer still gets positioned text —
+ * harmless, because sorted/layout/content-order remain the
+ * alternate retries when the positioned yield is low.
+ */
+internal fun positionedPrimaryForHead(headUpper: String): Boolean {
+    val depository = ("CDSL" in headUpper || "NSDL" in headUpper ||
+        "CENTRAL DEPOSITORY" in headUpper ||
+        "NATIONAL SECURITIES DEPOSITORY" in headUpper) &&
+        ("DP ID" in headUpper || "BO ID" in headUpper ||
+            "CLIENT ID" in headUpper || "BENEFICIARY" in headUpper ||
+            "DEMAT" in headUpper)
+    val mutualFund = "MFCENTRAL" in headUpper ||
+        "MF CENTRAL" in headUpper || "CAMSCASWS" in headUpper ||
+        "KFINCASWS" in headUpper ||
+        (("CAMS" in headUpper || "KFINTECH" in headUpper ||
+            "KFIN TECHNOLOGIES" in headUpper) &&
+            ("CONSOLIDATED ACCOUNT" in headUpper ||
+                "FOLIO" in headUpper)) ||
+        (("CONSOLIDATED ACCOUNT STATEMENT" in headUpper ||
+            "CONSOLIDATED ACCOUNT SUMMARY" in headUpper) &&
+            ("FOLIO" in headUpper ||
+                "OPENING UNIT BALANCE" in headUpper ||
+                "CLOSING UNIT BALANCE" in headUpper))
+    return depository || mutualFund
+}
+
+internal fun pdfAlternateModes(primaryWasPositioned: Boolean): List<PdfExtractionMode> =
+    if (primaryWasPositioned) {
+        listOf(
+            PdfExtractionMode.SORTED,
+            PdfExtractionMode.LAYOUT,
+            PdfExtractionMode.CONTENT_ORDER,
+        )
+    } else {
+        listOf(
+            PdfExtractionMode.POSITIONED,
+            PdfExtractionMode.LAYOUT,
+            PdfExtractionMode.CONTENT_ORDER,
+        )
+    }
+
 class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
 
     private val appContext = context.applicationContext
 
     @Volatile
     private var resourcesReady = false
+
+    @Volatile
+    private var lastPrimaryWasPositioned = false
 
     init {
         ensureResources()
@@ -206,20 +264,40 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
         return resourcesReady
     }
 
-    override fun extract(pdfBytes: ByteArray, password: CharArray?): ExtractedText =
-        extract(pdfBytes, password, Mode.SORTED)
+    override fun extract(pdfBytes: ByteArray, password: CharArray?): ExtractedText {
+        val sorted = extract(pdfBytes, password, Mode.SORTED)
+        // Positioned extraction is PRIMARY for depository and MF
+        // CAS (Chavanni/casparser consumes positioned atoms, not
+        // flat text): when the sorted pass identifies a CAS,
+        // re-extract with column cells and return that as the
+        // primary text. Other statements keep sorted text;
+        // positioned remains alternate attempt 1 for them.
+        val head = sorted.fullText.lines().take(60)
+            .joinToString("\n").uppercase()
+        lastPrimaryWasPositioned = false
+        if (!positionedPrimaryForHead(head)) return sorted
+        val positioned = runCatching {
+            extract(pdfBytes, password, Mode.POSITIONED)
+        }.getOrNull()
+        lastPrimaryWasPositioned =
+            positioned != null && positioned.fullText.isNotBlank()
+        return if (positioned != null && positioned.fullText.isNotBlank()) {
+            positioned.copy(
+                warnings = sorted.warnings + positioned.warnings,
+            )
+        } else {
+            sorted
+        }
+    }
 
     override fun extractAlternate(
         pdfBytes: ByteArray,
         password: CharArray?,
         attempt: Int,
-    ): ExtractedText? = when (attempt) {
-        // Positioned cells first (casparser-style column extraction,
-        // Chavanni's actual CAS path), then layout, then content order.
-        1 -> extract(pdfBytes, password, Mode.POSITIONED)
-        2 -> extract(pdfBytes, password, Mode.LAYOUT)
-        3 -> extract(pdfBytes, password, Mode.CONTENT_ORDER)
-        else -> null
+    ): ExtractedText? {
+        val mode = pdfAlternateModes(lastPrimaryWasPositioned)
+            .getOrNull(attempt - 1) ?: return null
+        return extract(pdfBytes, password, Mode.valueOf(mode.name))
     }
 
     private enum class Mode { SORTED, LAYOUT, CONTENT_ORDER, POSITIONED }

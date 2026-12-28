@@ -25,6 +25,7 @@ import com.homefolio.database.HomefolioDatabase
 import com.homefolio.database.ImportEntity
 import com.homefolio.database.ImportItemEntity
 import com.homefolio.database.ImportStatus
+import com.homefolio.database.LedgerEventType
 import com.homefolio.database.toDomain
 import com.homefolio.database.toEntity
 import com.homefolio.ingest.Classification
@@ -158,9 +159,22 @@ class RoomImportRepository(
         // rows never insert; duplicates never insert.
         val excluded = options.excludedIndexes +
             options.reviewEdits.filterValues { !it.included }.keys
+        // Pre-validation against the ledger as it is NOW
+        // (Chavanni prepare_commit, commit.py:399-470): a stale
+        // duplicate/replace target or an unanswered depository
+        // remainder refuses the whole commit before any write,
+        // instead of inserting around the blocked row. The same
+        // check repeats inside the transaction below, so a target
+        // reversed between this read and the write still refuses.
         val plan = planImportRows(
-            preview, options.conflictChoices, options.includeConflicts, excluded,
+            preview, options.conflictChoices, options.includeConflicts,
+            excluded,
+            currentExistingIds = currentActiveLedgerIds(),
+            settledRemainderIndexes = options.settledRemainderIndexes,
         )
+        check(plan.blockers.isEmpty()) {
+            "Import blocked: " + plan.blockers.joinToString(" ")
+        }
         // Effective row per index: a valid included edit replaces the
         // statement row. An invalid edit is counted and skipped here
         // too (the UI blocks commit first; this is the safety net, so
@@ -266,6 +280,19 @@ class RoomImportRepository(
         var conflictsReplacedActual = 0
         var reconciliation: ReconciliationSummary? = null
         val committedBatch = db.withTransaction {
+            // Re-validate inside the transaction: if a duplicate /
+            // replace target left the active ledger after the
+            // pre-check, throwing here rolls back before any write.
+            val recheck = planImportRows(
+                preview, options.conflictChoices,
+                options.includeConflicts, excluded,
+                currentExistingIds = currentActiveLedgerIds(),
+                settledRemainderIndexes =
+                    options.settledRemainderIndexes,
+            )
+            check(recheck.blockers.isEmpty()) {
+                "Import blocked: " + recheck.blockers.joinToString(" ")
+            }
             // Reference data first (FK targets), INSERT-IGNORE so
             // re-imports and sample rows are reused, never duplicated.
             statementResolver?.let { resolver ->
@@ -411,8 +438,26 @@ class RoomImportRepository(
             val items = mutableListOf<ImportItemEntity>()
             for (row in preview.transactions) {
                 val mapped = mappedByIndex[row.index] as? MappingResult.Mapped
+                // A duplicate row links to the ledger event it
+                // matched, so that event gains this batch's source
+                // kind/external id as provenance (a manual entry
+                // later matched by a tradebook is thereafter known
+                // to dedup by trade id). DUPLICATE items are never
+                // undone, so linking cannot reverse a pre-existing
+                // row. Batch-internal duplicates (batch:<index>)
+                // need no link: the earlier row's item carries it.
+                // Conflict rows are NOT linked this way: undo treats
+                // CONFLICT items with an event as batch-created.
+                val duplicateLedgerId =
+                    (row.classification as? Classification.Duplicate)
+                        ?.let {
+                            runCatching {
+                                UUID.fromString(it.existingId)
+                            }.getOrNull()
+                        }
                 val eventId = mapped?.event?.id
                     ?.takeIf { insertedByEventId[it] == true }
+                    ?: duplicateLedgerId
                 val classification = when (row.classification) {
                     Classification.New -> ImportItemEntity.NEW
                     is Classification.Duplicate -> ImportItemEntity.DUPLICATE
@@ -530,6 +575,26 @@ class RoomImportRepository(
             supersededCount = plan.supersededIndexes.size,
             reconciliation = reconciliation,
         )
+    }
+
+    /**
+     * Ids of ledger rows still held: not reversals and not reversed.
+     * Same active set [com.homefolio.app.data.importing
+     * .existingTransactions] classified the preview against, so a
+     * target reversed since preview reads as gone (commit.py
+     * `_check_duplicate_is_held`), not as still present.
+     */
+    private suspend fun currentActiveLedgerIds(): Set<UUID> {
+        val entities = db.ledgerEventDao().getAll()
+        val reversedIds = entities
+            .filter { it.type == LedgerEventType.REVERSAL }
+            .mapNotNull { it.reversalOf }.toSet()
+        return entities
+            .filter {
+                it.type != LedgerEventType.REVERSAL &&
+                    it.id !in reversedIds
+            }
+            .map { it.id }.toSet()
     }
 
     override suspend fun undo(batchId: UUID): ImportBatch =

@@ -62,14 +62,26 @@ data class PriceRefreshResult(
  * identifiers in any header.
  */
 internal fun feedHeadersFor(url: String): Map<String, String> =
-    if (runCatching { URL(url).host }.getOrNull() == FeedSource.NSE_BHAVCOPY.host) {
-        mapOf(
+    when (runCatching { URL(url).host }.getOrNull()) {
+        // NSE archive host (bhavcopy + index constituents share it).
+        FeedSource.NSE_BHAVCOPY.host -> mapOf(
             "User-Agent" to "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Accept" to "application/zip,application/octet-stream,*/*;q=0.8",
             "Referer" to "https://www.nseindia.com/",
         )
-    } else {
+        // BSE's bulk CSV wants browser headers + its own Referer
+        // (Chavanni's proven recipe for this public file).
+        FeedSource.BSE_BHAVCOPY.host -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept" to "text/csv,text/plain,*/*;q=0.8",
+            "Referer" to "https://www.bseindia.com/",
+        )
+        // Protean CRA: generic UA, nothing about the user or the app
+        // (Chavanni's NPS recipe).
+        FeedSource.NPS_NAV.host -> mapOf("User-Agent" to "Mozilla/5.0")
+        else ->
         mapOf(
             "User-Agent" to "Homefolio/0.1 (offline-first portfolio ledger)",
             "Accept" to "*/*",
@@ -319,6 +331,106 @@ class PriceRefresher(
                     }
                     if (!done) failed += FeedSource.NSE_BHAVCOPY
                 }
+            }
+
+            // --- Bulk: BSE bhavcopy, only for equities NSE did not price --
+            // Chavanni's policy: a portfolio fully covered by NSE makes
+            // zero BSE requests. BSE-only listings get priced here instead
+            // of falling to the per-symbol Yahoo opt-in.
+            val nsePricedIds = prices
+                .filter { !it.asOf.isBefore(usableFrom) }
+                .map { it.instrumentId }.toSet()
+            val bseCandidates = equities.filter { it.id !in nsePricedIds }
+            if (bseCandidates.isNotEmpty() &&
+                liveConsent().canFetch(FeedSource.BSE_BHAVCOPY)
+            ) {
+                var done = false
+                for (daysBack in 0..6) {
+                    if (done) break
+                    try {
+                        val rows = gateway.bseEquityCloses(
+                            today.minusDays(daysBack.toLong()), today,
+                        ).items
+                        val byIsin = rows.groupBy { it.isin.uppercase() }
+                        val bySymbol = rows.filter { it.symbol.isNotBlank() }
+                            .groupBy { it.symbol.uppercase() }
+                        bseCandidates.forEach { instrument ->
+                            val row = instrument.isin?.uppercase()
+                                ?.let { byIsin[it]?.firstOrNull() }
+                                ?: instrument.symbol?.uppercase()
+                                    ?.let { bySymbol[it]?.firstOrNull() }
+                            if (row != null && row.closePrice.signum() > 0 &&
+                                !row.tradeDate.isAfter(today)
+                            ) {
+                                prices += PriceEntity(
+                                    instrumentId = instrument.id,
+                                    source = FeedSource.BSE_BHAVCOPY.name,
+                                    asOf = row.tradeDate,
+                                    price = row.closePrice,
+                                    fetchedAt = fetchedAt,
+                                    feedInstrumentKey = row.symbol
+                                        .ifBlank { row.scripCode },
+                                )
+                            }
+                        }
+                        succeeded += FeedSource.BSE_BHAVCOPY
+                        done = true
+                    } catch (e: FeedHttpException) {
+                        if (e.httpStatus != 404) break
+                        if (daysBack < 6) delay(300)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        break
+                    }
+                }
+                if (!done) failed += FeedSource.BSE_BHAVCOPY
+            }
+
+            // --- Bulk: NPS NAV file, explicit opt-in only ---------------
+            // Protean's terms do not clearly permit automatic fetching,
+            // so this source is off by default (see core:feeds NpsNav.kt)
+            // and only runs when the user switched it on. Instruments
+            // without a scheme code make zero requests.
+            val npsInstruments = instruments.filter {
+                it.assetClass == AssetClass.NPS && !it.schemeCode.isNullOrBlank()
+            }
+            if (npsInstruments.isNotEmpty() &&
+                liveConsent().canFetch(FeedSource.NPS_NAV)
+            ) {
+                var done = false
+                for (date in com.homefolio.feeds.NpsNavParser.candidateDates(today)) {
+                    if (done) break
+                    try {
+                        val rows = gateway.npsNavs(date, today)
+                        val byScheme = rows.associateBy { it.schemeCode.uppercase() }
+                        npsInstruments.forEach { instrument ->
+                            val row = byScheme[instrument.schemeCode!!.trim().uppercase()]
+                            if (row != null && row.nav.signum() > 0 &&
+                                !row.navDate.isAfter(today)
+                            ) {
+                                prices += PriceEntity(
+                                    instrumentId = instrument.id,
+                                    source = FeedSource.NPS_NAV.name,
+                                    asOf = row.navDate,
+                                    price = row.nav,
+                                    fetchedAt = fetchedAt,
+                                    feedInstrumentKey = row.schemeCode,
+                                )
+                            }
+                        }
+                        succeeded += FeedSource.NPS_NAV
+                        done = true
+                    } catch (e: FeedHttpException) {
+                        if (e.httpStatus != 404) break
+                        delay(300)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        break
+                    }
+                }
+                if (!done) failed += FeedSource.NPS_NAV
             }
 
             // --- Per-scheme mfapi: explicit opt-in only ----------------

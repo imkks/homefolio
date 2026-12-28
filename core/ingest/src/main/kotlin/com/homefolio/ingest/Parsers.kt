@@ -116,6 +116,11 @@ internal fun extractPreambleIdentity(
         """(?i)(?:client|bo|beneficiary\s+owner|demat\s+account|account|folio|dp)""" +
             """\s*(?:id|no\.?|number)?\s*[:#\-]?\s*([A-Za-z0-9][A-Za-z0-9/\-]{3,})""",
     )
+    // Zerodha Console title line: "Equity tradebook for ABC1234"
+    // (zerodha.py:62-64) - no client label, but it names the account.
+    val tradebookPattern = Regex(
+        """(?i)tradebook\s+(?:for|of)\s+((?=[A-Z0-9]*\d)[A-Z]{2,3}[A-Z0-9]{3,5})\b""",
+    )
     for (fields in preambleRows) {
         val joined = fields.joinToString(" ").trim()
         if (panMasked == null) panMasked = findMaskedPan(joined)
@@ -128,7 +133,8 @@ internal fun extractPreambleIdentity(
                     .matches(labelCell) && valueCell.isNotEmpty() &&
                     maskPan(valueCell) == null ->
                     maskAccountRef(valueCell)
-                else -> labelPattern.find(joined)?.groupValues?.get(1)
+                else -> (labelPattern.find(joined)?.groupValues?.get(1)
+                    ?: tradebookPattern.find(joined)?.groupValues?.get(1))
                     ?.takeIf { maskPan(it) == null }
                     ?.let(::maskAccountRef)
             }
@@ -136,6 +142,33 @@ internal fun extractPreambleIdentity(
     }
     return panMasked to accountMasked
 }
+
+/**
+ * Zerodha client id from a Console download name
+ * (`tradebook-ABC1234.csv`, zerodha.py:66-72,532-536), masked.
+ * Only ever applied to a file already detected as a Zerodha
+ * tradebook with no preamble/column identity.
+ */
+internal fun zerodhaClientMaskedFromFileName(fileName: String?): String? {
+    val name = fileName?.substringAfterLast('/')?.substringAfterLast('\\')
+        ?: return null
+    val id = Regex(
+        """(?i)tradebook[-_]((?=[A-Z0-9]*\d)[A-Z]{2,3}[A-Z0-9]{3,5})\b""",
+    ).find(name)?.groupValues?.get(1) ?: return null
+    return maskAccountRef(id.uppercase())
+}
+
+/** Fill a missing preamble account from the Zerodha file name. */
+internal fun TabularData.withZerodhaFileNameIdentity(
+    parser: TabularParser,
+    fileName: String?,
+): TabularData =
+    if (parser is ZerodhaTradebookParser && preambleAccountMasked == null) {
+        zerodhaClientMaskedFromFileName(fileName)
+            ?.let { copy(preambleAccountMasked = it) } ?: this
+    } else {
+        this
+    }
 
 interface TabularParser {
     val source: SourceKind
@@ -161,11 +194,23 @@ object TabularParsers {
         all.maxByOrNull { it.headerConfidence(headers) } ?: GenericCsvParser
 
     /** Parse CSV bytes, auto-detecting the broker format from headers. */
-    fun parseCsv(bytes: ByteArray, forced: TabularParser? = null): ParseResult {
+    fun parseCsv(
+        bytes: ByteArray,
+        forced: TabularParser? = null,
+        fileName: String? = null,
+    ): ParseResult {
         // CDSL DPC9 is tilde-delimited line-typed records; feeding it to
         // the CSV reader would collapse every row into one mystery cell.
         if ((forced == null || forced is DepositoryTabularParser) && looksLikeDpc9(bytes)) {
             return parseDepositoryDpc9(bytes)
+        }
+        // CDSL UDiFF/Easi CSV: literal port of Chavanni parse_cdsl_csv
+        // (cdsl_dpc9.py:763-1237) gated by _is_cdsl_csv_head
+        // (cdsl_dpc9.py:1240-1258), not the alias tabular reader.
+        if ((forced == null || forced is DepositoryTabularParser) &&
+            looksLikeCdslCsv(bytes)
+        ) {
+            return parseCdslCsvLiteral(bytes)
         }
         val document = CsvParser.parse(bytes)
         val known = all.flatMap { (it as? KnownHeaders)?.knownHeaders ?: emptySet() }.toSet()
@@ -175,19 +220,31 @@ object TabularParsers {
         if (forced == null && ChavanniCsvParser.looksLikeChavanniCsv(data.headers)) {
             return ChavanniCsvParser.parse(data)
         }
-        val parser = forced ?: detect(data.headers)
+        // Zerodha Console title/filename names the format even when
+        // the header signature alone is thin (zerodha.py:62-72).
+        val zerodhaNamed = zerodhaClientMaskedFromFileName(fileName) != null ||
+            (data.preambleAccountMasked != null &&
+                data.headers.map(::normalizeHeader).any { it in setOf("tradetype", "tradeid") })
+        val parser = forced ?: if (zerodhaNamed) ZerodhaTradebookParser else detect(data.headers)
         // No broker format fits: match the columns instead of
         // forcing the file through fixed aliases (column mapper).
-        if (forced == null && parser.headerConfidence(data.headers) < 0.4) {
+        if (forced == null && !zerodhaNamed && parser.headerConfidence(data.headers) < 0.4) {
             val mapping = ColumnMapper.defaultMapping(data)
+                .copy(sourceFileKind = "csv")
             val analysis = ColumnMapper.analyze(data, mapping)
-            val identityOk = mapping.fields.any {
+            // The gate must read the effective mapping: defaultMapping
+            // guesses nothing, so its typeSource is always null and
+            // this branch was dead for CSV. analyze proves the type
+            // source (a TYPE column means TypeSource.COLUMN) and the
+            // amount basis/date order the file itself establishes.
+            val effective = analysis.mapping
+            val identityOk = effective.fields.any {
                 it in setOf(MappedField.NAME, MappedField.ISIN, MappedField.TICKER)
             }
-            if (MappedField.DATE in mapping.fields && identityOk &&
-                mapping.typeSource != null
+            if (MappedField.DATE in effective.fields && identityOk &&
+                effective.typeSource != null
             ) {
-                val mapped = ColumnMapper.parse(data, mapping)
+                val mapped = ColumnMapper.parse(data, effective)
                 val questions = analysis.questions.filter { it.blocking }
                 return if (questions.isEmpty()) {
                     mapped
@@ -216,7 +273,7 @@ object TabularParsers {
                 skippedRows = data.rows.size,
             )
         }
-        val result = parser.parse(data)
+        val result = parser.parse(data.withZerodhaFileNameIdentity(parser, fileName))
         val extra = mutableListOf<String>()
         // Duplicate header spellings: the first column wins in HeaderMap,
         // so a second "Amount" column would be silently ignored.

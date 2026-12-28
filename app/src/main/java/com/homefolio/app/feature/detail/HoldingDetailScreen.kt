@@ -605,6 +605,15 @@ fun HoldingDetailScreen(
                     }
                     ok
                 },
+                onConfirmRepeat = { type, quantity, amount, startDate, months ->
+                    val added = state.addRepeatMonthly(
+                        row, type, quantity, amount, startDate, months,
+                    )
+                    if (added > 0) {
+                        showAddTransaction = false
+                    }
+                    added
+                },
             )
         }
         editingEvent?.let { event ->
@@ -623,6 +632,21 @@ fun HoldingDetailScreen(
                     HomefolioStateHolder.ManualTxType.OPENING_LOT,
                     event.quantity,
                     event.resolvedTotalCost?.amount,
+                )
+                is Dividend -> Triple(
+                    HomefolioStateHolder.ManualTxType.DIVIDEND,
+                    event.amount.amount,
+                    event.amount.amount,
+                )
+                is Interest -> Triple(
+                    HomefolioStateHolder.ManualTxType.INTEREST,
+                    event.amount.amount,
+                    event.amount.amount,
+                )
+                is Fee -> Triple(
+                    HomefolioStateHolder.ManualTxType.FEE,
+                    event.amount.amount,
+                    event.amount.amount,
                 )
                 else -> Triple(
                     HomefolioStateHolder.ManualTxType.BUY,

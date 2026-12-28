@@ -416,4 +416,74 @@ class PriceRefreshTest {
         assertFalse(isTransientRefreshFailure(IllegalStateException("key gone")))
         assertFalse(isTransientRefreshFailure(RuntimeException("bug")))
     }
+
+    @Test
+    fun `bse prices equity nse missed, and only then`() = runBlocking {
+        val bseOnly = Instrument(
+            assetClass = AssetClass.EQUITY,
+            name = "BSE Only Co",
+            symbol = "BSEONLY",
+            isin = "INE000A01001",
+        )
+        val bseCsv = "TradDt,FinInstrmId,ISIN,TckrSymb,FinInstrmNm,SctySrs,ClsPric,PrvsClsgPric\n" +
+            "2026-12-24,500001,INE000A01001,BSEONLY,BSE Only Co,A,250.50,245.00\n"
+        val urls = mutableListOf<String>()
+        val written = mutableListOf<PriceEntity>()
+        val logged = mutableListOf<RequestLogEntry>()
+        val fetcher = Fetcher { url ->
+            urls += url
+            when {
+                url.contains("nsearchives") -> FetchResponse(200, bhavZip())
+                url.contains("bseindia") -> FetchResponse(200, bseCsv.toByteArray())
+                else -> FetchResponse(404, ByteArray(0))
+            }
+        }
+        val result = refresher(fetcher, written, logged)
+            .refresh(listOf(bseOnly), FeedConsent().grant(now))
+        assertEquals(1, result.updatedInstruments)
+        assertEquals(FeedSource.BSE_BHAVCOPY.name, written.single().source)
+        assertEquals(BigDecimal("250.50"), written.single().price)
+        assertTrue(urls.any { it.contains("bseindia") })
+    }
+
+    @Test
+    fun `nps nav fetched only after explicit opt-in`() = runBlocking {
+        val nps = Instrument(
+            assetClass = AssetClass.NPS,
+            name = "SBI Pension Fund Scheme E Tier I",
+            schemeCode = "SM001001",
+        )
+        val body = "12/24/2026,PFM001,SBI Pension Funds,SM001001," +
+            "SBI Pension Fund Scheme E Tier I,45.1234\n"
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("NAV_File_24122026.out"))
+            zip.write(body.toByteArray())
+            zip.closeEntry()
+        }
+        val zipBytes = out.toByteArray()
+        val urls = mutableListOf<String>()
+        val written = mutableListOf<PriceEntity>()
+        val logged = mutableListOf<RequestLogEntry>()
+        val fetcher = Fetcher { url ->
+            urls += url
+            if (url.contains("NAV_File_24122026")) {
+                FetchResponse(200, zipBytes)
+            } else {
+                FetchResponse(404, ByteArray(0))
+            }
+        }
+        // Granted consent alone: NPS stays off (Protean terms).
+        refresher(fetcher, written, logged)
+            .refresh(listOf(nps), FeedConsent().grant(now))
+        assertTrue(urls.none { it.contains("npscra") }, "NPS must be opt-in: $urls")
+        assertTrue(written.isEmpty())
+
+        val consent = FeedConsent().grant(now)
+            .withToggle(FeedSource.NPS_NAV, true)
+        val result = refresher(fetcher, written, logged).refresh(listOf(nps), consent)
+        assertEquals(1, result.updatedInstruments)
+        assertEquals(FeedSource.NPS_NAV.name, written.single().source)
+        assertEquals(BigDecimal("45.1234"), written.single().price)
+    }
 }

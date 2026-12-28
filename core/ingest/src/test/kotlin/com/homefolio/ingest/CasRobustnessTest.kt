@@ -241,7 +241,7 @@ class CasRobustnessTest {
                 TxType.SWITCH_IN, TxType.REDEMPTION, TxType.DIVIDEND,
                 TxType.PURCHASE, TxType.PURCHASE, TxType.CORPORATE_ACTION,
                 TxType.TRANSFER_IN, TxType.TRANSFER_OUT, TxType.TRANSFER_OUT,
-                TxType.CHARGE, TxType.REDEMPTION, null, null,
+                TxType.CHARGE, TxType.TRANSFER_OUT, TxType.TRANSFER_OUT, null,
             ),
             result.transactions.map { it.type },
         )
@@ -252,8 +252,8 @@ class CasRobustnessTest {
         assertTrue(tx[9].warnings.any { "merger leg" in it })
         assertTrue(tx[11].warnings.any { "previous owner" in it })
         bd("71.40", tx[12].amount)
-        assertTrue(tx[13].warnings.any { "opposite leg" in it })
-        assertTrue(tx[14].warnings.any { "classify manually" in it })
+        assertTrue(tx[13].warnings.any { "non-taxable" in it })
+        assertTrue(tx[14].warnings.any { "non-taxable" in it })
         assertTrue(tx[15].warnings.any { "not recognised" in it })
         assertEquals(0.6, tx[15].confidence, 0.001)
         bd("1060.000", result.holdings.single { it.rawFields["holdingKind"] == "closing" }.quantity)

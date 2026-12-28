@@ -2039,17 +2039,30 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         val alreadyImported = importBatches.value.any {
             it.fileHash == fileHash && it.status == ImportBatchStatus.COMMITTED
         }
-        var effectivePassword = password
-        var savedPassword: CharArray? = null
+        // Reactive saved-password retry (Chavanni preview.py
+        // _run_with_saved_pdf_passwords): parse first, and only on
+        // a password demand try the remembered CAS password. The
+        // old flow loaded it proactively only when the encryption
+        // sniff fired, so an encrypted CAS inside a ZIP (or a PDF
+        // whose /Encrypt marker the sniff missed) prompted despite
+        // a saved password. parseWithSavedPasswords wipes the
+        // loaded array; a supplied-but-wrong password never falls
+        // through to the saved one.
+        var savedPasswordTried = false
         try {
-            if (effectivePassword == null && useSavedPassword &&
-                statementParser.isEncryptedPdf(picked.bytes)
-            ) {
-                savedPassword = withContext(Dispatchers.IO) { casPasswordStore.load() }
-                effectivePassword = savedPassword
-            }
             val result = withContext(Dispatchers.IO) {
-                statementParser.parse(picked.bytes, picked.fileName, picked.mimeType, effectivePassword)
+                statementParser.parseWithSavedPasswords(
+                    picked.bytes, picked.fileName, picked.mimeType,
+                    password,
+                ) {
+                    if (!useSavedPassword) {
+                        emptyList()
+                    } else {
+                        val saved = casPasswordStore.load()
+                        savedPasswordTried = saved != null
+                        listOfNotNull(saved)
+                    }
+                }
             }
             if (result.transactions.isEmpty() && result.holdings.isEmpty()) {
                 pendingFile = null
@@ -2106,7 +2119,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             _importState.update { it.copy(busy = false) }
             _passwordPrompt.value = PasswordPromptState(
                 fileName = sanitizeFileName(picked.fileName) ?: "Statement PDF",
-                error = if (password != null || savedPassword != null) {
+                error = if (password != null || savedPasswordTried) {
                     "That password did not open the statement. " +
                         "$CAS_PASSWORD_HINT Nothing was added."
                 } else {
@@ -2156,8 +2169,6 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     "statement, then try again. Nothing was added.",
             )
             return true
-        } finally {
-            savedPassword?.fill('\u0000')
         }
     }
 
@@ -2176,6 +2187,30 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             state.copy(
                 conflictChoices = state.conflictChoices +
                     conflicts.associateWith { choice },
+            )
+        }
+    }
+
+    /**
+     * Answer the depository question for one partly-settled row:
+     * [add] true imports the unmatched remainder, false skips it.
+     * Only partly-settled rows qualify; anything else is ignored
+     * rather than recorded as a stale answer that blocks commit.
+     */
+    fun setSettledRemainderAnswer(index: Int, add: Boolean) {
+        _importState.update { state ->
+            if (state.phase != ImportPhase.PREVIEW || state.busy) {
+                return@update state
+            }
+            val row = state.preview?.transactions
+                ?.firstOrNull { it.index == index }
+                ?: return@update state
+            val classification = row.classification
+                as? Classification.Settled ?: return@update state
+            if (classification.fullySettled) return@update state
+            state.copy(
+                settledRemainderAnswers =
+                    state.settledRemainderAnswers + (index to add),
             )
         }
     }
@@ -2248,6 +2283,37 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         _importState.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
             try {
+                // Refuse before any write when the plan is blocked:
+                // unanswered depository remainder, or a duplicate /
+                // replace target that has left the active ledger
+                // since preview (currentExistingIds). The Room
+                // repository re-checks inside its transaction; this
+                // check exists so the user sees the full blocker
+                // text, not a truncated commit-stage error.
+                val current = awaitCurrent()
+                val reversedIds = current.events
+                    .filterIsInstance<Reversal>()
+                    .map { it.reversesEventId }.toSet()
+                val currentExistingIds = current.events
+                    .filter { it !is Reversal && it.id !in reversedIds }
+                    .map { it.id }.toSet()
+                val plan = planImportRows(
+                    preview, state.conflictChoices,
+                    excludedIndexes = state.excludedIndexes,
+                    currentExistingIds = currentExistingIds,
+                    settledRemainderIndexes =
+                        state.settledRemainderIndexes,
+                )
+                if (plan.blockers.isNotEmpty()) {
+                    _importState.update {
+                        it.copy(
+                            busy = false,
+                            message = plan.blockers.joinToString(" ") +
+                                " Nothing was added.",
+                        )
+                    }
+                    return@launch
+                }
                 val batch = importRepository.preview(preview, resolver)
                 val result = importRepository.commit(
                     batch.id,
@@ -2256,6 +2322,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         conflictChoices = state.conflictChoices,
                         reviewEdits = state.reviewEdits,
                         excludedIndexes = state.excludedIndexes,
+                        settledRemainderIndexes =
+                            state.settledRemainderIndexes,
                     ),
                 )
                 if (data.value.isSample) preferences.setIsSample(false)
@@ -2495,6 +2563,12 @@ data class ImportUiState(
     val reviewEdits: Map<Int, NeedsReviewEdit> = emptyMap(),
     /** Normal new rows the user rejected in review (toggle off). */
     val excludedRowIndexes: Set<Int> = emptySet(),
+    /**
+     * Partly-settled depository remainder answers by preview index:
+     * true = Add the unmatched remainder, false = Skip it. Absent =
+     * unanswered, which blocks commit (the depository question).
+     */
+    val settledRemainderAnswers: Map<Int, Boolean> = emptyMap(),
     /** The ledger row each conflict row clashes with, when known. */
     val conflictExisting: Map<Int, ExistingTransaction> = emptyMap(),
     val resolver: StatementIdentityResolver? = null,
@@ -2510,11 +2584,29 @@ data class ImportUiState(
      */
     val excludedIndexes: Set<Int>
         get() = excludedRowIndexes +
-            reviewEdits.filterValues { !it.included }.keys
+            reviewEdits.filterValues { !it.included }.keys +
+            settledRemainderAnswers.filterValues { !it }.keys
+
+    /** Remainder rows the user answered Add for. */
+    val settledRemainderIndexes: Set<Int>
+        get() = settledRemainderAnswers.filterValues { it }.keys
 
     private fun rowPlan() = preview?.let {
-        planImportRows(it, conflictChoices, excludedIndexes = excludedIndexes)
+        planImportRows(
+            it, conflictChoices,
+            excludedIndexes = excludedIndexes,
+            settledRemainderIndexes = settledRemainderIndexes,
+        )
     }
+
+    /**
+     * Pre-validation blockers for the current answers (unanswered
+     * depository remainder, invalid answer). Commit refuses while
+     * this is non-empty; the repository re-checks against the
+     * current ledger, which can add stale-target blockers.
+     */
+    val blockers: List<String>
+        get() = rowPlan()?.blockers ?: emptyList()
 
     /**
      * Earlier statement rows a batch-internal replace decision

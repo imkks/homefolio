@@ -576,4 +576,160 @@ class ImportReviewDecisionsTest {
             result.reconciliation!!.status,
         )
     }
+
+    @Test
+    fun `replace is one to one and stale or invalid target blocks`() {
+        val ledgerId = UUID.randomUUID()
+        val conflict = Classification.Conflict(
+            ledgerId.toString(), listOf("amount"), "differs",
+        )
+        val preview = previewOf(
+            tx(amount = "11000") to conflict,
+            tx(amount = "12000") to conflict,
+        )
+        val plan = planImportRows(
+            preview,
+            choices = mapOf(
+                0 to RowConflictChoice.REPLACE_EXISTING,
+                1 to RowConflictChoice.REPLACE_EXISTING,
+            ),
+        )
+        assertEquals(setOf(0), plan.insertIndexes)
+        assertEquals(mapOf(0 to ledgerId), plan.replaceExistingIds)
+        assertEquals(1, plan.conflictsReplaced)
+        assertTrue(plan.blockers.any { "twice" in it }, plan.blockers.toString())
+
+        // Stale target: gone from the current ledger.
+        val stale = planImportRows(
+            previewOf(tx(amount = "11000") to conflict),
+            choices = mapOf(0 to RowConflictChoice.REPLACE_EXISTING),
+            currentExistingIds = emptySet(),
+        )
+        assertTrue(stale.insertIndexes.isEmpty())
+        assertTrue(stale.blockers.any { "no longer there" in it })
+
+        // Invalid target id: never silently keep both.
+        val invalid = planImportRows(
+            previewOf(
+                tx(amount = "11000") to Classification.Conflict(
+                    "not-a-ledger-id", listOf("amount"), "differs",
+                ),
+            ),
+            choices = mapOf(0 to RowConflictChoice.REPLACE_EXISTING),
+        )
+        assertTrue(invalid.insertIndexes.isEmpty())
+        assertTrue(invalid.blockers.isNotEmpty())
+    }
+
+    @Test
+    fun `partly settled remainder blocks until answered`() {
+        val settled = Classification.Settled(
+            settledQuantity = BigDecimal("6"),
+            remainderQuantity = BigDecimal("4"),
+            allocations = emptyList(),
+            reason = "partly settles",
+        )
+        val preview = previewOf(tx() to settled)
+        val unanswered = planImportRows(preview)
+        assertTrue(unanswered.insertIndexes.isEmpty())
+        assertTrue(
+            unanswered.blockers.any { "Add or Skip" in it },
+            unanswered.blockers.toString(),
+        )
+        val skippedPlan = planImportRows(preview, excludedIndexes = setOf(0))
+        assertTrue(skippedPlan.blockers.isEmpty())
+        val added = planImportRows(
+            preview, settledRemainderIndexes = setOf(0),
+        )
+        assertTrue(added.blockers.isEmpty())
+        assertEquals(setOf(0), added.insertIndexes)
+        assertAmount("4", added.quantityOverrides[0])
+    }
+
+    @Test
+    fun `excluded duplicate does not block and bad batch duplicate does`() {
+        val goneId = UUID.randomUUID()
+        val staleDuplicate = previewOf(
+            tx() to Classification.Duplicate(goneId.toString(), "same"),
+        )
+        // Excluded = Skip: staleness of a row that will not insert
+        // must not block the rest of the commit.
+        assertTrue(
+            planImportRows(
+                staleDuplicate,
+                excludedIndexes = setOf(0),
+                currentExistingIds = emptySet(),
+            ).blockers.isEmpty(),
+        )
+        assertTrue(
+            planImportRows(
+                staleDuplicate,
+                currentExistingIds = emptySet(),
+            ).blockers.any { "no longer there" in it },
+        )
+        // A duplicate of a batch row that is not earlier in this
+        // preview is stale review state, not a silent skip.
+        val badBatch = previewOf(
+            tx() to Classification.Duplicate("batch:7", "same"),
+        )
+        assertTrue(
+            planImportRows(badBatch).blockers
+                .any { "not an earlier row" in it },
+        )
+    }
+
+    @Test
+    fun `repository refuses blocked commit and settled answer inserts remainder`() =
+        runBlocking {
+            val person = Person(displayName = "Keshav")
+            val account = Account(
+                personId = person.id,
+                type = AccountType.MF_FOLIO,
+                label = "CAMS folio",
+            )
+            val instrument = Instrument(
+                assetClass = AssetClass.MUTUAL_FUND,
+                name = "Parag Parikh Flexi Cap Fund",
+                isin = "INF204K01UN5",
+            )
+            val data = PortfolioData(
+                people = listOf(person),
+                accounts = listOf(account),
+                instruments = listOf(instrument),
+            )
+            val source = InMemoryPortfolioDataSource(data)
+            val imports = InMemoryImportRepository(source)
+            val resolver = StatementIdentityResolver(data, SourceKind.CAMS_CAS)
+            val settled = Classification.Settled(
+                settledQuantity = BigDecimal("6"),
+                remainderQuantity = BigDecimal("4"),
+                allocations = emptyList(),
+                reason = "partly settles",
+            )
+            val preview = previewOf(
+                tx(quantity = "10", amount = null, type = TxType.TRANSFER_IN)
+                    to settled,
+            )
+            val batch = imports.preview(preview, resolver)
+            // Unanswered remainder: refused, nothing written, and
+            // the batch stays committable once answered.
+            val refused = runCatching { imports.commit(batch.id) }
+            assertTrue(refused.isFailure)
+            assertTrue(
+                refused.exceptionOrNull()?.message
+                    ?.contains("Add or Skip") == true,
+                refused.exceptionOrNull()?.message,
+            )
+            assertTrue(source.current.events.isEmpty())
+
+            val result = imports.commit(
+                batch.id,
+                ImportCommitOptions(settledRemainderIndexes = setOf(0)),
+            )
+            assertEquals(1, result.inserted)
+            // Only the 4-unit remainder inserted, not the full 10.
+            assertAmount(
+                "4", ledgerQuantities(source.current.events)[instrument.id],
+            )
+        }
 }

@@ -65,7 +65,7 @@ class CasTest {
         assertEquals(SourceKind.CDSL_CAS, result.source)
         assertEquals(1, result.holdings.size)
         assertEquals(TxType.TRANSFER_OUT, result.transactions.single().type)
-        assertTrue(result.warnings.any { "best-effort" in it })
+        assertEquals(0, BigDecimal("5").compareTo(result.transactions.single().quantity))
     }
 
     @Test

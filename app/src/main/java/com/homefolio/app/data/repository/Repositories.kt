@@ -126,6 +126,13 @@ data class ImportCommitOptions(
     val reviewEdits: Map<Int, NeedsReviewEdit> = emptyMap(),
     /** Preview indexes the user excluded in review. */
     val excludedIndexes: Set<Int> = emptySet(),
+    /**
+     * Partly-settled depository rows whose unmatched remainder the
+     * user answered Add for (Chavanni depository question,
+     * common.py:172-179). Skip is [excludedIndexes]; a remainder
+     * answered neither way blocks the commit.
+     */
+    val settledRemainderIndexes: Set<Int> = emptySet(),
 )
 
 data class ImportCommitResult(
@@ -164,7 +171,11 @@ interface ImportRepository {
      * Commit the reviewed rows. Duplicates and conflicts without an
      * explicit per-row keep-both/replace choice are skipped (never
      * auto-imported); needs-review rows insert only with a valid user
-     * edit; re-committing is idempotent via dedup keys.
+     * edit; re-committing is idempotent via dedup keys. When the
+     * review plan has blockers (unanswered depository remainder,
+     * stale duplicate/replace target, answer naming a row not in
+     * the preview) the commit is refused before any write —
+     * Chavanni prepare_commit raises the same way (commit.py:459).
      */
     suspend fun commit(batchId: UUID, options: ImportCommitOptions = ImportCommitOptions()): ImportCommitResult
 

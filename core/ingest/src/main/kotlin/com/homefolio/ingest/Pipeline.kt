@@ -52,11 +52,18 @@ private fun BigDecimal?.equalsWithin(other: BigDecimal?, tolerance: BigDecimal):
  *  6. Otherwise New. Rows too incomplete to match anything are New with
  *     their parse warnings; review decides.
  *
- * Occurrence-aware: a ledger row already matched as a duplicate is
- * consumed, so a file carrying two copies against one ledger copy
- * yields one Duplicate and one New (the extra copy), not two
- * duplicates. Batch rows only join the pool when they will insert
- * (New/Conflict), for the same reason.
+ * Occurrence-aware and globally assigned against the ledger: exact
+ * duplicates are reserved over the whole file first, then near
+ * duplicates and conflicts are assigned one-to-one against the
+ * unreserved ledger rows (see buildPreview body), so a file
+ * carrying two copies against one ledger copy yields one Duplicate
+ * and one New (the extra copy), and an early row cannot steal a
+ * later row's only candidate. Only then are rows matched against
+ * earlier rows of the same file, and only against earlier rows
+ * that are themselves New: a row already explained by the ledger
+ * is not a second explanation for the next copy (that was the
+ * occurrence bug — two copies against one ledger copy both came
+ * out Duplicate, the second "of" the first).
  */
 fun buildPreview(
     result: ParseResult,
@@ -64,24 +71,18 @@ fun buildPreview(
     existing: List<ExistingTransaction> = emptyList(),
     config: DedupConfig = DedupConfig(),
 ): ImportPreview {
-    val classified = mutableListOf<ClassifiedTransaction>()
-    // Earlier batch rows participate as pseudo-existing rows.
-    val batchAsExisting = mutableListOf<ExistingTransaction>()
-    val consumedExistingIds = mutableSetOf<String>()
-
-    for ((index, tx) in result.transactions.withIndex()) {
-        val pool = existing + batchAsExisting
-        val classification = classify(tx, pool, config, consumedExistingIds)
-        classified += ClassifiedTransaction(index, tx, classification)
-        if (classification is Classification.Duplicate) {
-            // The matched row is used up, and this duplicate row itself
-            // must not become a duplicate target for a later extra copy.
-            // Both remain visible for conflict detection (a corrected
-            // copy in the same file is still a conflict).
-            consumedExistingIds += classification.existingId
-            consumedExistingIds += "batch:$index"
-        }
-        batchAsExisting += ExistingTransaction(
+    // Chavanni preview.py:903-915 reserves exact duplicates over the
+    // whole file first ("a duplicate may come after the rows that
+    // clash with it"), then preview.py:1090-1095 assigns clash rows
+    // globally via common.py:730-1189 _best_conflict_assignment:
+    // one stored row explains at most one file row, maximising the
+    // number matched, then preferring the better match, never
+    // depending on file/database order. The old Homefolio loop was
+    // greedy first-fit in file order, so an early row could steal
+    // the only candidate of a later row and the later row imported
+    // as New (double-count).
+    val batchAsExisting = result.transactions.mapIndexed { index, tx ->
+        ExistingTransaction(
             id = "batch:$index",
             source = tx.source,
             externalId = tx.externalId,
@@ -98,12 +99,99 @@ fun buildPreview(
             fingerprint = tx.fingerprint(),
         )
     }
+    val existingFingerprints = existing.map { it.effectiveFingerprint() }
+    val rowFingerprints = result.transactions.map { it.fingerprint() }
+
+    fun ledgerEdgesFor(rowIndex: Int, exactOnly: Boolean): List<DedupEdge> {
+        val tx = result.transactions[rowIndex]
+        val edges = mutableListOf<DedupEdge>()
+        for ((poolIndex, candidate) in existing.withIndex()) {
+            val edge = dedupEdge(
+                tx, rowIndex, candidate, poolIndex, config,
+                txFingerprint = rowFingerprints[rowIndex],
+                candidateFingerprint = existingFingerprints[poolIndex],
+            ) ?: continue
+            if (exactOnly != edge.exact) continue
+            edges += edge
+        }
+        return edges
+    }
+
+    val classificationByIndex = mutableMapOf<Int, Classification>()
+    // Pass 1: exact duplicates against the ledger only (fingerprint /
+    // identical external id), reserved over the whole file first.
+    // Batch rows are NOT candidates here: occurrence counting is
+    // file copies vs ledger copies (preview.py:943-949,
+    // `occurrence_index < len(active_matches)`), so the second copy
+    // against one ledger copy is the extra occurrence, never a
+    // duplicate of the first copy.
+    val exactEdges = result.transactions.indices
+        .flatMap { ledgerEdgesFor(it, exactOnly = true) }
+    val reservedPoolIndexes = mutableSetOf<Int>()
+    for ((rowIndex, edge) in solveDedupAssignment(exactEdges)) {
+        classificationByIndex[rowIndex] = edge.classification
+        reservedPoolIndexes += edge.poolIndex
+    }
+    // Pass 2: near duplicates and conflicts for the remaining rows,
+    // globally assigned against unreserved ledger rows only.
+    // Chavanni preview.py:1075-1123: reserved_ids (the exact
+    // duplicates above) are excluded from the clash pool entirely —
+    // a conflict edge may not reuse a reserved row either. One
+    // stored row explains at most one file row; a corrected copy
+    // arriving in the same file as an exact copy is therefore the
+    // extra occurrence (New, shown in review), not a second claim
+    // on the row the exact copy already explained.
+    val clashEdges = result.transactions.indices
+        .filter { it !in classificationByIndex }
+        .flatMap { rowIndex ->
+            ledgerEdgesFor(rowIndex, exactOnly = false)
+                .filter { it.poolIndex !in reservedPoolIndexes }
+        }
+    for ((rowIndex, edge) in solveDedupAssignment(clashEdges)) {
+        classificationByIndex[rowIndex] = edge.classification
+    }
+    // Pass 3: batch-internal matches, in file order. A row still
+    // unclassified is New and becomes a candidate for later rows;
+    // a row classified Duplicate/Conflict against the ledger (or
+    // against an earlier New row) never becomes one, because it
+    // will not insert and so cannot explain a later copy. The
+    // candidate is not consumed: every extra copy duplicates the
+    // one New row that will insert (three copies, no ledger copy:
+    // one New, two Duplicates of batch:0; three copies against one
+    // ledger copy: one Duplicate of the ledger, one New, one
+    // Duplicate of that New row).
+    val newBatchIndexes = mutableListOf<Int>()
+    for (rowIndex in result.transactions.indices) {
+        if (rowIndex in classificationByIndex) continue
+        val tx = result.transactions[rowIndex]
+        val best = newBatchIndexes.mapNotNull { batchIndex ->
+            dedupEdge(
+                tx, rowIndex, batchAsExisting[batchIndex], batchIndex,
+                config,
+                txFingerprint = rowFingerprints[rowIndex],
+                candidateFingerprint = rowFingerprints[batchIndex],
+            )
+        }.minWithOrNull(
+            compareBy({ it.cost }, { it.candidateKey }, { it.poolIndex }),
+        )
+        if (best != null) {
+            classificationByIndex[rowIndex] = best.classification
+        } else {
+            newBatchIndexes += rowIndex
+        }
+    }
+
+    val classified = result.transactions.mapIndexed { index, tx ->
+        ClassifiedTransaction(
+            index, tx, classificationByIndex[index] ?: Classification.New,
+        )
+    }.toMutableList()
 
     applySettlementClassification(classified, existing, batchAsExisting)
 
     return ImportPreview(
         source = result.source,
-        fileName = sanitizeFileName(fileName),
+        fileName = sanitizedImportFileName(fileName),
         transactions = classified,
         holdings = dedupeHoldings(result.holdings.map(::finishHolding)),
         panMasked = result.panMasked
@@ -115,6 +203,22 @@ fun buildPreview(
     )
 }
 
+/**
+ * File name safe to persist on the import batch. [sanitizeFileName]
+ * masks a PAN in the name to the X-mask form (`XXXXX1234F`), but
+ * that form is itself PAN-shaped (`[A-Z]{5}[0-9]{4}[A-Z]`), so the
+ * ImportEntity guard (`file_name_sanitised must not contain a PAN`)
+ * trips on it and the whole commit dies. Rewrite any PAN-shaped
+ * token to the bullet display form (`••••••1234`, as
+ * displayMaskedPan produces for panMasked) before it can be stored.
+ */
+fun sanitizedImportFileName(raw: String?): String? =
+    sanitizeFileName(raw)?.replace(PAN_SHAPED_TOKEN) { match ->
+        "••••••" + match.groupValues[1]
+    }
+
+private val PAN_SHAPED_TOKEN =
+    Regex("""(?i)(?<![A-Z0-9])[A-Z]{5}([0-9]{4})[A-Z](?![A-Z0-9])""")
 
 /**
  * Settlement pass (Chavanni depository rule): a New depository
@@ -157,9 +261,11 @@ private fun applySettlementClassification(
     // Chavanni, so two holders' rows for one ISIN must not share
     // broker-trade capacity. Rows with no holder evidence group
     // together (differentHolder still guards each candidate).
-    fun holderKey(tx: ParsedTransaction): String =
-        listOf(tx.panMasked, tx.accountMasked, tx.instrument.folioMasked)
-            .joinToString("|") { it?.uppercase()?.filter { c -> c.isLetterOrDigit() }.orEmpty() }
+    fun holderKey(tx: ParsedTransaction): String = listOf(
+        canonicalMaskedPanKey(tx.panMasked),
+        canonicalMaskedRefKey(tx.accountMasked),
+        canonicalMaskedRefKey(tx.instrument.folioMasked),
+    ).joinToString("|") { it.orEmpty() }
     for ((groupKey, group) in incoming.groupBy {
         it.transaction.instrument.identityKey() to holderKey(it.transaction)
     }) {
@@ -266,52 +372,96 @@ private fun applySettlementClassification(
 }
 
 /**
- * True when both sides name a folio/account/PAN and they differ.
- * Comparison is on the FULL masked identity, never the last 4 digits:
- * folios "XXX5678" and "XXXXX5678" and PANs "XXXXX1234F" vs
- * "XXXXX1234K" are different holders, and an identical SIP in the
- * other folio must not be swallowed as a duplicate. Only cosmetic
- * differences are normalised (case, spaces, label prefixes, bullet
- * masks read as X); a genuinely different mask length still differs,
- * which errs toward keeping both rows for review.
+ * Canonical masked-reference key: bullet/star masks read as X, case
+ * and separators are cosmetic, label prefixes are dropped. Mask
+ * LENGTH is kept for folio/account refs ("XXX5678" vs "XXXXX5678"
+ * encode different original lengths and stay different, erring
+ * toward keeping both rows for review) — but the mask glyph itself
+ * must not matter: "••••4821" and "XXXX4821" are the same folio.
+ * The old normalisation stripped bullets entirely, so a bullet
+ * mask never equalled its X-mask twin and cross-source dedup /
+ * settlement grouping silently split one holder into two.
+ */
+internal fun canonicalMaskedRefKey(value: String?): String? {
+    if (value.isNullOrBlank()) return null
+    var key = value.uppercase()
+        .replace(Regex("""[•·*]"""), "X")
+        .replace(Regex("""[^A-Z0-9]"""), "")
+    for (label in listOf(
+        "FOLIONO", "FOLIO", "ACCOUNTNO", "ACCOUNT",
+        "CLIENTID", "CLIENT", "BOID", "DPID", "PAN",
+    )) {
+        if (key.startsWith(label) && key.length > label.length) {
+            key = key.removePrefix(label)
+            break
+        }
+    }
+    return key.ifEmpty { null }
+}
+
+/**
+ * Canonical masked-PAN key. The same PAN arrives as `XXXXX1234F`
+ * (parser mask), `••••••1234` (app display mask, final letter
+ * dropped) and `ABC****F`-style variants; comparing those verbatim
+ * made one holder look like two and blocked dedup/settlement
+ * across sources. Key on the visible digits plus the final letter
+ * when present: `1234F` vs `1234K` still differ (different
+ * holders), `1234F` vs `1234` do not (the letter is simply not
+ * shown on one side).
+ */
+internal fun canonicalMaskedPanKey(value: String?): String? {
+    val key = canonicalMaskedRefKey(value) ?: return null
+    val digits = key.filter { it.isDigit() }
+    if (digits.length < 4) return key
+    val suffix = digits.takeLast(4)
+    val finalLetter = key.lastOrNull()?.takeIf { it.isLetter() && it != 'X' }
+    return suffix + (finalLetter?.toString() ?: "")
+}
+
+private fun maskedPansDiffer(a: String?, b: String?): Boolean {
+    val keyA = canonicalMaskedPanKey(a) ?: return false
+    val keyB = canonicalMaskedPanKey(b) ?: return false
+    if (keyA == keyB) return false
+    // One side drops the final letter (bullet display mask): the
+    // digits agreeing is all the evidence there is, and it agrees.
+    val digitsA = keyA.filter { it.isDigit() }
+    val digitsB = keyB.filter { it.isDigit() }
+    val letterA = keyA.lastOrNull()?.takeIf { it.isLetter() }
+    val letterB = keyB.lastOrNull()?.takeIf { it.isLetter() }
+    if (digitsA.length < 4 || digitsB.length < 4) {
+        // A letter-only mask (ABC****F) shares no digits with the
+        // digit form; only a clashing final letter proves two
+        // holders. Two letter-only masks compare verbatim above.
+        if (digitsA.length < 4 && digitsB.length < 4) return keyA != keyB
+        return letterA != null && letterB != null && letterA != letterB
+    }
+    return digitsA != digitsB ||
+        (letterA != null && letterB != null && letterA != letterB)
+}
+
+/**
+ * True when both sides name a folio/account and they differ.
+ * Comparison is on the FULL canonical masked identity, never the
+ * last 4 digits alone.
  */
 private fun differentFolioOrAccount(
     tx: ParsedTransaction,
     candidate: ExistingTransaction,
 ): Boolean {
-    fun norm(v: String?) = v?.uppercase()?.filter { it.isLetterOrDigit() }
-        ?.ifEmpty { null }
-    val folioA = norm(tx.instrument.folioMasked)
-    val folioB = norm(candidate.instrument.folioMasked)
-    val acctA = norm(tx.accountMasked)
-    val acctB = norm(candidate.accountMasked)
-    return (folioA != null && folioB != null && folioA != folioB) ||
-        (acctA != null && acctB != null && acctA != acctB)
+    fun differs(a: String?, b: String?): Boolean {
+        val keyA = canonicalMaskedRefKey(a)
+        val keyB = canonicalMaskedRefKey(b)
+        return keyA != null && keyB != null && keyA != keyB
+    }
+    return differs(tx.instrument.folioMasked, candidate.instrument.folioMasked) ||
+        differs(tx.accountMasked, candidate.accountMasked)
 }
 
 private fun differentHolder(tx: ParsedTransaction, candidate: ExistingTransaction): Boolean {
-    fun holderKey(value: String?): String? {
-        if (value.isNullOrBlank()) return null
-        var key = value.uppercase()
-            .replace(Regex("""[•·*]"""), "X")
-            .replace(Regex("""[^A-Z0-9]"""), "")
-        for (label in listOf("FOLIONO", "FOLIO", "ACCOUNTNO", "ACCOUNT", "CLIENTID", "CLIENT", "BOID", "DPID", "PAN")) {
-            if (key.startsWith(label) && key.length > label.length) {
-                key = key.removePrefix(label)
-                break
-            }
-        }
-        return key.ifEmpty { null }
-    }
-    fun differs(a: String?, b: String?): Boolean {
-        val keyA = holderKey(a)
-        val keyB = holderKey(b)
-        return keyA != null && keyB != null && keyA != keyB
-    }
     // Chavanni common.py: holder identity is PAN-only. Blocking on
     // account/folio broke cross-source dedup/settlement (same PAN,
     // broker account vs demat account are different refs).
-    return differs(tx.panMasked, candidate.panMasked)
+    return maskedPansDiffer(tx.panMasked, candidate.panMasked)
 }
 
 /**
@@ -325,9 +475,9 @@ private fun dedupeHoldings(holdings: List<ParsedHolding>): List<ParsedHolding> {
         val key = listOf(
             holding.source.name,
             holding.instrument.identityKey().orEmpty(),
-            holding.instrument.folioMasked.orEmpty(),
-            holding.accountMasked.orEmpty(),
-            holding.panMasked.orEmpty(),
+            canonicalMaskedRefKey(holding.instrument.folioMasked).orEmpty(),
+            canonicalMaskedRefKey(holding.accountMasked).orEmpty(),
+            canonicalMaskedPanKey(holding.panMasked).orEmpty(),
             holding.quantity?.stripTrailingZeros()?.toPlainString().orEmpty(),
             holding.price?.stripTrailingZeros()?.toPlainString().orEmpty(),
             holding.currentValue?.stripTrailingZeros()?.toPlainString().orEmpty(),
@@ -337,123 +487,393 @@ private fun dedupeHoldings(holdings: List<ParsedHolding>): List<ParsedHolding> {
     }
 }
 
-private fun classify(
+/** One possible pairing of a file row with a pool candidate. */
+private data class DedupEdge(
+    val rowIndex: Int,
+    val poolIndex: Int,
+    val classification: Classification,
+    val exact: Boolean,
+    val cost: Long,
+    val rowKey: String,
+    val candidateKey: String,
+)
+
+private fun stableCandidateKey(candidate: ExistingTransaction): String = listOf(
+    candidate.tradeDate?.toString().orEmpty(),
+    candidate.type?.name.orEmpty(),
+    candidate.source.name,
+    candidate.externalId?.trim()?.uppercase().orEmpty(),
+    candidate.instrument.identityKey().orEmpty(),
+    candidate.quantity?.stripTrailingZeros()?.toPlainString().orEmpty(),
+    candidate.price?.stripTrailingZeros()?.toPlainString().orEmpty(),
+    candidate.amount?.stripTrailingZeros()?.toPlainString().orEmpty(),
+    candidate.currency?.uppercase().orEmpty(),
+    candidate.accountMasked?.uppercase().orEmpty(),
+    candidate.panMasked?.uppercase().orEmpty(),
+    candidate.id,
+).joinToString("|")
+
+private fun stableRowKey(
     tx: ParsedTransaction,
-    pool: List<ExistingTransaction>,
+    rowIndex: Int,
+    fingerprint: String = tx.fingerprint(),
+): String = listOf(
+    tx.tradeDate?.toString().orEmpty(),
+    tx.type?.name ?: tx.rawType?.trim()?.uppercase().orEmpty(),
+    tx.source.name,
+    tx.externalId?.trim()?.uppercase().orEmpty(),
+    tx.instrument.identityKey().orEmpty(),
+    tx.quantity?.stripTrailingZeros()?.toPlainString().orEmpty(),
+    tx.price?.stripTrailingZeros()?.toPlainString().orEmpty(),
+    tx.amount?.stripTrailingZeros()?.toPlainString().orEmpty(),
+    tx.currency?.uppercase().orEmpty(),
+    fingerprint,
+    rowIndex.toString().padStart(10, '0'),
+).joinToString("|")
+
+/**
+ * The classification [tx] would get against this one [candidate],
+ * or null when they are unrelated. Edge costs encode the preference
+ * order of Chavanni common.py:882-905 (same-date first, then
+ * own-account, same units, same type, same trade id) adapted to
+ * Homefolio's rules: exact duplicate < near duplicate < external-id
+ * conflict < near conflict; a ledger candidate beats a batch
+ * candidate (it is the row a REPLACE would reverse); fewer
+ * differing fields and a nearer date beat more.
+ */
+private fun dedupEdge(
+    tx: ParsedTransaction,
+    rowIndex: Int,
+    candidate: ExistingTransaction,
+    poolIndex: Int,
     config: DedupConfig,
-    consumedIds: Set<String> = emptySet(),
-): Classification {
-    // 0. Exact content fingerprint first: an identical row elsewhere in
-    // the pool is a duplicate even if another row shares the external
-    // id with differing fields (exact-match before near-match conflict).
-    val fingerprint0 = tx.fingerprint()
-    pool.firstOrNull {
-        it.id !in consumedIds &&
-            it.effectiveFingerprint() == fingerprint0 && !differentHolder(tx, it)
-    }?.let {
-        return Classification.Duplicate(it.id, "Identical instrument/date/type/quantity/price/amount")
+    txFingerprint: String = tx.fingerprint(),
+    candidateFingerprint: String = candidate.effectiveFingerprint(),
+): DedupEdge? {
+    if (differentHolder(tx, candidate)) return null
+    val batchPenalty = if (candidate.id.startsWith("batch:")) 100_000L else 0L
+    fun edge(classification: Classification, exact: Boolean, rank: Long, extra: Long = 0L) =
+        DedupEdge(
+            rowIndex = rowIndex,
+            poolIndex = poolIndex,
+            classification = classification,
+            exact = exact,
+            cost = rank * 1_000_000L + batchPenalty + extra,
+            rowKey = stableRowKey(tx, rowIndex, txFingerprint),
+            candidateKey = stableCandidateKey(candidate),
+        )
+
+    // Exact content fingerprint.
+    if (candidateFingerprint == txFingerprint) {
+        return edge(
+            Classification.Duplicate(
+                candidate.id,
+                "Identical instrument/date/type/quantity/price/amount",
+            ),
+            exact = true, rank = 0,
+        )
     }
 
-    // 1. External id match (same source only: ids collide across brokers).
-    //    A consumed match can still conflict (corrected copy), but an
-    //    identical consumed match is an extra copy, not a duplicate.
-    if (!tx.externalId.isNullOrBlank()) {
-        val matches = pool.filter {
-            it.source == tx.source && !differentHolder(tx, it) &&
-                it.externalId?.trim()?.equals(tx.externalId.trim(), ignoreCase = true) == true
+    // External id match (same source only: ids collide across brokers).
+    if (!tx.externalId.isNullOrBlank() && candidate.source == tx.source &&
+        candidate.externalId?.trim()?.equals(tx.externalId.trim(), ignoreCase = true) == true
+    ) {
+        val differing = differingFields(tx, candidate, config)
+        val dateDistance = if (tx.tradeDate != null && candidate.tradeDate != null) {
+            minOf(
+                kotlin.math.abs(
+                    tx.tradeDate.toEpochDay() - candidate.tradeDate.toEpochDay(),
+                ),
+                999L,
+            )
+        } else {
+            999L
         }
-        val match = matches.firstOrNull { it.id !in consumedIds }
-            ?: matches.firstOrNull { differingFields(tx, it, config).isNotEmpty() }
-        if (match != null) {
-            val differing = differingFields(tx, match, config)
-            return if (differing.isEmpty()) {
-                Classification.Duplicate(match.id, "Same ${tx.source} external id ${tx.externalId}")
-            } else {
+        return if (differing.isEmpty()) {
+            edge(
+                Classification.Duplicate(
+                    candidate.id, "Same ${tx.source} external id ${tx.externalId}",
+                ),
+                exact = true, rank = 1, extra = dateDistance,
+            )
+        } else {
+            edge(
                 Classification.Conflict(
-                    match.id,
+                    candidate.id,
                     differing,
-                    "Same external id ${tx.externalId} but ${differing.joinToString()} differ(s)",
-                )
-            }
+                    "Same external id ${tx.externalId} but " +
+                        "${differing.joinToString()} differ(s)",
+                ),
+                exact = false, rank = 3,
+                extra = differing.size * 1_000L + dateDistance,
+            )
         }
     }
 
-    // 2. Exact content fingerprint (same holder only: two folios can
-    //    legitimately hold identical same-day SIPs).
-    val fingerprint = tx.fingerprint()
-    pool.firstOrNull {
-        it.id !in consumedIds &&
-            it.effectiveFingerprint() == fingerprint && !differentHolder(tx, it)
-    }?.let {
-        return Classification.Duplicate(it.id, "Identical instrument/date/type/quantity/price/amount")
-    }
-
-    // 3/4. Near matches -> conflict.
-    val identity = tx.instrument.identityKey()
-    if (identity != null && tx.tradeDate != null && tx.type != null) {
-        val canonicalType = tx.type.canonicalForMatch()
-        for (candidate in pool) {
-            if (differentHolder(tx, candidate)) continue
-            if (candidate.instrument.identityKey() != identity) continue
-            if (candidate.tradeDate != tx.tradeDate ||
-                candidate.type?.canonicalForMatch() != canonicalType
-            ) continue
-            // A progressing printed balance proves two identical rows
-            // are both real (two SIP mandates); only a repeat with the
-            // same balance is a duplicate print. Skip such candidates
-            // entirely - they are distinct, not conflicts.
-            val balanceDiffers = tx.printedBalance()
-                .differsFrom(candidate.balance, config.quantityTolerance)
-            if (balanceDiffers) continue
-            val currencyDiffers = tx.currency != null && candidate.currency != null &&
-                !tx.currency.equals(candidate.currency, ignoreCase = true)
-            val sameQuantity = tx.quantity.equalsWithin(candidate.quantity, config.quantityTolerance)
-            val sameAmount = tx.amount.equalsWithin(candidate.amount, config.moneyTolerance)
-            val priceDiffers = tx.price.differsFrom(candidate.price, config.moneyTolerance)
-            val amountDiffers = tx.amount.differsFrom(candidate.amount, config.moneyTolerance)
-            val quantityDiffers = tx.quantity.differsFrom(candidate.quantity, config.quantityTolerance)
-            val samePrice = tx.price.equalsWithin(candidate.price, config.moneyTolerance)
-            when {
-                // Same numbers in a different currency are not the same
-                // transaction; surface as a conflict for review rather
-                // than deduping a USD row against an INR row.
-                currencyDiffers && (sameQuantity || sameAmount) ->
-                    return Classification.Conflict(
-                        candidate.id,
-                        differingFields(tx, candidate, config),
-                        "Same instrument/date/type but currency differs " +
-                            "(${candidate.currency} vs ${tx.currency})",
-                    )
-                // Identical material fields, possibly from another
-                // source (Groww vs CAS, broker vs generic CSV): one
-                // transaction, not two. Cash rows have no quantity, so
-                // amount equality alone decides there.
-                candidate.id !in consumedIds &&
-                    // Identical SIPs in different folios/accounts are
-                    // both real (fingerprint carries folio/account);
-                    // near-match must not swallow the second.
-                    !differentFolioOrAccount(tx, candidate) &&
-                    ((sameQuantity && (sameAmount || samePrice) && !priceDiffers && !amountDiffers) ||
-                        (tx.quantity == null && candidate.quantity == null && sameAmount &&
-                            !priceDiffers)) ->
-                    return Classification.Duplicate(
-                        candidate.id,
-                        "Same instrument/date/type/quantity/amount as an existing row",
-                    )
-                sameQuantity && (priceDiffers || amountDiffers) -> return Classification.Conflict(
+    // Near matches on instrument + date + type.
+    val identity = tx.instrument.identityKey() ?: return null
+    if (tx.tradeDate == null || tx.type == null) return null
+    if (candidate.instrument.identityKey() != identity) return null
+    if (candidate.tradeDate != tx.tradeDate) {
+        // Cross-source date shift (Chavanni common.py
+        // _cross_source_conflicts): the same trade printed by a
+        // broker and a CAS/depository statement can land 1-2 days
+        // apart (trade vs settlement/allotment date). Same
+        // instrument, same acquisition/disposal side, same
+        // quantity and amount within a rupee, from a different
+        // source or account, is a conflict to ask about - never a
+        // silent second import. Same-source repeats (a genuine
+        // next-day buy) stay New.
+        val candidateDate = candidate.tradeDate ?: return null
+        val dayGap = kotlin.math.abs(
+            tx.tradeDate.toEpochDay() - candidateDate.toEpochDay(),
+        )
+        val crossSource = (candidate.source != SourceKind.UNKNOWN &&
+            candidate.source != tx.source) ||
+            differentFolioOrAccount(tx, candidate)
+        val amountClose = tx.amount != null && candidate.amount != null &&
+            tx.amount.subtract(candidate.amount).abs() <=
+            java.math.BigDecimal("1.00")
+        return if (dayGap in 1..2 && crossSource &&
+            tx.type.sideForMatch() != null &&
+            tx.type.sideForMatch() == candidate.type?.sideForMatch() &&
+            tx.quantity.equalsWithin(candidate.quantity, config.quantityTolerance) &&
+            amountClose &&
+            !tx.printedBalance().differsFrom(candidate.balance, config.quantityTolerance)
+        ) {
+            edge(
+                Classification.Conflict(
                     candidate.id,
                     differingFields(tx, candidate, config),
-                    "Same instrument/date/type/quantity but price/amount differ",
-                )
-                sameAmount && quantityDiffers -> return Classification.Conflict(
-                    candidate.id,
-                    differingFields(tx, candidate, config),
-                    "Same instrument/date/type/amount but quantity differs",
-                )
-            }
+                    "Same instrument/quantity/amount ${dayGap} day(s) apart " +
+                        "from another source; possible same trade printed " +
+                        "with a different date",
+                ),
+                exact = false, rank = 5, extra = dayGap * 1_000L,
+            )
+        } else {
+            null
         }
     }
-    return Classification.New
+    if (candidate.type?.canonicalForMatch() != tx.type.canonicalForMatch()) {
+        return null
+    }
+    // A progressing printed balance proves two identical rows are
+    // both real (two SIP mandates); only a repeat with the same
+    // balance is a duplicate print. Such candidates are distinct,
+    // not conflicts.
+    if (tx.printedBalance().differsFrom(candidate.balance, config.quantityTolerance)) {
+        return null
+    }
+    val currencyDiffers = tx.currency != null && candidate.currency != null &&
+        !tx.currency.equals(candidate.currency, ignoreCase = true)
+    val sameQuantity = tx.quantity.equalsWithin(candidate.quantity, config.quantityTolerance)
+    val sameAmount = tx.amount.equalsWithin(candidate.amount, config.moneyTolerance)
+    val priceDiffers = tx.price.differsFrom(candidate.price, config.moneyTolerance)
+    val amountDiffers = tx.amount.differsFrom(candidate.amount, config.moneyTolerance)
+    val quantityDiffers = tx.quantity.differsFrom(candidate.quantity, config.quantityTolerance)
+    val samePrice = tx.price.equalsWithin(candidate.price, config.moneyTolerance)
+    val differing = differingFields(tx, candidate, config)
+    return when {
+        // Same numbers in a different currency are not the same
+        // transaction; surface as a conflict for review rather
+        // than deduping a USD row against an INR row.
+        currencyDiffers && (sameQuantity || sameAmount) -> edge(
+            Classification.Conflict(
+                candidate.id,
+                differing,
+                "Same instrument/date/type but currency differs " +
+                    "(${candidate.currency} vs ${tx.currency})",
+            ),
+            exact = false, rank = 4, extra = differing.size * 1_000L,
+        )
+        // Identical material fields, possibly from another source
+        // (Groww vs CAS, broker vs generic CSV): one transaction,
+        // not two. Cash rows have no quantity, so amount equality
+        // alone decides there. Identical SIPs in different
+        // folios/accounts are both real; near-match must not
+        // swallow the second.
+        !differentFolioOrAccount(tx, candidate) &&
+            ((sameQuantity && (sameAmount || samePrice) && !priceDiffers && !amountDiffers) ||
+                (tx.quantity == null && candidate.quantity == null && sameAmount &&
+                    !priceDiffers)) -> edge(
+            Classification.Duplicate(
+                candidate.id,
+                "Same instrument/date/type/quantity/amount as an existing row",
+            ),
+            exact = false, rank = 2,
+        )
+        sameQuantity && (priceDiffers || amountDiffers) -> edge(
+            Classification.Conflict(
+                candidate.id,
+                differing,
+                "Same instrument/date/type/quantity but price/amount differ",
+            ),
+            exact = false, rank = 4, extra = differing.size * 1_000L,
+        )
+        sameAmount && quantityDiffers -> edge(
+            Classification.Conflict(
+                candidate.id,
+                differing,
+                "Same instrument/date/type/amount but quantity differs",
+            ),
+            exact = false, rank = 4, extra = differing.size * 1_000L,
+        )
+        // Same-day conflict breadth (Chavanni common.py
+        // _same_day_conflicts): a corrected row whose quantity
+        // AND amount both changed is still the same trade to ask
+        // about, unless both rows carry trade ids and they differ
+        // (two proven distinct trades) or they sit in different
+        // folios/accounts (two proven distinct holdings).
+        quantityDiffers && amountDiffers &&
+            !candidate.id.startsWith("batch:") &&
+            !differentFolioOrAccount(tx, candidate) &&
+            !(tx.externalId != null && candidate.externalId != null &&
+                !tx.externalId.trim().equals(
+                    candidate.externalId.trim(), ignoreCase = true,
+                )) -> edge(
+            Classification.Conflict(
+                candidate.id,
+                differing,
+                "Same instrument/date/type but quantity and amount " +
+                    "differ; possible corrected row",
+            ),
+            exact = false, rank = 6, extra = differing.size * 1_000L,
+        )
+        else -> null
+    }
+}
+
+/**
+ * Global one-to-one assignment (Chavanni common.py:730-1189,
+ * `_best_conflict_assignment`): maximise matched rows, then
+ * minimise total edge cost, with deterministic stable tie-breaking
+ * (content keys, never pool order except for truly identical
+ * candidates). Solved as min-cost max-flow per connected
+ * component (common.py:984-1005), so the usual tiny clash groups
+ * stay tiny. Divergence: Chavanni groups identical rows into
+ * capacities for >64 entries (common.py:830-843); Homefolio solves
+ * per row, which gives the same optimum but is slower on a file
+ * with thousands of mutually clashing rows.
+ */
+private fun solveDedupAssignment(edges: List<DedupEdge>): Map<Int, DedupEdge> {
+    if (edges.isEmpty()) return emptyMap()
+    val sorted = edges.sortedWith(
+        compareBy({ it.rowKey }, { it.candidateKey }, { it.rowIndex }, { it.poolIndex }),
+    )
+    // Connected components over (row, candidate) bipartite graph.
+    val rowsByCandidate = sorted.groupBy { it.poolIndex }
+    val edgesByRow = sorted.groupBy { it.rowIndex }
+    val seenRows = mutableSetOf<Int>()
+    val result = mutableMapOf<Int, DedupEdge>()
+    for (seed in sorted) {
+        if (seed.rowIndex in seenRows) continue
+        val componentRows = mutableSetOf<Int>()
+        val componentCandidates = mutableSetOf<Int>()
+        val stack = mutableListOf(seed.rowIndex)
+        while (stack.isNotEmpty()) {
+            val row = stack.removeAt(stack.lastIndex)
+            if (!componentRows.add(row)) continue
+            for (edge in edgesByRow[row].orEmpty()) {
+                if (componentCandidates.add(edge.poolIndex)) {
+                    for (other in rowsByCandidate[edge.poolIndex].orEmpty()) {
+                        if (other.rowIndex !in componentRows) stack += other.rowIndex
+                    }
+                }
+            }
+        }
+        seenRows += componentRows
+        val componentEdges = sorted.filter {
+            it.rowIndex in componentRows && it.poolIndex in componentCandidates
+        }
+        result += minCostAssignment(componentEdges)
+    }
+    return result
+}
+
+/** Min-cost max-flow on one component; unit capacities both sides. */
+private fun minCostAssignment(edges: List<DedupEdge>): Map<Int, DedupEdge> {
+    val rowIds = edges.map { it.rowIndex }.distinct()
+        .sortedBy { row -> edges.first { it.rowIndex == row }.rowKey }
+    val candidateIds = edges.map { it.poolIndex }.distinct()
+        .sortedBy { pool -> edges.first { it.poolIndex == pool }.candidateKey }
+    val rowNode = rowIds.mapIndexed { i, row -> row to i + 1 }.toMap()
+    val candidateNode = candidateIds
+        .mapIndexed { i, pool -> pool to rowIds.size + i + 1 }.toMap()
+    val nodeCount = rowIds.size + candidateIds.size + 2
+    val source = 0
+    val sink = nodeCount - 1
+
+    class FlowEdge(val to: Int, val rev: Int, var cap: Int, val cost: Long)
+
+    val graph = Array(nodeCount) { mutableListOf<FlowEdge>() }
+    fun addEdge(from: Int, to: Int, cap: Int, cost: Long): FlowEdge {
+        val forward = FlowEdge(to, graph[to].size, cap, cost)
+        val backward = FlowEdge(from, graph[from].size, 0, -cost)
+        graph[from] += forward
+        graph[to] += backward
+        return forward
+    }
+    for (row in rowIds) addEdge(source, rowNode.getValue(row), 1, 0)
+    for (pool in candidateIds) addEdge(candidateNode.getValue(pool), sink, 1, 0)
+    val edgeRefs = edges.map { edge ->
+        edge to addEdge(
+            rowNode.getValue(edge.rowIndex),
+            candidateNode.getValue(edge.poolIndex),
+            1, edge.cost,
+        )
+    }
+
+    // Successive shortest augmenting paths (Dijkstra + potentials),
+    // as in common.py:1029-1075. Augmenting while a path exists
+    // maximises cardinality first; shortest paths minimise cost.
+    val potential = LongArray(nodeCount)
+    while (true) {
+        val dist = LongArray(nodeCount) { Long.MAX_VALUE }
+        val prevNode = IntArray(nodeCount) { -1 }
+        val prevEdge = arrayOfNulls<FlowEdge>(nodeCount)
+        dist[source] = 0
+        val queue = java.util.PriorityQueue<Pair<Long, Int>>(
+            compareBy({ it.first }, { it.second }),
+        )
+        queue += 0L to source
+        while (queue.isNotEmpty()) {
+            val (d, u) = queue.poll()
+            if (d != dist[u]) continue
+            for (edge in graph[u]) {
+                if (edge.cap <= 0) continue
+                val nd = d + edge.cost + potential[u] - potential[edge.to]
+                if (nd < dist[edge.to]) {
+                    dist[edge.to] = nd
+                    prevNode[edge.to] = u
+                    prevEdge[edge.to] = edge
+                    queue += nd to edge.to
+                }
+            }
+        }
+        if (dist[sink] == Long.MAX_VALUE) break
+        for (i in 0 until nodeCount) {
+            if (dist[i] < Long.MAX_VALUE) potential[i] += dist[i]
+        }
+        var v = sink
+        while (v != source) {
+            val edge = prevEdge[v]!!
+            edge.cap -= 1
+            graph[v][edge.rev].cap += 1
+            v = prevNode[v]
+        }
+    }
+    return edgeRefs.filter { (_, flow) -> flow.cap == 0 }
+        .associate { (edge, _) -> edge.rowIndex to edge }
+}
+
+/** Acquisition/disposal side for cross-source matching. */
+private fun TxType.sideForMatch(): TxType? = when (this) {
+    TxType.BUY, TxType.PURCHASE, TxType.SWITCH_IN, TxType.TRANSFER_IN ->
+        TxType.BUY
+    TxType.SELL, TxType.REDEMPTION, TxType.SWITCH_OUT, TxType.TRANSFER_OUT ->
+        TxType.SELL
+    else -> null
 }
 
 private fun TxType.canonicalForMatch(): TxType = when (this) {
@@ -544,6 +964,13 @@ data class SkippedEntry(
  * Everything the app needs to commit an import atomically, plus the data
  * required to undo it later. [replacedSnapshots] must be persisted with the
  * commit (they are the pre-import state undo restores).
+ *
+ * [blockers] is the pre-validation verdict (Chavanni common.py:137-181
+ * `commit_blockers` + commit.py:399-470 `prepare_commit`): when it is
+ * non-empty the commit must not execute at all — preview again or answer
+ * the named question first. Blocked rows are also excluded from
+ * [entries], so even a caller that ignores [blockers] cannot insert a
+ * row whose REPLACE target is gone or already claimed.
  */
 data class CommitPlan(
     val commitId: String,
@@ -555,7 +982,37 @@ data class CommitPlan(
     val replacedSnapshots: List<ExistingTransaction>,
     /** Holdings that cannot commit (no quantity / no identity), named. */
     val skippedHoldings: List<Pair<ParsedHolding, String>> = emptyList(),
+    /** Pre-validation blockers; non-empty means do not commit. */
+    val blockers: List<String> = emptyList(),
+    /** Earlier preview rows superseded by a batch-internal REPLACE. */
+    val supersededIndexes: Set<Int> = emptySet(),
 )
+
+/**
+ * Everything still missing or stale before [preview] can commit, in
+ * one list — the transliteration of Chavanni common.py:137-181.
+ * Conflicts never block (their preselected skip settles them,
+ * common.py:146-148); an unanswered partly-settled remainder does
+ * (the depository question, common.py:172-179), as do answers that
+ * name rows the preview does not have, a REPLACE claimed twice for
+ * one ledger row, and a preview whose duplicate/replace targets
+ * have left the ledger since it was built (commit.py:857-902
+ * `_check_duplicate_is_held`, commit.py:1287-1305 replace target
+ * reversed, commit.py:1656-1704 `_check_new_rows_are_still_new`).
+ *
+ * [existing] must be the ledger as it is NOW, not as it was at
+ * preview time; pass the same list the commit will execute
+ * against. An empty list means "not supplied" and disables the
+ * stale-target checks (a REPLACE then still blocks, because its
+ * snapshot cannot be taken).
+ */
+fun commitBlockers(
+    preview: ImportPreview,
+    existing: List<ExistingTransaction> = emptyList(),
+    options: CommitOptions = CommitOptions(),
+): List<String> = buildCommitPlan(
+    preview, existing, options,
+) { "blockers-probe" }.blockers
 
 fun buildCommitPlan(
     preview: ImportPreview,
@@ -566,7 +1023,48 @@ fun buildCommitPlan(
     val entries = mutableListOf<PlannedEntry>()
     val skipped = mutableListOf<SkippedEntry>()
     val replaced = mutableListOf<ExistingTransaction>()
+    val blockers = mutableListOf<String>()
+    val superseded = mutableSetOf<Int>()
+    val replacedExistingIds = mutableSetOf<String>()
     val existingById = existing.associateBy { it.id }
+    val rowsByIndex = preview.transactions.associateBy { it.index }
+    // Candidate ids the preview itself references: a New row matching
+    // one of these is the known extra occurrence, not staleness.
+    // Chavanni commit.py:1668-1672 uses a last_event_id watermark for
+    // this; Homefolio previews carry no watermark, so referenced ids
+    // are the exemption (see stale-New check below).
+    val referencedIds = preview.transactions.mapNotNull { row ->
+        when (val c = row.classification) {
+            is Classification.Duplicate -> c.existingId
+            is Classification.Conflict -> c.existingId
+            else -> null
+        }
+    }.toSet()
+
+    // Answers naming rows that are not in this preview are stale
+    // review state (commit.py:437-456 linked-account change is the
+    // same shape: refuse and preview again, never guess).
+    for (index in options.excludedIndexes.sorted()) {
+        if (index !in rowsByIndex) {
+            blockers += "Review exclusion names row $index, which is not " +
+                "in this preview. Preview the file again."
+        }
+    }
+    for ((index, _) in options.conflictResolutions.toSortedMap()) {
+        val row = rowsByIndex[index]
+        when {
+            row == null -> blockers += "Conflict answer names row $index, " +
+                "which is not in this preview. Preview the file again."
+            row.classification !is Classification.Conflict ->
+                blockers += "Conflict answer names row $index, which is " +
+                    "not a conflict in this preview. Preview the file again."
+        }
+    }
+
+    fun batchTargetIndex(existingId: String): Int? =
+        existingId.removePrefix("batch:").takeIf {
+            existingId.startsWith("batch:")
+        }?.toIntOrNull()
 
     for (row in preview.transactions) {
         if (row.index in options.excludedIndexes) {
@@ -611,6 +1109,53 @@ fun buildCommitPlan(
             )
             continue
         }
+        // Stale-preview revalidation against the current ledger.
+        when (val classification = row.classification) {
+            is Classification.Duplicate -> {
+                val batchIndex = batchTargetIndex(classification.existingId)
+                when {
+                    batchIndex != null && (batchIndex >= row.index ||
+                        batchIndex !in rowsByIndex) -> blockers +=
+                        "Row ${row.index} was a duplicate of batch row " +
+                            "$batchIndex, which is not an earlier row of " +
+                            "this preview. Preview the file again."
+                    batchIndex == null && existing.isNotEmpty() &&
+                        classification.existingId !in existingById ->
+                        blockers += "Row ${row.index} was a duplicate of " +
+                            "a ledger row that is no longer there. " +
+                            "Preview the file again."
+                }
+            }
+            Classification.New -> {
+                if (existing.isNotEmpty()) {
+                    val nowMatches = existing.firstOrNull { candidate ->
+                        candidate.id !in referencedIds &&
+                            dedupEdge(tx, row.index, candidate, 0, DedupConfig()) != null
+                    }
+                    if (nowMatches != null) {
+                        blockers += "Row ${row.index} was new at preview " +
+                            "but now matches a ledger row added since. " +
+                            "Preview the file again so the conflict is shown."
+                        skipped += SkippedEntry(
+                            row.index,
+                            "Stale preview: this row now matches the ledger",
+                        )
+                        continue
+                    }
+                }
+            }
+            is Classification.Settled -> {
+                if (!classification.fullySettled &&
+                    !options.includeSettledRemainder
+                ) {
+                    blockers += "Answer: choose Add or Skip for the " +
+                        "unmatched depository remainder on row " +
+                        "${row.index} (${classification.reason}). " +
+                        "Exclude the row to skip it."
+                }
+            }
+            is Classification.Conflict -> Unit
+        }
         when (val classification = row.classification) {
             Classification.New ->
                 entries += PlannedEntry(row.index, row.transaction, PlannedAction.Insert)
@@ -654,18 +1199,90 @@ fun buildCommitPlan(
                     entries += PlannedEntry(row.index, row.transaction, PlannedAction.Insert)
 
                 ConflictResolution.REPLACE_EXISTING -> {
-                    val snapshot = existingById[classification.existingId]
-                    if (snapshot == null) {
-                        // Batch-internal conflict: nothing in the ledger to
-                        // replace, so this degrades to a plain insert and
-                        // the earlier batch row should be excluded by user.
-                        entries += PlannedEntry(row.index, row.transaction, PlannedAction.Insert)
-                    } else {
-                        replaced += snapshot
-                        entries += PlannedEntry(
-                            row.index, row.transaction,
-                            PlannedAction.Replace(classification.existingId),
-                        )
+                    // REPLACE is one-to-one (commit.py:941-978
+                    // replace_targets/used_targets): one ledger row
+                    // is replaced by at most one statement row, and
+                    // the target the user chose must still be there
+                    // (commit.py:1287-1305). The old code degraded a
+                    // missing target to a plain insert — silently
+                    // keeping both rows — and let two rows replace
+                    // the same ledger row.
+                    val batchIndex = batchTargetIndex(classification.existingId)
+                    when {
+                        batchIndex != null -> {
+                            val earlierEntry = entries.firstOrNull {
+                                it.previewIndex == batchIndex
+                            }
+                            if (batchIndex >= row.index ||
+                                batchIndex !in rowsByIndex ||
+                                earlierEntry == null ||
+                                batchIndex in superseded
+                            ) {
+                                blockers += "Row ${row.index} would replace " +
+                                    "batch row $batchIndex, which will not " +
+                                    "be imported, so there is nothing to " +
+                                    "replace. Preview the file again."
+                                skipped += SkippedEntry(
+                                    row.index,
+                                    "Replace target is not being imported; " +
+                                        "preview the file again",
+                                )
+                            } else {
+                                entries.remove(earlierEntry)
+                                superseded += batchIndex
+                                skipped += SkippedEntry(
+                                    batchIndex,
+                                    "Superseded by row ${row.index} " +
+                                        "(replace within this file)",
+                                )
+                                val earlierAction = earlierEntry.action
+                                if (earlierAction is PlannedAction.Replace) {
+                                    // The superseded row was itself
+                                    // replacing a ledger row; that
+                                    // replacement no longer happens.
+                                    replacedExistingIds -= earlierAction.existingId
+                                    replaced.removeAll {
+                                        it.id == earlierAction.existingId
+                                    }
+                                }
+                                entries += PlannedEntry(
+                                    row.index, row.transaction,
+                                    PlannedAction.Insert,
+                                )
+                            }
+                        }
+                        classification.existingId in replacedExistingIds -> {
+                            blockers += "Rows would replace the same " +
+                                "ledger row twice (row ${row.index} is " +
+                                "the second). Choose skip or keep-both " +
+                                "for one of them."
+                            skipped += SkippedEntry(
+                                row.index,
+                                "Ledger row already replaced by an " +
+                                    "earlier row in this commit",
+                            )
+                        }
+                        else -> {
+                            val snapshot = existingById[classification.existingId]
+                            if (snapshot == null) {
+                                blockers += "Row ${row.index} would replace " +
+                                    "a ledger row that is no longer there " +
+                                    "(changed or deleted after the " +
+                                    "preview). Preview the file again."
+                                skipped += SkippedEntry(
+                                    row.index,
+                                    "Replace target is gone; preview " +
+                                        "the file again",
+                                )
+                            } else {
+                                replacedExistingIds += classification.existingId
+                                replaced += snapshot
+                                entries += PlannedEntry(
+                                    row.index, row.transaction,
+                                    PlannedAction.Replace(classification.existingId),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -678,7 +1295,7 @@ fun buildCommitPlan(
     return CommitPlan(
         commitId = idGenerator.nextId(),
         source = preview.source,
-        fileName = preview.fileName,
+        fileName = sanitizedImportFileName(preview.fileName),
         entries = entries,
         skipped = skipped,
         holdings = committableHoldings,
@@ -693,6 +1310,8 @@ fun buildCommitPlan(
                         "identify this holding in review"
             }
         },
+        blockers = blockers,
+        supersededIndexes = superseded,
     )
 }
 
@@ -715,6 +1334,13 @@ data class UndoToken(
 )
 
 fun undoTokenFor(plan: CommitPlan, insertedIds: List<String>): UndoToken {
+    // A blocked plan must never have executed (prepare_commit
+    // raises before any write, commit.py:459-461); minting an undo
+    // token for one would bless a commit that should not exist.
+    require(plan.blockers.isEmpty()) {
+        "a blocked commit plan cannot produce an undo token: " +
+            plan.blockers.joinToString("; ")
+    }
     require(insertedIds.size == plan.entries.size) {
         "insertedIds (${insertedIds.size}) must align with plan entries (${plan.entries.size})"
     }
@@ -782,7 +1408,12 @@ fun buildUndoPlan(
                 tx.copy(
                     type = reversedType,
                     rawType = "Reversal of ${tx.rawType ?: tx.type}",
-                    externalId = "undo:${token.commitId}:${tx.fingerprint().take(16)}",
+                    // Preview index included: two identical rows
+                    // (genuine twin instalments) share a fingerprint,
+                    // and identical reversal external ids would
+                    // dedup-collide so only one leg ever landed.
+                    externalId = "undo:${token.commitId}:" +
+                        "${entry.previewIndex}:${tx.fingerprint().take(16)}",
                     notes = listOfNotNull(tx.notes, "Undo of import ${token.commitId}")
                         .joinToString("; "),
                     confidence = 1.0,

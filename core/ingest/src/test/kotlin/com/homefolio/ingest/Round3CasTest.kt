@@ -82,7 +82,9 @@ class Round3CasTest {
             """,
         )
         val tx = result.transactions.single()
-        assertEquals(TxType.REDEMPTION, tx.type)
+        // Unmatched reversal stages as non-taxable transfer
+        // (cas_pdf.py:1056-1067), not a taxable redemption.
+        assertEquals(TxType.TRANSFER_OUT, tx.type)
         bd("50.000", tx.quantity)
     }
 

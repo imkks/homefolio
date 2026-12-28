@@ -1,6 +1,7 @@
 package com.homefolio.ingest
 
 import java.math.BigDecimal
+import java.security.MessageDigest
 
 /**
  * Broker / platform CSV parsers. Header spellings are matched tolerantly
@@ -15,17 +16,34 @@ import java.math.BigDecimal
  */
 
 private class RowReader(
-    headers: List<String>,
+    private val headers: List<String>,
     private val row: TabularRow,
     aliases: Map<String, List<String>>,
+    /** Exact-recipe positional field -> column index; wins over aliases. */
+    private val positional: Map<String, Int> = emptyMap(),
 ) {
     private val map = HeaderMap(headers, aliases)
-    fun get(canonical: String): String? = map.value(row.fields, canonical)
-    fun has(canonical: String): Boolean = map.has(canonical)
+    fun get(canonical: String): String? =
+        positional[canonical]?.let { row.fields.getOrNull(it)?.trim()?.ifEmpty { null } }
+            ?: map.value(row.fields, canonical)
+    fun has(canonical: String): Boolean = canonical in positional || map.has(canonical)
+
+    /** Every distinct column whose normalised heading is in [normalized]. */
+    fun columnsMatching(normalized: Set<String>): List<Pair<String, String?>> =
+        headers.indices
+            .filter { normalizeHeader(headers[it]) in normalized }
+            .map { headers[it] to row.fields.getOrNull(it)?.trim()?.ifEmpty { null } }
 }
 
 private fun derivedAmount(quantity: BigDecimal?, price: BigDecimal?): BigDecimal? =
-    if (quantity != null && price != null) quantity.multiply(price) else null
+    // Chavanni quantizes qty x price to paise (zerodha.py:770,
+    // mapped.py:1674; Decimal default rounding is half-even).
+    if (quantity != null && price != null) {
+        quantity.multiply(price)
+            .setScale(2, java.math.RoundingMode.HALF_EVEN)
+    } else {
+        null
+    }
 
 /** In a mutual-fund context BUY/SELL wording means purchase/redemption. */
 private fun mfType(type: TxType?): TxType? = when (type) {
@@ -35,25 +53,15 @@ private fun mfType(type: TxType?): TxType? = when (type) {
 }
 
 private fun isNonExecuted(status: String?): Boolean {
-    // Chavanni status_columns.py: whole-cell vocabulary only. A
-    // substring skip ("cancel" inside free text) dropped real rows;
-    // unknown whole-cell status is a review question (statusWarning),
-    // never a guess. Partially-executed filled qty is a real trade.
-    val value = status?.lowercase()?.trim() ?: return false
-    if (value.isEmpty()) return false
-    if ("partial" in value &&
-        ("execut" in value || "filled" in value)
-    ) {
-        return false
-    }
-    val key = normKey(value)
-    if (key in STATUS_LEAVE_WORDS) return true
-    return key in setOf(
-        "pending", "open", "placed", "orderplaced", "inprogress", "processing",
-        "void", "reversed", "refunded", "chargeback", "bounced",
-        "dishonoured", "dishonored", "notsettled", "settlementfailed",
-        "cancelledrejected",
-    )
+    // Chavanni status_columns.py: whole-cell vocabulary only
+    // (STATUS_LEAVE_WORDS). Words outside the leave/use vocabulary
+    // ("Pending", "Open", "Partially Executed", "Under Review")
+    // are neither skipped nor imported as trades: they are a
+    // status question (statusQuestion), exactly as Chavanni's
+    // mapped/Zerodha readers block on an unknown status word
+    // (mapped.py:403-410, zerodha.py:675-686). The one exception
+    // is a recipe's own status_words (Groww "Pending" = leave_out).
+    return statusWordSuggestion(status) == StatusMeaning.LEAVE_OUT
 }
 
 private val ISIN_SHAPE = Regex("""[A-Z]{2}[A-Z0-9]{9}[0-9]""")
@@ -258,21 +266,117 @@ private fun resolveAmounts(
     else -> Triple(quantity, price, statedAmount ?: derivedAmount(quantity, price))
 }
 
-/** A status we neither recognise as executed nor as closed: never guess. */
-private fun statusWarning(status: String?): String? {
-    val value = status?.lowercase()?.trim()?.ifEmpty { null } ?: return null
-    if (isNonExecuted(value)) return null
-    val known = listOf(
-        "execut", "complet", "success", "filled", "confirm", "allot",
-        "settled", "done", "approved", "paid", "credited", "debited",
-    ).any { it in value }
-    if ("partial" in value && ("execut" in value || "filled" in value)) return null
-    return if (known && "partial" !in value) {
-        null
-    } else {
-        "Order status '${maskPansInText(status.trim()).take(40)}' is not a recognised " +
-            "executed state; row kept for review - verify it actually executed"
+/**
+ * Unknown-status question. Chavanni blocks preview until the user
+ * says whether an unknown status word means use or leave out
+ * (mapped.py:403-410; Zerodha raises ColumnMappingSuggestedError,
+ * zerodha.py:675-686). Homefolio's preview equivalent: the row is
+ * kept unclassified (type null = needs-review, excluded from the
+ * commit plan) with this question as its warning. A substring
+ * "known" list (execut-, confirm-, paid-...) silently imported
+ * statuses Chavanni would ask about, so only the whole-cell
+ * STATUS_USE_WORDS vocabulary (or a recipe status word, passed as
+ * [recipeMeaning]) counts as executed. Blank status imports, as
+ * in Chavanni (empty-status warning is file-level, mapped.py:448-466).
+ */
+private fun statusQuestion(
+    status: String?,
+    recipeMeaning: String? = null,
+): String? {
+    val value = status?.trim()?.ifEmpty { null } ?: return null
+    if (recipeMeaning != null) return null
+    if (statusWordSuggestion(value) != null) return null
+    return "Order status '${maskPansInText(value).take(40)}' is not a recognised " +
+        "executed state; status question: choose whether this status means " +
+        "use these rows or leave these rows out - row kept unclassified " +
+        "for review until answered"
+}
+
+/**
+ * Empty-status warning (mapped.py:448-466, zerodha.py:873-885):
+ * when a status column is filled on some rows and blank on
+ * others, blank rows import but are named. All-blank (or no
+ * status column) is silent.
+ */
+/**
+ * Status in a column the broker aliases do not name: an unlabelled
+ * trailing column, a Remarks column, a repeated/non-Latin heading.
+ * Chavanni detects status over every column, not just a named
+ * Status column (zerodha.py:563-620 detect_status_columns;
+ * mapped reader likewise), so a whole-cell Cancelled/Rejected
+ * there leaves the row out and an unknown/mixed word beside it is
+ * a question. Named status columns stay with [isNonExecuted] /
+ * [statusQuestion]; known broker columns (type, symbol, ...) are
+ * never re-read as status. Multi-section rows (own headers) are
+ * left to the named column only.
+ */
+private class ExtraStatusColumns(
+    data: TabularData,
+    rows: List<TabularRow>,
+    knownHeaders: Set<String>,
+) {
+    private val result = detectStatusColumns(
+        headings = data.headers,
+        rows = rows.filter { it.headers == null }
+            .map { StatusRow(it.lineNumber, it.fields) },
+        knownColumns = data.headers.indices.filter { index ->
+            normalizeHeader(data.headers[index]) in
+                knownHeaders.map(::normalizeHeader).toSet()
+        }.toSet(),
+    )
+    private val columns = result.columns.filter { index ->
+        !looksLikeStatusHeading(data.headers.getOrNull(index))
     }
+    private val mixedByLine = result.issues
+        .filter { issue ->
+            issue.kind == StatusIssueKind.MIXED &&
+                issue.columnIndex in columns
+        }
+        .groupBy { it.line }
+
+    fun leaveOut(row: TabularRow): Boolean =
+        row.headers == null && columns.any { index ->
+            statusWordSuggestion(row.fields.getOrNull(index)) ==
+                StatusMeaning.LEAVE_OUT
+        }
+
+    fun question(row: TabularRow): String? {
+        if (row.headers != null) return null
+        for (index in columns) {
+            val value = row.fields.getOrNull(index)?.trim()
+                ?.ifEmpty { null } ?: continue
+            if (statusWordSuggestion(value) == null) {
+                return "Unlabelled status column ${index + 1} value " +
+                    "'${maskPansInText(value).take(40)}' is not a recognised " +
+                    "executed state; status question: choose whether this " +
+                    "status means use these rows or leave these rows out - " +
+                    "row kept unclassified for review until answered"
+            }
+        }
+        val mixed = mixedByLine[row.lineNumber]?.firstOrNull() ?: return null
+        return "Status-like text '${maskPansInText(mixed.text).take(40)}' in " +
+            "column '${maskPansInText(mixed.columnLabel).take(40)}' is damaged " +
+            "(a status word beside other text); status question: choose " +
+            "whether these rows are used or left out - row kept " +
+            "unclassified for review until answered"
+    }
+}
+
+private fun emptyStatusWarning(
+    data: TabularData,
+    rows: List<TabularRow>,
+    aliases: Map<String, List<String>>,
+): String? {
+    val filled = rows.map { row ->
+        row.lineNumber to
+            !RowReader(row.headers ?: data.headers, row, aliases)
+                .get("status").isNullOrBlank()
+    }
+    if (filled.none { it.second } || filled.all { it.second }) return null
+    val empty = filled.filter { !it.second }.map { it.first }
+    val shown = empty.take(10).joinToString()
+    val more = if (empty.size > 10) " and ${empty.size - 10} more" else ""
+    return "Status is empty on line(s) $shown$more; those rows were imported"
 }
 
 /**
@@ -386,24 +490,339 @@ private fun signatureConfidence(headers: List<String>, signature: List<String>):
     return confidenceFromMatches(matched, signature.size)
 }
 
+/**
+ * Exact ordered-heading broker recipes, transliterated from Chavanni
+ * `recipes/bundled/ *.toml` + `recipes/schema.py:68-84` (normalise only
+ * BOM/line-breaks, preserving case/whitespace; signature is over the
+ * exact ordered headings) and `recipes/store.py:138-144` (match only
+ * on that signature). A reordered/renamed heading is NOT a recipe
+ * match: it falls back to the tolerant alias path. Note TabularData
+ * already trims headings upstream, so leading/trailing-space exactness
+ * cannot be recovered here.
+ */
+private fun normalizeRawHeading(cell: String): String =
+    cell.trimStart('\uFEFF')
+        .replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+
+private data class BrokerRecipe(
+    val id: String,
+    val columns: List<String>,
+    /** Recipe field per column, same length/order as [columns]. */
+    val fields: List<String>,
+    /** Whole-cell status word -> use/leave_out, for the status column. */
+    val statusWords: Map<String, String> = emptyMap(),
+) {
+    fun matches(headers: List<String>): Boolean =
+        headers.map(::normalizeRawHeading) == columns
+
+    /** Canonical Homefolio field -> column index, from recipe fields. */
+    fun positional(): Map<String, Int> {
+        val canonical = mapOf(
+            "name" to "name", "ticker" to "symbol", "isin" to "isin",
+            "type" to "type", "quantity" to "quantity", "price" to "price",
+            "amount" to "amount", "date" to "tradeDate",
+            "transaction_id" to "externalId", "account" to "folio",
+        )
+        val out = mutableMapOf<String, Int>()
+        fields.forEachIndexed { idx, field ->
+            canonical[field]?.let { out[it] = idx }
+            if (field == "transaction_id") out["tradeId"] = idx
+        }
+        return out
+    }
+}
+
+// groww_stocks_order_history.toml:11-49 (columns/fields/date_order dmy/
+// amount_basis before_charges/charges_are_credits false/status_words).
+private val GROWW_RECIPE = BrokerRecipe(
+    id = "groww_stocks_order_history",
+    columns = listOf(
+        "Stock name", "Symbol", "ISIN", "Type", "Quantity", "Value",
+        "Exchange", "Exchange Order Id", "Execution date and time",
+        "Order status",
+    ),
+    fields = listOf(
+        "name", "ticker", "isin", "type", "quantity", "amount",
+        "ignore", "transaction_id", "date", "ignore",
+    ),
+    statusWords = mapOf(
+        "Executed" to "use", "Cancelled" to "leave_out",
+        "Rejected" to "leave_out", "Failed" to "leave_out",
+        "Pending" to "leave_out",
+    ),
+)
+
+// kuvera_mf_trades.toml:11-38 (folio column is the recipe "account").
+private val KUVERA_RECIPE = BrokerRecipe(
+    id = "kuvera_mf_trades",
+    columns = listOf(
+        "Date", "Folio Number", "Name of the Fund", "ISIN", "Order",
+        "Units", "NAV", "Amount (INR)",
+    ),
+    fields = listOf(
+        "date", "account", "name", "isin", "type", "quantity", "price",
+        "amount",
+    ),
+)
+
+// upstox_equity_tradebook.toml:11-44 (Exchange/Segment are recipe
+// "ignore"; Segment is still read here for the F&O allowlist below).
+private val UPSTOX_RECIPE = BrokerRecipe(
+    id = "upstox_equity_tradebook",
+    columns = listOf(
+        "Trade Date", "Trade Time", "Scrip Name", "ISIN", "Exchange",
+        "Segment", "Side", "Quantity", "Price", "Trade Value", "Trade Num",
+    ),
+    fields = listOf(
+        "date", "ignore", "name", "isin", "ignore", "ignore", "type",
+        "quantity", "price", "amount", "transaction_id",
+    ),
+)
+
+/**
+ * Required-header refusal. Chavanni Zerodha raises when the tradebook
+ * header is absent (`parsers/zerodha.py:204-209,525-530`); the mapped
+ * reader refuses without date/identity/price-or-amount/type-source/
+ * quantity (`parsers/mapped.py:234-277`, `recipes/schema.py:340-368`).
+ * A forced broker parser on a file missing those columns must refuse
+ * rather than emit mystery rows read from the wrong columns.
+ * [groups] is label -> canonical alternatives, any one of which counts.
+ */
+private fun requireBrokerHeaders(
+    parserName: String,
+    headers: List<String>,
+    aliases: Map<String, List<String>>,
+    groups: List<Pair<String, List<String>>>,
+) {
+    val map = HeaderMap(headers, aliases)
+    val missing = groups.filter { (_, canonicals) -> canonicals.none { map.has(it) } }
+        .map { it.first }
+    if (missing.isNotEmpty()) {
+        throw CsvException(
+            "$parserName header row not found or incomplete: missing " +
+                "${missing.joinToString()}; refusing to guess columns - " +
+                "export the broker tradebook/report or match columns manually",
+        )
+    }
+}
+
+/**
+ * Delivery-segment allowlist for every broker, from Chavanni
+ * `parsers/zerodha.py:61` ALLOWED_SEGMENTS. A denylist (FO/CDS/MCX…)
+ * let NFO/BFO/CUR/FUTIDX through as equity; anything not allowlisted
+ * is skipped counted. Spelled-out delivery synonyms other brokers
+ * print (Equity/Delivery/CNC/NSE_EQ) normalise onto EQ/MF first.
+ */
+private val ALLOWED_SEGMENTS = setOf("", "EQ", "MF", "SM", "BE", "BZ", "GB", "SLB")
+
+private fun normalizedSegment(raw: String?): String {
+    val value = raw?.trim()?.uppercase().orEmpty()
+        .replace(Regex("""[\s\-]+"""), "_")
+    return when (value) {
+        "EQUITY", "EQUITIES", "DELIVERY", "CNC", "NSE_EQ", "BSE_EQ",
+        "EQ_NSE", "EQ_BSE" -> "EQ"
+        "MUTUAL_FUND", "MUTUALFUND", "MUTUAL_FUNDS" -> "MF"
+        else -> value
+    }
+}
+
+private fun isAllowedSegment(raw: String?): Boolean =
+    normalizedSegment(raw) in ALLOWED_SEGMENTS
+
+/**
+ * Charges aliases summed. Chavanni mapped reader: `fees` is the only
+ * multi-column field (`parsers/mapped_columns.py:44-59,108-125`) and
+ * every fees column plus STT is summed (`parsers/mapped.py:916-938`)
+ * — but there the user maps each column and can leave a total
+ * column unmapped. These auto parsers have no such answer, so a
+ * total charges column beside component columns is a question,
+ * not a guess: summing both double-counts a breakdown, reading
+ * the total alone assumes it includes every component. Charges
+ * stay unknown (null) with a warning until review answers.
+ * Recipes set charges_are_credits=false, so a negative component
+ * is not a credit; an unparseable/negative component makes the
+ * whole charges unknown (null), never a partial sum.
+ */
+private val CHARGE_COMPONENT_HEADERS = setOf(
+    "fee", "fees", "brokerage", "brokeragecharges", "commission",
+    "gst", "cgst", "sgst", "igst", "stamp", "stampduty",
+    "stampdutycharges", "sebi", "sebifees", "turnover",
+    "turnovercharges", "exchangetransactioncharges", "dp", "dpcharges",
+    "cess", "expense", "expenses", "stt", "securitiestransactiontax",
+    "tax", "taxes",
+)
+private val CHARGE_TOTAL_HEADERS = setOf(
+    "charges", "charge", "totalcharges", "chargestotal", "totalfees",
+)
+
+private fun chargesSummed(reader: RowReader, warnings: MutableList<String>): BigDecimal? {
+    val totals = reader.columnsMatching(CHARGE_TOTAL_HEADERS)
+    val components = reader.columnsMatching(CHARGE_COMPONENT_HEADERS)
+    if (totals.isNotEmpty() && components.isNotEmpty()) {
+        warnings += "Both a total charges column " +
+            "(${totals.joinToString { it.first }}) and charge component " +
+            "column(s) (${components.joinToString { it.first }}) are present; " +
+            "charges question: is the total the sum of the components or " +
+            "in addition to them? Charges are unknown (null), not counted " +
+            "twice and not guessed - answer in review"
+        return null
+    }
+    if (totals.size > 1) {
+        warnings += "More than one total charges column " +
+            "(${totals.joinToString { it.first }}); charges are unknown " +
+            "(null) rather than summed or picked - verify in review"
+        return null
+    }
+    val chosen = if (totals.isNotEmpty()) totals else components
+    if (chosen.isEmpty()) return null
+    var sum: BigDecimal? = null
+    for ((heading, raw) in chosen) {
+        if (raw == null) continue
+        val value = chargesValue(raw, warnings)
+        if (value == null) {
+            warnings += "Charges column '$heading' could not be read as a " +
+                "non-negative amount; charges are unknown (null), not a partial sum"
+            return null
+        }
+        sum = (sum ?: BigDecimal.ZERO).add(value)
+    }
+    if (sum != null && chosen.count { it.second != null } > 1) {
+        warnings += "Charges summed from " +
+            chosen.filter { it.second != null }.joinToString { it.first }
+    }
+    return sum
+}
+
+/**
+ * Account identity hash for dedup: Chavanni account_key is
+ * kind:institution:external_id (`ingest/accounts.py:144-147`) and its
+ * dedup key is SHA-256 truncated to 32 hex chars
+ * (`ingest/models.py:98-119`). Homefolio stores only the masked ref
+ * (last 4), which collides across accounts; the hash distinguishes
+ * accounts in intra-file dedup and rawFields without storing the raw
+ * client/folio reference.
+ */
+private fun accountHash(kind: String, institution: String, raw: String?): String? {
+    val external = raw?.trim()?.uppercase()?.ifEmpty { null } ?: return null
+    val payload = "$kind:$institution:$external"
+    return MessageDigest.getInstance("SHA-256")
+        .digest(payload.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }.take(32)
+}
+
+private fun withAccountHash(
+    rawFields: Map<String, String>,
+    hash: String?,
+): Map<String, String> =
+    if (hash == null) rawFields else rawFields + ("account_hash" to hash)
+
+/**
+ * Intra-file trade-id dedup, Zerodha only, from Chavanni
+ * (`parsers/zerodha.py:767-778,895-896`): the key is
+ * (exchange, event_type, instrument, trade_date, trade_id) and a
+ * repeat is dropped even when quantity/price differ — the first
+ * listing wins, there is no corrected-copy exception. Account
+ * hash is added to the key (Homefolio files can carry two
+ * client ids; Chavanni's account is file-level) so the same
+ * trade id in two accounts stays two trades. The mapped/recipe
+ * readers (Groww/Kuvera/Upstox) do NOT dedup by transaction_id:
+ * repeats get occurrence indexes (`parsers/mapped.py:1713-1722`),
+ * so those parsers must not use this class. Only a true trade_id
+ * dedups; order_id partial fills stay.
+ */
+private class TradeIdDedup {
+    private val seen = mutableMapOf<String, ParsedTransaction>()
+    var dropped = 0
+        private set
+    var droppedDiffering = 0
+        private set
+
+    /** True when [tx] repeats a seen trade_id key and must be skipped. */
+    fun isDuplicate(
+        tx: ParsedTransaction,
+        accountHash: String?,
+        exchange: String?,
+    ): Boolean {
+        val externalId = tx.externalId?.trim()?.uppercase()?.ifEmpty { null }
+            ?: return false
+        val key = listOf(
+            accountHash ?: tx.accountMasked ?: tx.instrument.folioMasked ?: "",
+            exchange?.trim()?.uppercase().orEmpty(),
+            tx.type?.name ?: "",
+            tx.instrument.identityKey() ?: "", tx.tradeDate?.toString() ?: "",
+            externalId,
+        ).joinToString("|")
+        val prior = seen[key]
+        if (prior == null) {
+            seen[key] = tx
+            return false
+        }
+        dropped++
+        fun same(a: BigDecimal?, b: BigDecimal?): Boolean =
+            if (a == null || b == null) a == null && b == null
+            else a.compareTo(b) == 0
+        if (!same(prior.quantity, tx.quantity) ||
+            !same(prior.price, tx.price) || !same(prior.amount, tx.amount)
+        ) {
+            droppedDiffering++
+        }
+        return true
+    }
+}
+
+/**
+ * Chronological order, BUY before SELL at the same timestamp, from
+ * Chavanni Zerodha staged sort (`parsers/zerodha.py:822-843`:
+ * date, execution time, BUY-first, file order). Zerodha only:
+ * the mapped/recipe readers preserve file order
+ * (`parsers/mapped.py:1713-1740` appends in row order), so
+ * Groww/Kuvera/Upstox/Generic must not sort. Undated rows stay
+ * last in file order. Execution time is read back from the raw
+ * execution/trade-time field when the export carries one.
+ */
+private fun sortBrokerTransactions(
+    transactions: List<ParsedTransaction>,
+): List<ParsedTransaction> {
+    fun execTime(tx: ParsedTransaction): String =
+        tx.rawFields.entries.firstOrNull { (key, _) ->
+            normalizeHeader(key) in setOf(
+                "orderexecutiontime", "executiondateandtime", "tradetime",
+                "executiontime", "ordertime",
+            )
+        }?.value.orEmpty()
+    fun buyFirst(tx: ParsedTransaction): Int = when (tx.type) {
+        TxType.BUY, TxType.PURCHASE, TxType.SWITCH_IN, TxType.TRANSFER_IN -> 0
+        else -> 1
+    }
+    return transactions.withIndex()
+        .sortedWith(
+            compareBy<IndexedValue<ParsedTransaction>>(
+                { it.value.tradeDate ?: java.time.LocalDate.MAX },
+                { execTime(it.value) },
+                { buyFirst(it.value) },
+                { it.index },
+            ),
+        ).map { it.value }
+}
+
 /** Zerodha Console tradebook (equity/F&O). See README for assumed columns. */
 object ZerodhaTradebookParser : TabularParser, KnownHeaders {
     override val source = SourceKind.ZERODHA_TRADEBOOK
 
     private val aliases = mapOf(
-        "symbol" to listOf("symbol", "trading symbol", "instrument"),
+        "symbol" to listOf("symbol", "trading symbol", "tradingsymbol", "scrip", "stock symbol", "instrument"),
         "isin" to listOf("isin", "isin code"),
-        "tradeDate" to listOf("trade_date", "trade date", "date", "txn date", "transaction date"),
-        "exchange" to listOf("exchange"),
-        "segment" to listOf("segment"),
+        "tradeDate" to listOf("trade_date", "trade date", "date", "txn date", "transaction date", "execution date", "order date"),
+        "exchange" to listOf("exchange", "exch"),
+        "segment" to listOf("segment", "market segment"),
         "series" to listOf("series"),
-        "type" to listOf("trade_type", "trade type", "type", "buy/sell"),
+        "type" to listOf("trade_type", "trade type", "type", "buy/sell", "transaction type", "txn type", "action", "side"),
         "auction" to listOf("auction"),
         "quantity" to listOf("quantity", "qty", "trade_qty", "traded_qty", "units"),
         "price" to listOf("price", "trade price", "avg price", "average price", "rate", "nav", "execution price"),
         "tradeId" to listOf("trade_id", "trade id", "trade_no", "trade number"),
         "orderId" to listOf("order_id", "order id", "order_no", "order number"),
-        "executionTime" to listOf("order_execution_time", "order execution time"),
+        "executionTime" to listOf("order_execution_time", "order execution time", "execution time", "trade time", "order time"),
         "name" to listOf("instrument name", "security name", "company name"),
         "status" to listOf("status", "order status", "order state", "order result"),
         "clientId" to listOf("client_id", "client id", "user_id", "user id"),
@@ -413,7 +832,8 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
     )
 
     override val knownHeaders: Set<String> =
-        aliases.values.flatten().toSet() + setOf("trade_id", "order_execution_time", "auction", "series")
+        aliases.values.flatten().toSet() + CHARGE_COMPONENT_HEADERS + CHARGE_TOTAL_HEADERS +
+            setOf("trade_id", "order_execution_time", "auction", "series")
 
     // Distinctive Zerodha columns only: generic quantity/price/trade-date
     // words also appear in Upstox/Groww exports and must not win detection.
@@ -427,15 +847,28 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
         )
 
     override fun parse(data: TabularData): ParseResult {
+        requireBrokerHeaders(
+            "Zerodha tradebook", data.headers, aliases,
+            listOf(
+                "symbol" to listOf("symbol"),
+                "trade_type" to listOf("type"),
+                "quantity" to listOf("quantity"),
+                "price" to listOf("price"),
+                "trade_date/order_execution_time" to
+                    listOf("tradeDate", "executionTime"),
+            ),
+        )
         val usable = usableRows(data, knownHeaders)
+        val extraStatus = ExtraStatusColumns(data, usable.rows, knownHeaders)
         var skipped = usable.skipped
         var statusSkipped = 0
+        val dedup = TradeIdDedup()
         val segmentSkipped = mutableMapOf<String, Int>()
         val fileWarnings = data.warnings + usable.warnings
         val transactions = mutableListOf<ParsedTransaction>()
         for (row in usable.rows) {
             val r = RowReader(row.headers ?: data.headers, row, aliases)
-            if (isNonExecuted(r.get("status"))) {
+            if (isNonExecuted(r.get("status")) || extraStatus.leaveOut(row)) {
                 skipped++
                 statusSkipped++
                 continue
@@ -443,8 +876,8 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
             // Delivery segments only (Chavanni's allowlist). An F&O/CDS
             // row imported as an equity BUY/SELL corrupts holdings and
             // tax lots; skip it counted and named, never silently.
-            val segment = r.get("segment")?.trim()?.uppercase().orEmpty()
-            if (segment !in setOf("", "EQ", "MF", "SM", "BE", "BZ", "GB", "SLB")) {
+            val segment = normalizedSegment(r.get("segment"))
+            if (segment !in ALLOWED_SEGMENTS) {
                 skipped++
                 segmentSkipped[segment] = (segmentSkipped[segment] ?: 0) + 1
                 continue
@@ -454,12 +887,14 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
             val quantity = quantitySigned?.abs()
             val price = priceValue(r.get("price"), warnings)
             val baseType = mapTxType(r.get("type"))
-            val (type, signWarnings) = applySignConvention(
+            val (signedType, signWarnings) = applySignConvention(
                 if (segment == "MF") mfType(baseType) else baseType,
                 r.get("type"), quantitySigned, null,
             )
             warnings += signWarnings
-            statusWarning(r.get("status"))?.let { warnings += it }
+            val statusQ = statusQuestion(r.get("status")) ?: extraStatus.question(row)
+            statusQ?.let { warnings += it }
+            val type = if (statusQ != null) null else signedType
             val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), warnings)
             if (r.get("auction")?.lowercase() in setOf("true", "yes", "1")) {
                 warnings += "Auction trade"
@@ -469,6 +904,8 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
             dateWarning?.let { warnings += it }
             val (resolvedQty, resolvedPrice, amount) =
                 resolveAmounts(type, null, quantity, price, warnings)
+            val charges = chargesSummed(r, warnings)
+            val hash = accountHash("demat", "Zerodha", r.get("clientId"))
             val notes = listOfNotNull(
                 r.get("exchange")?.let { "Exchange: $it" },
                 r.get("segment")?.let { "Segment: $it" },
@@ -477,7 +914,7 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
                 r.get("strike")?.let { "Strike: $it" },
                 r.get("optionType")?.let { "Option: $it" },
             ).joinToString("; ").ifEmpty { null }
-            transactions += finishRow(
+            val tx = finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
@@ -489,22 +926,52 @@ object ZerodhaTradebookParser : TabularParser, KnownHeaders {
                     quantity = resolvedQty,
                     price = resolvedPrice,
                     amount = amount,
+                    charges = charges,
                     currency = "INR",
                     accountMasked = maskAccountRef(r.get("clientId"))
                         ?: data.preambleAccountMasked,
                     panMasked = data.preamblePanMasked,
                     notes = notes,
                     warnings = warnings,
-                    rawFields = rawFieldMap(row.headers ?: data.headers, row),
+                    rawFields = withAccountHash(
+                        rawFieldMap(row.headers ?: data.headers, row), hash,
+                    ),
                 ),
             )
+            // Only a true trade_id dedups; order_id partial fills stay.
+            // Blank exchange is NSE (zerodha.py:764-778 defaults the
+            // exchange before keying dedup), so a blank-exchange row
+            // and its explicit-NSE twin are one trade, not two.
+            if (r.get("tradeId") != null &&
+                dedup.isDuplicate(tx, hash, r.get("exchange") ?: "NSE")
+            ) {
+                skipped++
+                continue
+            }
+            transactions += tx
         }
         return ParseResult(
             source = source,
-            transactions = transactions,
+            transactions = sortBrokerTransactions(transactions),
             panMasked = data.preamblePanMasked,
             warnings = fileWarnings + listOfNotNull(
-                "Zerodha tradebook carries no charges/taxes; charges are unknown (null), not zero",
+                emptyStatusWarning(data, usable.rows, aliases),
+                if (transactions.any { it.charges == null }) {
+                    "Zerodha tradebook carries no charges/taxes; charges are unknown (null), not zero"
+                } else {
+                    null
+                },
+                if (dedup.dropped > 0) {
+                    "Skipped ${dedup.dropped} duplicate row(s) sharing a trade_id inside the file" +
+                        if (dedup.droppedDiffering > 0) {
+                            " (${dedup.droppedDiffering} with differing quantity/price/amount; " +
+                                "first listing kept - verify in review)"
+                        } else {
+                            ""
+                        }
+                } else {
+                    null
+                },
                 if (statusSkipped > 0) {
                     "$statusSkipped non-executed Zerodha row(s) skipped by status"
                 } else {
@@ -551,12 +1018,16 @@ object GrowwParser : TabularParser, KnownHeaders {
         ),
         "status" to listOf("status", "order status", "order state", "order result"),
         "exchange" to listOf("exchange"),
+        "segment" to listOf("segment", "market segment", "product", "product type"),
+        "account" to listOf("account", "account number", "client id", "client_id", "demat account"),
         "charges" to listOf("charges", "brokerage", "fees"),
     )
 
-    override val knownHeaders: Set<String> = aliases.values.flatten().toSet()
+    override val knownHeaders: Set<String> =
+        aliases.values.flatten().toSet() + CHARGE_COMPONENT_HEADERS + CHARGE_TOTAL_HEADERS
 
     override fun headerConfidence(headers: List<String>): Double {
+        if (GROWW_RECIPE.matches(headers)) return 1.0
         // Groww headers are generic words; cap confidence so a distinctive
         // Zerodha/Upstox/Kuvera signature wins, and let the user force
         // Groww in review when detection is ambiguous.
@@ -575,16 +1046,49 @@ object GrowwParser : TabularParser, KnownHeaders {
     }
 
     override fun parse(data: TabularData): ParseResult {
+        requireBrokerHeaders(
+            "Groww", data.headers, aliases,
+            listOf(
+                "date" to listOf("tradeDate"),
+                "name/ISIN/ticker" to listOf("name", "isin", "symbol"),
+                "quantity" to listOf("quantity", "buyQuantity", "sellQuantity"),
+                "price or amount" to listOf("price", "amount"),
+                "type" to listOf("type", "buyQuantity", "sellQuantity"),
+            ),
+        )
+        val recipe = GROWW_RECIPE.takeIf { it.matches(data.headers) }
         val usable = usableRows(data, knownHeaders)
+        val extraStatus = ExtraStatusColumns(data, usable.rows, knownHeaders)
         var skipped = usable.skipped
         val warnings = (data.warnings + usable.warnings +
-            listOfNotNull(netAmountWarning(data))).toMutableList()
+            listOfNotNull(netAmountWarning(data)) +
+            listOfNotNull(recipe?.let {
+                "Matched exact ordered-heading recipe ${it.id}; " +
+                    "columns read positionally (amount before charges)"
+            })).toMutableList()
         val transactions = mutableListOf<ParsedTransaction>()
         for (row in usable.rows) {
-            val r = RowReader(row.headers ?: data.headers, row, aliases)
-            if (isNonExecuted(r.get("status"))) {
+            val rowRecipe = recipe?.takeIf { row.headers == null }
+            val r = RowReader(
+                row.headers ?: data.headers, row, aliases,
+                rowRecipe?.positional() ?: emptyMap(),
+            )
+            // Recipe status_words (toml:44-49) decide on the fast path;
+            // unknown words are a status question, never a guess.
+            val recipeStatus = rowRecipe?.statusWords?.entries
+                ?.firstOrNull { it.key.equals(r.get("status")?.trim(), true) }?.value
+            if (recipeStatus == "leave_out" ||
+                (rowRecipe == null && isNonExecuted(r.get("status"))) ||
+                extraStatus.leaveOut(row)
+            ) {
                 skipped++
                 warnings += "Line ${row.lineNumber}: skipped non-executed order (status: ${maskPansInText(r.get("status").orEmpty())})"
+                continue
+            }
+            if (!isAllowedSegment(r.get("segment"))) {
+                skipped++
+                warnings += "Line ${row.lineNumber}: skipped non-delivery segment row " +
+                    "(${normalizedSegment(r.get("segment"))}); only EQ/MF/delivery rows are imported - F&O needs its own statement"
                 continue
             }
             // Shape is per section: a file can carry a stock section and
@@ -600,23 +1104,38 @@ object GrowwParser : TabularParser, KnownHeaders {
             val price = priceValue(r.get("price"), rowWarnings)
             val amountSigned = decimalCell(r.get("amount"), rowWarnings)
             val statedAmount = amountSigned?.abs()
-            val mapped = mapTxType(r.get("type"))
+            // Recipe [words] BUY/SELL decide first; other words fall
+            // back to the broker vocabulary (Dividend/Bonus/...) so
+            // the exact-heading fast path never narrows the type
+            // language the alias path accepts. Unknown stays null.
+            val mapped = when (r.get("type")?.trim()?.uppercase()) {
+                "BUY" -> TxType.BUY
+                "SELL" -> TxType.SELL
+                else -> mapTxType(r.get("type"))
+            }
             val baseType = when {
                 mapped != null && isMutualFund -> mfType(mapped)
                 mapped != null -> mapped
                 else -> buySell?.second
             }
-            val (type, signWarnings) = applySignConvention(baseType, r.get("type"), quantitySigned, amountSigned)
+            val (signedType, signWarnings) = applySignConvention(baseType, r.get("type"), quantitySigned, amountSigned)
             rowWarnings += signWarnings
-            statusWarning(r.get("status"))?.let { rowWarnings += it }
+            val statusQ = statusQuestion(r.get("status"), recipeStatus)
+                ?: extraStatus.question(row)
+            statusQ?.let { rowWarnings += it }
+            val type = if (statusQ != null) null else signedType
             amountMismatchWarning(statedAmount, quantity, price)?.let { rowWarnings += it }
             val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
-            val charges = chargesValue(r.get("charges"), rowWarnings)
+            val charges = chargesSummed(r, rowWarnings)
+            val hash = accountHash(
+                if (isMutualFund) "mf_folio" else "demat", "Groww",
+                r.get("folio") ?: r.get("account"),
+            )
             val (tradeDate, dateWarning) = dateCell(r.get("tradeDate"))
             dateWarning?.let { rowWarnings += it }
             val (resolvedQty, resolvedPrice, resolvedAmount) =
                 resolveAmounts(type, statedAmount, quantity, price, rowWarnings)
-            transactions += finishRow(
+            val tx = finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
@@ -635,18 +1154,26 @@ object GrowwParser : TabularParser, KnownHeaders {
                     amount = resolvedAmount,
                     charges = charges,
                     currency = "INR",
-                    accountMasked = data.preambleAccountMasked,
+                    accountMasked = maskAccountRef(r.get("folio") ?: r.get("account"))
+                        ?: data.preambleAccountMasked,
                     panMasked = data.preamblePanMasked,
                     notes = r.get("exchange")?.let { "Exchange: $it" },
                     warnings = rowWarnings,
-                    rawFields = rawFieldMap(row.headers ?: data.headers, row),
+                    rawFields = withAccountHash(
+                        rawFieldMap(row.headers ?: data.headers, row), hash,
+                    ),
                 ),
             )
+            // No trade-id dedup, no sort: mapped/recipe readers keep
+            // file order and occurrence-index repeats (mapped.py).
+            transactions += tx
         }
         return ParseResult(
             source, transactions,
             panMasked = data.preamblePanMasked,
-            warnings = warnings, skippedRows = skipped,
+            warnings = warnings + listOfNotNull(
+                emptyStatusWarning(data, usable.rows, aliases),
+            ), skippedRows = skipped,
         )
     }
 }
@@ -666,33 +1193,65 @@ object KuveraParser : TabularParser, KnownHeaders {
         "tradeDate" to listOf("date", "transaction date", "trade date"),
         "externalId" to listOf("order id", "transaction id", "reference", "reference id"),
         "status" to listOf("status", "order status", "order state", "order result"),
+        "segment" to listOf("segment", "market segment", "product", "product type"),
         "amc" to listOf("amc", "fund house"),
     )
 
-    override val knownHeaders: Set<String> = aliases.values.flatten().toSet()
+    override val knownHeaders: Set<String> =
+        aliases.values.flatten().toSet() + CHARGE_COMPONENT_HEADERS + CHARGE_TOTAL_HEADERS
 
     // Real Kuvera report: Date, Folio Number, Name of the Fund, ISIN,
     // Order, Units, NAV, Amount (INR).
     override fun headerConfidence(headers: List<String>): Double =
-        signatureConfidence(
-            headers,
-            listOf(
-                "folio number", "name of the fund", "order", "units", "nav",
-                "amount (inr)", "scheme name", "transaction type",
-            ),
-        ) * 0.95
+        if (KUVERA_RECIPE.matches(headers)) {
+            1.0
+        } else {
+            signatureConfidence(
+                headers,
+                listOf(
+                    "folio number", "name of the fund", "order", "units", "nav",
+                    "amount (inr)", "scheme name", "transaction type",
+                ),
+            ) * 0.95
+        }
 
     override fun parse(data: TabularData): ParseResult {
+        requireBrokerHeaders(
+            "Kuvera", data.headers, aliases,
+            listOf(
+                "date" to listOf("tradeDate"),
+                "name/ISIN" to listOf("name", "isin"),
+                "quantity" to listOf("quantity"),
+                "price or amount" to listOf("price", "amount"),
+                "type" to listOf("type"),
+            ),
+        )
+        val recipe = KUVERA_RECIPE.takeIf { it.matches(data.headers) }
         val usable = usableRows(data, knownHeaders)
+        val extraStatus = ExtraStatusColumns(data, usable.rows, knownHeaders)
         var skipped = usable.skipped
         val warnings = (data.warnings + usable.warnings +
-            listOfNotNull(netAmountWarning(data))).toMutableList()
+            listOfNotNull(netAmountWarning(data)) +
+            listOfNotNull(recipe?.let {
+                "Matched exact ordered-heading recipe ${it.id}; " +
+                    "columns read positionally (amount before charges)"
+            })).toMutableList()
         val transactions = mutableListOf<ParsedTransaction>()
         for (row in usable.rows) {
-            val r = RowReader(row.headers ?: data.headers, row, aliases)
-            if (isNonExecuted(r.get("status"))) {
+            val rowRecipe = recipe?.takeIf { row.headers == null }
+            val r = RowReader(
+                row.headers ?: data.headers, row, aliases,
+                rowRecipe?.positional() ?: emptyMap(),
+            )
+            if (isNonExecuted(r.get("status")) || extraStatus.leaveOut(row)) {
                 skipped++
                 warnings += "Line ${row.lineNumber}: skipped non-executed transaction (status: ${maskPansInText(r.get("status").orEmpty())})"
+                continue
+            }
+            if (!isAllowedSegment(r.get("segment"))) {
+                skipped++
+                warnings += "Line ${row.lineNumber}: skipped non-delivery segment row " +
+                    "(${normalizedSegment(r.get("segment"))}); only MF/delivery rows are imported - F&O needs its own statement"
                 continue
             }
             val rowWarnings = row.repairWarnings.toMutableList()
@@ -700,18 +1259,32 @@ object KuveraParser : TabularParser, KnownHeaders {
             val quantity = quantitySigned?.abs()
             val price = priceValue(r.get("price"), rowWarnings)
             val amountSigned = decimalCell(r.get("amount"), rowWarnings)
-            val (type, signWarnings) = applySignConvention(
-                mfType(mapTxType(r.get("type"))), r.get("type"), quantitySigned, amountSigned,
+            // Recipe [words] buy/sell decide first; other Order
+            // words fall back to the MF vocabulary (IDCW Payout ->
+            // DIVIDEND, SIP/Purchase/Redemption/Switch) so the
+            // exact-heading fast path never narrows the language.
+            val mappedType = when (r.get("type")?.trim()?.lowercase()) {
+                "buy" -> TxType.BUY
+                "sell" -> TxType.SELL
+                else -> mapTxType(r.get("type"))
+            }
+            val (signedType, signWarnings) = applySignConvention(
+                mfType(mappedType), r.get("type"), quantitySigned, amountSigned,
             )
             rowWarnings += signWarnings
-            statusWarning(r.get("status"))?.let { rowWarnings += it }
+            val statusQ = statusQuestion(r.get("status")) ?: extraStatus.question(row)
+            statusQ?.let { rowWarnings += it }
+            val type = if (statusQ != null) null else signedType
             amountMismatchWarning(amountSigned?.abs(), quantity, price)?.let { rowWarnings += it }
             val isin = cleanIsin(r.get("isin"), rowWarnings)
             val (tradeDate, dateWarning) = dateCell(r.get("tradeDate"))
             dateWarning?.let { rowWarnings += it }
             val (resolvedQty, resolvedPrice, resolvedAmount) =
                 resolveAmounts(type, amountSigned?.abs(), quantity, price, rowWarnings)
-            transactions += finishRow(
+            val charges = chargesSummed(r, rowWarnings)
+            // Recipe fields: Folio Number is the account (toml fields[1]).
+            val hash = accountHash("mf_folio", "Kuvera", r.get("folio"))
+            val tx = finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
@@ -727,19 +1300,26 @@ object KuveraParser : TabularParser, KnownHeaders {
                     quantity = resolvedQty,
                     price = resolvedPrice,
                     amount = resolvedAmount,
+                    charges = charges,
                     currency = "INR",
-                    accountMasked = data.preambleAccountMasked,
+                    accountMasked = maskAccountRef(r.get("folio"))
+                        ?: data.preambleAccountMasked,
                     panMasked = data.preamblePanMasked,
                     notes = r.get("amc")?.let { "AMC: $it" },
                     warnings = rowWarnings,
-                    rawFields = rawFieldMap(row.headers ?: data.headers, row),
+                    rawFields = withAccountHash(
+                        rawFieldMap(row.headers ?: data.headers, row), hash,
+                    ),
                 ),
             )
+            transactions += tx
         }
         return ParseResult(
             source, transactions,
             panMasked = data.preamblePanMasked,
-            warnings = warnings, skippedRows = skipped,
+            warnings = warnings + listOfNotNull(
+                emptyStatusWarning(data, usable.rows, aliases),
+            ), skippedRows = skipped,
         )
     }
 }
@@ -760,42 +1340,70 @@ object UpstoxParser : TabularParser, KnownHeaders {
         "tradeId" to listOf("trade id", "tradeid", "trade num", "trade number", "trade no"),
         "orderId" to listOf("order id", "orderid"),
         "exchange" to listOf("exchange"),
-        "segment" to listOf("segment", "product"),
+        "segment" to listOf("segment", "market segment", "product", "product type"),
         "status" to listOf("status", "order status", "order state", "order result"),
+        "account" to listOf("account", "account number", "client id", "client_id", "ucc"),
+        "tradeTime" to listOf("trade time", "execution time", "order time"),
         "charges" to listOf("charges", "brokerage"),
     )
 
-    override val knownHeaders: Set<String> = aliases.values.flatten().toSet()
+    override val knownHeaders: Set<String> =
+        aliases.values.flatten().toSet() + CHARGE_COMPONENT_HEADERS + CHARGE_TOTAL_HEADERS
 
     // Real Upstox tradebook: Trade Date, Trade Time, Scrip Name, ISIN,
     // Exchange, Segment, Side, Quantity, Price, Trade Value, Trade Num.
     override fun headerConfidence(headers: List<String>): Double =
-        signatureConfidence(
-            headers,
-            listOf(
-                "scrip name", "side", "trade num", "trade value", "trade time",
-                "isin", "quantity", "price",
-            ),
-        ) * 0.95
+        if (UPSTOX_RECIPE.matches(headers)) {
+            1.0
+        } else {
+            signatureConfidence(
+                headers,
+                listOf(
+                    "scrip name", "side", "trade num", "trade value", "trade time",
+                    "isin", "quantity", "price",
+                ),
+            ) * 0.95
+        }
 
     override fun parse(data: TabularData): ParseResult {
+        requireBrokerHeaders(
+            "Upstox", data.headers, aliases,
+            listOf(
+                "date" to listOf("tradeDate"),
+                "name/ISIN/ticker" to listOf("name", "isin", "symbol"),
+                "quantity" to listOf("quantity"),
+                "price or amount" to listOf("price", "amount"),
+                "type" to listOf("type"),
+            ),
+        )
+        val recipe = UPSTOX_RECIPE.takeIf { it.matches(data.headers) }
         val usable = usableRows(data, knownHeaders)
+        val extraStatus = ExtraStatusColumns(data, usable.rows, knownHeaders)
         var skipped = usable.skipped
         val warnings = (data.warnings + usable.warnings +
-            listOfNotNull(netAmountWarning(data))).toMutableList()
+            listOfNotNull(netAmountWarning(data)) +
+            listOfNotNull(recipe?.let {
+                "Matched exact ordered-heading recipe ${it.id}; " +
+                    "columns read positionally (amount before charges)"
+            })).toMutableList()
         val transactions = mutableListOf<ParsedTransaction>()
         for (row in usable.rows) {
-            val r = RowReader(row.headers ?: data.headers, row, aliases)
-            if (isNonExecuted(r.get("status"))) {
+            val rowRecipe = recipe?.takeIf { row.headers == null }
+            val r = RowReader(
+                row.headers ?: data.headers, row, aliases,
+                rowRecipe?.positional() ?: emptyMap(),
+            )
+            if (isNonExecuted(r.get("status")) || extraStatus.leaveOut(row)) {
                 skipped++
                 warnings += "Line ${row.lineNumber}: skipped non-executed order (status: ${maskPansInText(r.get("status").orEmpty())})"
                 continue
             }
-            val segment = r.get("segment")?.trim()?.uppercase().orEmpty()
-            if (segment in setOf("FO", "F&O", "CDS", "MCX", "COM", "CUR", "FUT", "OPT")) {
+            // Allowlist, not the old FO/CDS/MCX denylist: NFO/BFO/CUR/
+            // FUTIDX etc. are non-delivery too (zerodha.py:61).
+            if (!isAllowedSegment(r.get("segment"))) {
                 skipped++
                 warnings += "Line ${row.lineNumber}: skipped non-delivery segment row " +
-                    "($segment); only equity/delivery rows are imported"
+                    "(${normalizedSegment(r.get("segment"))}); only EQ/MF/delivery rows are imported - F&O needs its own statement"
                 continue
             }
             val rowWarnings = row.repairWarnings.toMutableList()
@@ -803,19 +1411,27 @@ object UpstoxParser : TabularParser, KnownHeaders {
             val quantity = quantitySigned?.abs()
             val price = priceValue(r.get("price"), rowWarnings)
             val amountSigned = decimalCell(r.get("amount"), rowWarnings)
-            val (type, signWarnings) = applySignConvention(
-                mapTxType(r.get("type")), r.get("type"), quantitySigned, amountSigned,
+            val mappedType = when (r.get("type")?.trim()?.uppercase()) {
+                "BUY" -> TxType.BUY
+                "SELL" -> TxType.SELL
+                else -> mapTxType(r.get("type"))
+            }
+            val (signedType, signWarnings) = applySignConvention(
+                mappedType, r.get("type"), quantitySigned, amountSigned,
             )
             rowWarnings += signWarnings
-            statusWarning(r.get("status"))?.let { rowWarnings += it }
+            val statusQ = statusQuestion(r.get("status")) ?: extraStatus.question(row)
+            statusQ?.let { rowWarnings += it }
+            val type = if (statusQ != null) null else signedType
             amountMismatchWarning(amountSigned?.abs(), quantity, price)?.let { rowWarnings += it }
             val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
-            val charges = chargesValue(r.get("charges"), rowWarnings)
+            val charges = chargesSummed(r, rowWarnings)
+            val hash = accountHash("demat", "Upstox", r.get("account"))
             val (tradeDate, dateWarning) = dateCell(r.get("tradeDate"))
             dateWarning?.let { rowWarnings += it }
             val (resolvedQty, resolvedPrice, resolvedAmount) =
                 resolveAmounts(type, amountSigned?.abs(), quantity, price, rowWarnings)
-            transactions += finishRow(
+            val tx = finishRow(
                 ParsedTransaction(
                     source = source,
                     sourceRow = row.lineNumber,
@@ -833,21 +1449,27 @@ object UpstoxParser : TabularParser, KnownHeaders {
                     amount = resolvedAmount,
                     charges = charges,
                     currency = "INR",
-                    accountMasked = data.preambleAccountMasked,
+                    accountMasked = maskAccountRef(r.get("account"))
+                        ?: data.preambleAccountMasked,
                     panMasked = data.preamblePanMasked,
                     warnings = rowWarnings,
                     notes = listOfNotNull(
                         r.get("exchange")?.let { "Exchange: $it" },
                         r.get("segment")?.let { "Segment: $it" },
                     ).joinToString("; ").ifEmpty { null },
-                    rawFields = rawFieldMap(row.headers ?: data.headers, row),
+                    rawFields = withAccountHash(
+                        rawFieldMap(row.headers ?: data.headers, row), hash,
+                    ),
                 ),
             )
+            transactions += tx
         }
         return ParseResult(
             source, transactions,
             panMasked = data.preamblePanMasked,
-            warnings = warnings, skippedRows = skipped,
+            warnings = warnings + listOfNotNull(
+                emptyStatusWarning(data, usable.rows, aliases),
+            ), skippedRows = skipped,
         )
     }
 }
@@ -875,7 +1497,10 @@ object GenericCsvParser : TabularParser, KnownHeaders {
         "quantity" to listOf("quantity", "qty", "units", "shares"),
         "price" to listOf("price", "nav", "nav (inr)", "rate", "unit price", "avg price", "average price"),
         "amount" to listOf("amount", "amount (inr)", "total amount", "value", "total", "consideration"),
-        "charges" to listOf("charges", "fees", "brokerage", "taxes"),
+        // Charges are read by chargesSummed (every component column
+        // summed, total+components questioned), not a first-alias
+        // pick; the alias only documents the canonical column.
+        "charges" to listOf("charges"),
         "currency" to listOf("currency", "ccy"),
         "folio" to listOf("folio", "folio number", "folio no"),
         "account" to listOf("account", "account number", "demat account", "client id"),
@@ -885,7 +1510,8 @@ object GenericCsvParser : TabularParser, KnownHeaders {
         "pan" to listOf("pan"),
     )
 
-    override val knownHeaders: Set<String> = aliases.values.flatten().toSet()
+    override val knownHeaders: Set<String> =
+        aliases.values.flatten().toSet() + CHARGE_COMPONENT_HEADERS + CHARGE_TOTAL_HEADERS
 
     override fun headerConfidence(headers: List<String>): Double =
         signatureConfidence(headers, listOf("date", "type", "symbol", "isin", "quantity", "price", "amount")) * 0.6
@@ -895,6 +1521,7 @@ object GenericCsvParser : TabularParser, KnownHeaders {
         val pansSeen = linkedSetOf<String>()
         data.preamblePanMasked?.let { pansSeen += it }
         val usable = usableRows(data, knownHeaders)
+        val extraStatus = ExtraStatusColumns(data, usable.rows, knownHeaders)
         var skipped = usable.skipped
         val fileWarnings = (data.warnings + usable.warnings).toMutableList()
         val transactions = mutableListOf<ParsedTransaction>()
@@ -903,7 +1530,7 @@ object GenericCsvParser : TabularParser, KnownHeaders {
             val rowPan = maskPan(r.get("pan")) ?: data.preamblePanMasked
             if (panMasked == null) panMasked = rowPan
             rowPan?.let { pansSeen += it }
-            if (isNonExecuted(r.get("status"))) {
+            if (isNonExecuted(r.get("status")) || extraStatus.leaveOut(row)) {
                 skipped++
                 fileWarnings += "Line ${row.lineNumber}: skipped non-executed row " +
                     "(status: ${maskPansInText(r.get("status").orEmpty())})"
@@ -927,14 +1554,16 @@ object GenericCsvParser : TabularParser, KnownHeaders {
                 mapped != null -> mapped
                 else -> buySell?.second
             }
-            val (type, signWarnings) = applySignConvention(
+            val (signedType, signWarnings) = applySignConvention(
                 baseType, r.get("type"), quantitySigned, amountSigned,
             )
             rowWarnings += signWarnings
-            statusWarning(r.get("status"))?.let { rowWarnings += it }
+            val statusQ = statusQuestion(r.get("status")) ?: extraStatus.question(row)
+            statusQ?.let { rowWarnings += it }
+            val type = if (statusQ != null) null else signedType
             amountMismatchWarning(amountSigned?.abs(), quantity, price)?.let { rowWarnings += it }
             val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
-            val charges = chargesValue(r.get("charges"), rowWarnings)
+            val charges = chargesSummed(r, rowWarnings)
             val (tradeDate, dateWarning) = dateCell(r.get("tradeDate"))
             dateWarning?.let { rowWarnings += it }
             val (resolvedQty, resolvedPrice, resolvedAmount) =
@@ -972,7 +1601,9 @@ object GenericCsvParser : TabularParser, KnownHeaders {
             source = source,
             transactions = transactions,
             panMasked = panMasked,
-            warnings = fileWarnings + if (pansSeen.size > 1) {
+            warnings = fileWarnings + listOfNotNull(
+                emptyStatusWarning(data, usable.rows, aliases),
+            ) + if (pansSeen.size > 1) {
                 listOf(
                     "File contains ${pansSeen.size} PANs (${pansSeen.joinToString()}); " +
                         "each row keeps its own masked PAN - verify holder attribution in review",
@@ -986,6 +1617,11 @@ object GenericCsvParser : TabularParser, KnownHeaders {
 }
 
 /**
+ * Depository tabular statements that are NOT CDSL CSV: XLSX exports
+ * and NSDL/other shapes. CDSL UDiFF/Easi CSV bytes route to the
+ * literal port in DepositoryParity.kt (parseCdslCsvLiteral,
+ * cdsl_dpc9.py:763-1237) before this reader is consulted.
+ *
  * Depository (CDSL Easi/Easiest, NSDL IDeAS-style) tabular statements:
  * transaction-cum-holding CSV/XLSX, in both the legacy column names and
  * the ISO-tag UDiFF names (cross-checked against the Chavanni CDSL CSV
@@ -1511,13 +2147,19 @@ object DepositoryTabularParser : TabularParser, KnownHeaders {
             periodEnd = periodEnd,
             warnings = warnings.map(::maskPansInText).distinct(),
             skippedRows = skipped,
-        )
+        ).withCanonicalDepositoryMasks()
     }
 }
 
 /** CDSL Easi DPC9 files are tilde-delimited line-typed records, not CSV. */
 internal fun looksLikeDpc9(bytes: ByteArray): Boolean {
+    // cdsl_dpc9.py:1268-1273 detect_dpc9: file starts with 01~ after
+    // BOM/whitespace. Homefolio superset: a majority of typed records
+    // also counts, for exports with a covering header line.
     val text = bytes.toString(Charsets.UTF_8)
+    if (text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("01~")) {
+        return true
+    }
     val lines = text.lineSequence().filter { it.isNotBlank() }.take(50).toList()
     if (lines.isEmpty()) return false
     val typed = lines.count { Regex("""^(01|02|03|04|05|07)~""").containsMatchIn(it.trim()) }
@@ -1525,375 +2167,11 @@ internal fun looksLikeDpc9(bytes: ByteArray): Boolean {
 }
 
 /**
- * Parse a DPC9 statement (record layout cross-checked against Chavanni):
- * 01 account header (BO id / PAN / statement date), 02 share line
- * (ISIN + name for following rows), 04 transaction
- * (date ~ particulars ~ C/D ~ quantity ~ balance) or short holding row,
- * 05 transaction (ISIN ~ name ~ Dr/Cr ~ date ~ quantity ~ price),
- * 07 holding row. Unknown/unparseable records are counted and warned,
- * never silently dropped. Prices are kept as stated; transfer amounts
- * are not derived from them.
+ * Literal transliteration of Chavanni parse_cdsl_dpc9
+ * (cdsl_dpc9.py:272-560) in DepositoryParity.kt, incl. the
+ * truncation guard and per-BO maps. The previous heuristic reader
+ * guessed hybrid shapes Chavanni rejects (rows ending in their
+ * quantity, <9-field hybrid rows).
  */
-internal fun parseDepositoryDpc9(bytes: ByteArray): ParseResult {
-    val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
-    val warnings = mutableListOf<String>()
-    val transactions = mutableListOf<ParsedTransaction>()
-    val holdings = mutableListOf<ParsedHolding>()
-    var accountMasked: String? = null
-    var panMasked: String? = null
-    val pansSeen = linkedSetOf<String>()
-    var stmtDate: java.time.LocalDate? = null
-    var currentIsin: String? = null
-    var currentName: String? = null
-    var shareLineBad = false
-    var skipped = 0
-    var periodStart: java.time.LocalDate? = null
-
-    fun recordTx(
-        lineNumber: Int,
-        isin: String?,
-        name: String?,
-        direction: TxType?,
-        narration: String?,
-        date: java.time.LocalDate?,
-        quantity: BigDecimal?,
-        price: BigDecimal?,
-        rawParts: List<String>,
-    ) {
-        val rowWarnings = mutableListOf<String>()
-        val lower = narration?.lowercase().orEmpty()
-        val encumbrance = listOf("pledge", "unpledge", "earmark", "freeze", "unfreeze")
-            .any { it in lower }
-        val specific = mapTxType(narration)
-        val type = when {
-            encumbrance -> {
-                rowWarnings += "Pledge/earmark/freeze row: ownership does not " +
-                    "change; classify manually or exclude"
-                null
-            }
-            specific in setOf(
-                TxType.CORPORATE_ACTION, TxType.DIVIDEND,
-                TxType.INTEREST, TxType.CHARGE,
-            ) -> specific
-            else -> direction
-        }
-        if (date != null && (periodStart == null || date < periodStart)) periodStart = date
-        var signedQuantity = quantity
-        if (signedQuantity != null && signedQuantity.signum() < 0) {
-            rowWarnings += "Negative quantity read as its magnitude; direction " +
-                "taken from the Debit/Credit marker"
-            signedQuantity = signedQuantity.abs()
-        }
-        var signedPrice = price
-        if (signedPrice != null && signedPrice.signum() < 0) {
-            rowWarnings += "Negative price cell treated as unknown; verify price in review"
-            signedPrice = null
-        }
-        val (resolvedQty, resolvedPrice, resolvedAmount) =
-            resolveAmounts(type, null, signedQuantity, signedPrice, rowWarnings)
-        transactions += finishRow(
-            ParsedTransaction(
-                source = SourceKind.CDSL_CAS,
-                sourceRow = lineNumber,
-                instrument = InstrumentRef(isin = isin, name = name?.let(::maskPansInText)),
-                type = type,
-                rawType = narration,
-                tradeDate = date,
-                quantity = resolvedQty,
-                price = resolvedPrice,
-                amount = resolvedAmount,
-                currency = "INR",
-                accountMasked = accountMasked,
-                panMasked = panMasked,
-                confidence = if (type != null && isin != null) 0.85 else 0.5,
-                notes = narration?.let { "Narration: ${maskPansInText(it)}" },
-                warnings = rowWarnings,
-                rawFields = sanitizeRawFields(
-                    rawParts.mapIndexed { i, part -> "field${i + 1}" to part }.toMap(),
-                ),
-            ),
-        )
-    }
-
-    for ((index, rawLine) in text.lines().withIndex()) {
-        val line = rawLine.trim()
-        if (line.isEmpty()) continue
-        val lineNumber = index + 1
-        val parts = line.split("~").map { it.trim() }
-        when (parts[0]) {
-            "01" -> {
-                currentIsin = null
-                currentName = null
-                shareLineBad = false
-                for (part in parts.drop(1)) {
-                    when {
-                        Regex("""\d{16}""").matches(part) ||
-                            Regex("""(?i)IN\d{14}""").matches(part) ->
-                            accountMasked = maskAccountRef(part)
-                        maskPan(part) != null -> {
-                            panMasked = maskPan(part)
-                            panMasked?.let { pansSeen += it }
-                        }
-                        else -> dateCell(part).first?.let { stmtDate = it }
-                    }
-                }
-            }
-            "02", "03" -> {
-                for (part in parts.drop(1)) {
-                    if (Regex("""\d{16}""").matches(part)) {
-                        accountMasked = maskAccountRef(part)
-                    } else if (maskPan(part) != null) {
-                        panMasked = maskPan(part)
-                        panMasked?.let { pansSeen += it }
-                    }
-                }
-                if (parts[0] == "02") {
-                    val isinIndex = parts.indexOfFirst {
-                        Regex("""(?i)IN[A-Z0-9]{10}""").matches(it)
-                    }
-                    if (isinIndex >= 0) {
-                        currentIsin = parts[isinIndex].uppercase()
-                        currentName = parts.getOrNull(isinIndex + 1)
-                            ?.ifEmpty { null } ?: currentIsin
-                        shareLineBad = false
-                    } else {
-                        currentIsin = null
-                        currentName = null
-                        shareLineBad = true
-                    }
-                }
-            }
-            "04" -> {
-                val isinInRow = parts.indexOfFirst {
-                    Regex("""(?i)IN[A-Z0-9]{10}""").matches(it)
-                }
-                val directionInRow = parts.any {
-                    it.uppercase() in setOf("CR", "DR", "CREDIT", "DEBIT", "C", "D", "IN", "OUT")
-                }
-                when {
-                    parts.size in 5..7 && isinInRow == 1 && !directionInRow &&
-                        parseDecimal(parts[3]) != null -> {
-                        // Short holding row: 04~ISIN~name~units~value[~date].
-                        // A direction token means transaction shape
-                        // (04~ISIN~name~CR~date~qty), never a holding.
-                        val unitsSigned = parseDecimal(parts[3])
-                        val units = unitsSigned?.takeIf { it.signum() >= 0 }
-                        if (unitsSigned == null) {
-                            skipped++
-                            warnings += "Line $lineNumber: DPC9 holding row with " +
-                                "unreadable units not imported"
-                        } else {
-                            holdings += finishHolding(ParsedHolding(
-                                source = SourceKind.CDSL_CAS,
-                                sourceRow = lineNumber,
-                                instrument = InstrumentRef(
-                                    isin = parts[1].uppercase(),
-                                    name = parts[2].ifEmpty { null }?.let(::maskPansInText),
-                                ),
-                                quantity = units,
-                                currentValue = parseDecimal(parts[4])
-                                    ?.takeIf { it.signum() >= 0 },
-                                asOfDate = parts.getOrNull(5)?.let { dateCell(it).first }
-                                    ?: stmtDate,
-                                accountMasked = accountMasked,
-                                panMasked = panMasked,
-                                confidence = 0.85,
-                                warnings = listOfNotNull(
-                                    if (unitsSigned.signum() < 0) {
-                                        "Negative holdings quantity treated as unknown; verify in review"
-                                    } else {
-                                        null
-                                    },
-                                    if ((parseDecimal(parts[4])?.signum() ?: 0) < 0) {
-                                        "Negative holdings value treated as unknown; verify in review"
-                                    } else {
-                                        null
-                                    },
-                                ),
-                                rawFields = sanitizeRawFields(
-                                    parts.mapIndexed { i, part -> "field${i + 1}" to part }.toMap(),
-                                ),
-                            ))
-                        }
-                    }
-                    isinInRow >= 0 -> {
-                        // Hybrid transaction row carrying its own ISIN.
-                        val directionToken = parts.firstOrNull {
-                            it.uppercase() in setOf("CR", "DR", "CREDIT", "DEBIT", "C", "D", "IN", "OUT")
-                        }?.uppercase()
-                        val date = parts.firstNotNullOfOrNull { dateCell(it).first }
-                        // Dates (ddMMyyyy/yyyyMMdd) and long ids are
-                        // decimal-shaped but are not quantity/price.
-                        val numbers = parts.filterIndexed { i, part ->
-                            i != 0 && i != isinInRow && parseDecimal(part) != null &&
-                                !Regex("""\d{16}""").matches(part) &&
-                                !(Regex("""\d{8}""").matches(part) &&
-                                    dateCell(part).first != null)
-                        }.mapNotNull { parseDecimal(it) }
-                        val quantity = when {
-                            numbers.size >= 3 -> numbers[1]
-                            numbers.isNotEmpty() -> numbers[0]
-                            else -> null
-                        }
-                        if (directionToken == null || date == null || quantity == null) {
-                            skipped++
-                            warnings += "Line $lineNumber: unparseable DPC9 transaction " +
-                                "row not imported"
-                        } else {
-                            val name = parts.getOrNull(isinInRow + 1)
-                                ?.takeIf { parseDecimal(it) == null } ?: currentName
-                            val narration = parts.drop(isinInRow + 2)
-                                .filter { it.isNotEmpty() && parseDecimal(it) == null && it != name }
-                                .joinToString(" ").ifEmpty { null }
-                            recordTx(
-                                lineNumber, parts[isinInRow].uppercase(), name,
-                                if (directionToken in setOf("CR", "CREDIT", "C", "IN")) {
-                                    TxType.TRANSFER_IN
-                                } else {
-                                    TxType.TRANSFER_OUT
-                                },
-                                narration, date, quantity,
-                                if (numbers.size >= 3) numbers.getOrNull(2) else numbers.getOrNull(1),
-                                parts,
-                            )
-                        }
-                    }
-                    currentIsin != null && !shareLineBad && parts.size >= 6 -> {
-                        // Documented positional row:
-                        // 04~date~particulars~C/D~quantity~balance~ids
-                        val date = dateCell(parts[1]).first
-                        val directionToken = parts[3].uppercase()
-                        val quantity = parseDecimal(parts[4])
-                        val balance = parseDecimal(parts[5])
-                        if (date == null || quantity == null || quantity.signum() == 0 ||
-                            balance == null ||
-                            directionToken !in setOf("CR", "DR", "CREDIT", "DEBIT", "C", "D", "IN", "OUT", "BUY", "SELL")
-                        ) {
-                            skipped++
-                            warnings += "Line $lineNumber: unparseable DPC9 transaction " +
-                                "row not imported"
-                        } else {
-                            recordTx(
-                                lineNumber, currentIsin, currentName,
-                                if (directionToken in setOf("CR", "CREDIT", "C", "IN", "BUY")) {
-                                    TxType.TRANSFER_IN
-                                } else {
-                                    TxType.TRANSFER_OUT
-                                },
-                                parts[2].ifEmpty { null }, date, quantity, null, parts,
-                            )
-                        }
-                    }
-                    else -> {
-                        skipped++
-                        warnings += "Line $lineNumber: DPC9 transaction row not imported " +
-                            "(its share line could not be read)"
-                    }
-                }
-            }
-            "05" -> {
-                if (parts.size >= 7 && Regex("""(?i)IN[A-Z0-9]{10}""").matches(parts[1]) &&
-                    parts[3].uppercase() in setOf("CR", "DR", "IN", "OUT", "C", "D", "BUY", "SELL")
-                ) {
-                    val date = dateCell(parts[4]).first
-                    val quantity = parseDecimal(parts[5])
-                    if (date == null || quantity == null || quantity.signum() == 0) {
-                        skipped++
-                        warnings += "Line $lineNumber: malformed DPC9 transaction row not imported"
-                    } else {
-                        recordTx(
-                            lineNumber, parts[1].uppercase(),
-                            parts[2].ifEmpty { null },
-                            if (parts[3].uppercase() in setOf("CR", "IN", "C", "BUY")) {
-                                TxType.TRANSFER_IN
-                            } else {
-                                TxType.TRANSFER_OUT
-                            },
-                            parts.drop(7).filter {
-                                it.isNotEmpty() && parseDecimal(it) == null
-                            }.joinToString(" ").ifEmpty { null },
-                            date, quantity, parseDecimal(parts[6]), parts,
-                        )
-                    }
-                } else {
-                    skipped++
-                    warnings += "Line $lineNumber: unparseable DPC9 transaction row not imported"
-                }
-            }
-            "07" -> {
-                val isinIndex = parts.indexOfFirst {
-                    Regex("""(?i)IN[A-Z0-9]{10}""").matches(it)
-                }
-                val numbers = parts.filterIndexed { i, part ->
-                    i != 0 && i != isinIndex && parseDecimal(part) != null &&
-                        !Regex("""\d{16}|\d{8}""").matches(part)
-                }.mapNotNull { parseDecimal(it) }
-                if (isinIndex < 0 || numbers.isEmpty()) {
-                    skipped++
-                    warnings += "Line $lineNumber: incomplete DPC9 holding row not imported"
-                } else {
-                    val name = parts.filterIndexed { i, part ->
-                        i != 0 && i != isinIndex && part.isNotEmpty() &&
-                            parseDecimal(part) == null && maskPan(part) == null
-                    }.maxByOrNull { it.length }
-                    holdings += finishHolding(ParsedHolding(
-                        source = SourceKind.CDSL_CAS,
-                        sourceRow = lineNumber,
-                        instrument = InstrumentRef(
-                            isin = parts[isinIndex].uppercase(),
-                            name = name?.let(::maskPansInText),
-                        ),
-                        quantity = numbers[0].takeIf { it.signum() >= 0 },
-                        currentValue = numbers.getOrNull(1)
-                            ?.takeIf { it.signum() >= 0 },
-                        asOfDate = stmtDate,
-                        accountMasked = accountMasked,
-                        panMasked = panMasked,
-                        confidence = 0.85,
-                        warnings = listOfNotNull(
-                            if (numbers[0].signum() < 0) {
-                                "Negative holdings quantity treated as unknown; verify in review"
-                            } else {
-                                null
-                            },
-                            if ((numbers.getOrNull(1)?.signum() ?: 0) < 0) {
-                                "Negative holdings value treated as unknown; verify in review"
-                            } else {
-                                null
-                            },
-                        ),
-                        rawFields = sanitizeRawFields(
-                            parts.mapIndexed { i, part -> "field${i + 1}" to part }.toMap(),
-                        ),
-                    ))
-                }
-            }
-            else -> {
-                skipped++
-                warnings += "Line $lineNumber: unknown DPC9 record type " +
-                    "'${maskPansInText(parts[0]).take(10)}' skipped"
-            }
-        }
-    }
-    if (transactions.isNotEmpty()) {
-        warnings += "Depository statement rows carry quantities without execution " +
-            "prices; cost basis is unknown unless a broker tradebook matches them"
-    }
-    if (pansSeen.size > 1) {
-        warnings += "File contains ${pansSeen.size} PANs (${pansSeen.joinToString()}); " +
-            "verify holder attribution in review"
-    }
-    if (transactions.isEmpty() && holdings.isEmpty()) {
-        warnings += "No DPC9 holdings/transaction rows recognised"
-    }
-    return ParseResult(
-        source = SourceKind.CDSL_CAS,
-        transactions = transactions,
-        holdings = holdings,
-        panMasked = pansSeen.firstOrNull(),
-        periodStart = periodStart,
-        periodEnd = stmtDate,
-        warnings = warnings.map(::maskPansInText).distinct(),
-        skippedRows = skipped,
-    )
-}
+internal fun parseDepositoryDpc9(bytes: ByteArray): ParseResult =
+    parseCdslDpc9Literal(bytes)

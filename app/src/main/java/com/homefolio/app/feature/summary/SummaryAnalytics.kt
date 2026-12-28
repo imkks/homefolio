@@ -184,6 +184,13 @@ internal fun performanceCaption(perf: SummaryAnalytics?, consentGranted: Boolean
             "${twr.unavailableReason ?: "not enough stored price history"}. " +
             "History builds as prices are stored."
     }
+    if (twr.undatedExcludedCount > 0) {
+        lines += "Excludes ${twr.undatedExcludedCount} undated " +
+            "holding(s) that cannot be placed in this window."
+    }
+    twr.oldestBoundaryPriceDate?.let { oldest ->
+        lines += "Oldest price used at a window boundary: ${oldest.captionDate()}."
+    }
     if (twr.excludedUnpricedCount > 0) {
         lines += "Excludes ${twr.excludedUnpricedCount} holding" +
             (if (twr.excludedUnpricedCount == 1) "" else "s") +

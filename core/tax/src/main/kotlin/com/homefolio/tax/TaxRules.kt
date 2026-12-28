@@ -97,10 +97,35 @@ object TaxRulesCatalog {
         AssetClass.DEBT_MF_SPECIFIED to residualMf, // only used for pre-1-Apr-2023 units
         AssetClass.MF_OTHER to residualMf,
         AssetClass.GOLD_PHYSICAL to other,
+        AssetClass.MARKET_LINKED_DEBENTURE to other, // deemed short regardless
+        AssetClass.UNLISTED_BOND_DEBENTURE to other, // deemed short from 23 Jul 2024
+        AssetClass.MANUAL_TAX_REVIEW to other,
         AssetClass.OTHER_CAPITAL_ASSET to other,
     )
 
     val versions: List<TaxRules> = listOf(
+        TaxRules(
+            // FY 2017-18: long-term STT-paid equity/equity-fund gains
+            // exempt under old s.10(38) (classifier special-cases them,
+            // losses included: not set off or carried forward).
+            effectiveFrom = LocalDate.of(2017, 4, 1),
+            effectiveTo = LocalDate.of(2018, 3, 31),
+            label = "FY 2017-18 (s.10(38) exemption; 1961 Act)",
+            equityStcgRate = BigDecimal("0.15"),
+            equityLtcgRate = BigDecimal.ZERO,
+            equityLtcgExemptionPerFy = BigDecimal.ZERO,
+            otherLtcgRate = BigDecimal("0.20"),
+            otherLtcgIndexationAvailable = true,
+            longTermThresholdMonths = thresholds(
+                businessTrust = 36, listedBond = 12, listedOther = 36,
+                residualMf = 36, other = 36,
+            ),
+            specifiedMfDefinition = SpecifiedMfDefinition.EQUITY_NOT_MORE_THAN_35_PCT,
+            notes = listOf(
+                "Long-term equity gains exempt under s.10(38); such losses are not set off.",
+                "Sales before 1 Apr 2017 are outside the checked rule table (not verified).",
+            ),
+        ),
         TaxRules(
             effectiveFrom = LocalDate.of(2018, 4, 1),
             effectiveTo = LocalDate.of(2024, 7, 22),

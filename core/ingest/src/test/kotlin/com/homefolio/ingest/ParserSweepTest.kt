@@ -133,7 +133,7 @@ class ParserSweepTest {
     }
 
     @Test
-    fun `open and placed orders skip but partially executed imports`() {
+    fun `unknown status words are questions not skips or trades`() {
         val csv = """
             Stock Name,Symbol,ISIN,Order Type,Quantity,Price,Amount,Date,Order Id,Status,Exchange
             Reliance Industries,RELIANCE,INE002A01018,Buy,10,2500.50,25005.00,01-04-2024,GW1,Open,NSE
@@ -141,9 +141,17 @@ class ParserSweepTest {
             Infosys,INFY,INE009A01021,Buy,20,1500.25,30005.00,03-04-2024,GW3,Order Placed,NSE
         """.trimIndent()
         val result = TabularParsers.parseCsv(csv.toByteArray(), forced = GrowwParser)
-        assertEquals(1, result.transactions.size)
-        assertEquals("TCS", result.transactions.single().instrument.symbol)
-        assertEquals(2, result.skippedRows)
+        // Open / Partially Executed / Order Placed are outside
+        // Chavanni's leave/use vocabulary: all three stay as
+        // unclassified needs-review rows with a status question.
+        assertEquals(3, result.transactions.size)
+        assertEquals(0, result.skippedRows)
+        assertTrue(result.transactions.all { it.type == null })
+        assertTrue(
+            result.transactions.all { tx ->
+                tx.warnings.any { "status question" in it }
+            },
+        )
     }
 
     @Test
@@ -215,11 +223,11 @@ class ParserSweepTest {
             NAV on 31-Mar-2024: INR 120.5000 Valuation: INR 0.00
         """.trimIndent()
         val result = MutualFundCasParser.parse(text)
-        assertEquals(2, result.transactions.size)
-        assertEquals(TxType.PURCHASE, result.transactions[0].type)
-        assertEquals(TxType.REDEMPTION, result.transactions[1].type)
-        assertTrue(result.transactions[1].warnings.any { "opposite leg" in it })
-        assertEquals(1, result.skippedRows)
+        // Staged reversal matching (cas_pdf.py:1018-1068): the exact
+        // reversal cancels both legs, neither is a taxable trade.
+        assertEquals(0, result.transactions.size)
+        assertTrue(result.warnings.any { "Matched and cancelled" in it })
+        assertEquals(3, result.skippedRows)
         assertTrue(result.warnings.any { "administrative row skipped" in it })
     }
 

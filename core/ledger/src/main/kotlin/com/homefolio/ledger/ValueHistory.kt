@@ -67,6 +67,12 @@ data class ValuePoint(
     val unpricedHoldingCount: Int,
     /** Oldest price observation used; null when [knownValue] is null. */
     val oldestPriceDate: LocalDate?,
+    /**
+     * Held instruments left out of this point because their events have
+     * no business date and so cannot be placed in history (undated
+     * opening lots are pre-existing and do count).
+     */
+    val undatedHoldingCount: Int = 0,
 )
 
 data class TwrResult(
@@ -76,12 +82,27 @@ data class TwrResult(
      *  portfolio was empty/unpriced at the requested start. */
     val startDate: LocalDate?,
     val endDate: LocalDate,
-    /** Never-priced holdings excluded from value and flows alike. */
+    /** Holdings excluded from value and flows alike (never-priced or undated; see [undatedExcludedCount]). */
     val excludedUnpricedCount: Int = 0,
     /** External flows whose amount was unknown; >0 makes [rate] null. */
     val unknownFlowCount: Int = 0,
     /** Plain-words reason when [rate] is null. */
     val unavailableReason: String? = null,
+    /**
+     * [rate] annualised, only when the measured span is at least a
+     * year (Chavanni TWR headline rule); null for shorter spans, where
+     * annualising would fabricate a figure. Label "p.a." only when
+     * [annualised] is true.
+     */
+    val annualisedRate: BigDecimal? = null,
+    val annualised: Boolean = false,
+    /** Instruments excluded because an event of theirs is undated. */
+    val undatedExcludedCount: Int = 0,
+    /**
+     * Oldest price observation any boundary valuation relied on
+     * (Chavanni old-price disclosure); null when unavailable.
+     */
+    val oldestBoundaryPriceDate: LocalDate? = null,
 )
 
 data class BenchmarkResult(
@@ -91,7 +112,24 @@ data class BenchmarkResult(
     val startDate: LocalDate?,
     val endDate: LocalDate?,
     val unavailableReason: String? = null,
+    /** [rate] annualised when the aligned span is at least a year. */
+    val annualisedRate: BigDecimal? = null,
+    val annualised: Boolean = false,
 )
+
+/**
+ * Annualise a period return fraction over [spanDays]; null under a
+ * year or when the growth factor is not positive/finite (Chavanni
+ * `_annualised_twr_pct`, as a fraction rather than percent).
+ */
+internal fun annualisedRate(rate: BigDecimal, spanDays: Long): BigDecimal? {
+    if (spanDays < 365) return null
+    val factor = 1.0 + rate.toDouble()
+    if (!factor.isFinite() || factor <= 0.0) return null
+    val annualised = Math.pow(factor, 365.0 / spanDays) - 1.0
+    if (!annualised.isFinite()) return null
+    return BigDecimal.valueOf(annualised).setScale(10, RoundingMode.HALF_UP)
+}
 
 object PortfolioAnalytics {
 
@@ -119,8 +157,14 @@ object PortfolioAnalytics {
         for (event in effectiveEventsOf(scoped, asOf = null)) {
             val date = event.meta.businessDate ?: continue
             val (quantity, amount) = when (event) {
-                is Buy -> event.quantity to (event.resolvedTotalCost?.amount ?: continue)
-                is Sell -> event.quantity to (event.resolvedProceeds?.amount ?: continue)
+                is Buy -> event.quantity to (
+                    if (event.totalCost.isNonInr() || event.fees.isNonInr()) continue
+                    else event.resolvedTotalCost.inrAmountOrNull() ?: continue
+                    )
+                is Sell -> event.quantity to (
+                    if (event.totalProceeds.isNonInr() || event.fees.isNonInr()) continue
+                    else event.resolvedProceeds.inrAmountOrNull() ?: continue
+                    )
                 else -> continue
             }
             if (amount.signum() <= 0) continue
@@ -153,7 +197,7 @@ object PortfolioAnalytics {
         maxPoints: Int = MAX_VALUE_POINTS,
     ): List<ValuePoint> {
         if (to.isBefore(from) || maxPoints < 2) return emptyList()
-        val book = PriceBook(prices + tradePrices(events, scope))
+        val book = PriceBook(prices + tradePrices(events, scope), corporateActions(events, scope))
         val candidates = sortedSetOf(from, to)
         book.dates.forEach { if (!it.isBefore(from) && !it.isAfter(to)) candidates += it }
         events.forEach { event ->
@@ -167,11 +211,22 @@ object PortfolioAnalytics {
         val dates = thin(candidates.toList(), maxPoints)
         return dates.map { date ->
             val valuation = valueAt(events, book, scope, date, inclusive = true, excluded = emptySet())
+            // Instruments held only through undated events cannot be
+            // placed at this date; count them instead of valuing them
+            // as if they had always been there.
+            val heldIncludingUndated = HoldingsProjector.project(
+                events, asOf = date, scope = scope,
+            ).holdings.map { it.key.instrumentId }.toSet()
+            val heldDated = HoldingsProjector.project(
+                events, asOf = date, scope = scope,
+                undated = UndatedEventPolicy.EXCLUDE,
+            ).holdings.map { it.key.instrumentId }.toSet()
             ValuePoint(
                 date = date,
                 knownValue = valuation.knownValue,
                 unpricedHoldingCount = valuation.unpricedInstrumentIds.size,
                 oldestPriceDate = valuation.oldestPriceDate,
+                undatedHoldingCount = (heldIncludingUndated - heldDated).size,
             )
         }
     }
@@ -206,12 +261,17 @@ object PortfolioAnalytics {
             excluded: Int = 0,
             unknownFlows: Int = 0,
             start: LocalDate? = null,
-        ) = TwrResult(null, start, to, excluded, unknownFlows, reason)
+            undatedExcluded: Int = 0,
+        ) = TwrResult(
+            rate = null, startDate = start, endDate = to,
+            excludedUnpricedCount = excluded, unknownFlowCount = unknownFlows,
+            unavailableReason = reason, undatedExcludedCount = undatedExcluded,
+        )
 
         if (!to.isAfter(from)) {
             return unavailable("period is too short to measure")
         }
-        val book = PriceBook(prices + tradePrices(events, scope))
+        val book = PriceBook(prices + tradePrices(events, scope), corporateActions(events, scope))
         val scoped = events.filter { scope.includes(it.meta.personId) }
         val effective = effectiveEventsOf(scoped, asOf = to)
 
@@ -224,7 +284,16 @@ object PortfolioAnalytics {
             date != null && date.isAfter(from) && !date.isAfter(to)
         }
         val relevantIds = heldIds + flowEvents.map { it.meta.instrumentId }
-        val excluded = relevantIds.filter { !book.hasPriceOnOrBefore(it, to) }.toSet()
+        // An instrument with an undated (non-opening) event cannot be
+        // placed inside the window: left out of value and flows alike,
+        // like Chavanni's left-out instruments, and counted.
+        val undatedIds = effective
+            .filter { it.meta.businessDate == null && it !is OpeningLot }
+            .map { it.meta.instrumentId }
+            .toSet()
+            .intersect(relevantIds + heldInstrumentIdsIncludingUndated(events, scope, to))
+        val excluded = relevantIds.filter { !book.hasPriceOnOrBefore(it, to) }.toSet() +
+            undatedIds
 
         // Net external flow per date; unknown amounts are counted, not zeroed.
         val flowsByDate = sortedMapOf<LocalDate, BigDecimal>()
@@ -233,11 +302,13 @@ object PortfolioAnalytics {
             if (event.meta.instrumentId in excluded) continue
             val date = event.meta.businessDate ?: continue
             val flow: BigDecimal? = when (event) {
-                is Buy -> event.resolvedTotalCost?.amount
-                is Sell -> event.resolvedProceeds?.amount?.negate()
-                is Dividend -> event.amount.amount.negate()
-                is Interest -> event.amount.amount.negate()
-                is Fee -> event.amount.amount
+                is Buy -> if (event.totalCost.isNonInr() || event.fees.isNonInr()) null
+                else event.resolvedTotalCost.inrAmountOrNull()
+                is Sell -> if (event.totalProceeds.isNonInr() || event.fees.isNonInr()) null
+                else event.resolvedProceeds.inrAmountOrNull()?.negate()
+                is Dividend -> event.amount.inrAmountOrNull()?.negate()
+                is Interest -> event.amount.inrAmountOrNull()?.negate()
+                is Fee -> event.amount.inrAmountOrNull()
                 is OpeningLot -> marketValueOf(event.quantity, event.meta.instrumentId, date, book)
                 is TransferIn -> marketValueOf(event.quantity, event.meta.instrumentId, date, book)
                 is TransferOut -> marketValueOf(event.quantity, event.meta.instrumentId, date, book)
@@ -253,27 +324,37 @@ object PortfolioAnalytics {
         if (unknownFlows > 0) {
             return unavailable(
                 "$unknownFlows transaction amount(s) in this period are unknown",
-                excluded = excluded.size,
+                excluded = excluded.size, undatedExcluded = undatedIds.size,
                 unknownFlows = unknownFlows,
             )
+        }
+
+        var oldestBoundaryPrice: LocalDate? = null
+        fun noteBoundary(valuation: Valuation) {
+            val oldest = valuation.oldestPriceDate ?: return
+            if (oldestBoundaryPrice == null || oldest.isBefore(oldestBoundaryPrice)) {
+                oldestBoundaryPrice = oldest
+            }
         }
 
         // Base value at `from`; if the portfolio was empty/unpriced then,
         // the period honestly starts at the first contribution instead.
         var start = from
         var base = valueAt(events, book, scope, from, inclusive = true, excluded = excluded)
+        noteBoundary(base)
         if (base.knownValue == null || base.knownValue.signum() == 0) {
             val firstFlowDate = flowsByDate.keys.firstOrNull()
                 ?: return unavailable(
                     "no priced holdings in this period",
-                    excluded = excluded.size,
+                    excluded = excluded.size, undatedExcluded = undatedIds.size,
                 )
             start = firstFlowDate
             base = valueAt(events, book, scope, start, inclusive = true, excluded = excluded)
+            noteBoundary(base)
             if (base.knownValue == null || base.knownValue.signum() == 0) {
                 return unavailable(
                     "no priced value at the first contribution",
-                    excluded = excluded.size,
+                    excluded = excluded.size, undatedExcluded = undatedIds.size,
                     start = start,
                 )
             }
@@ -281,7 +362,7 @@ object PortfolioAnalytics {
         if (base.unpricedInstrumentIds.isNotEmpty()) {
             return unavailable(
                 "a holding has no stored price at the period start",
-                excluded = excluded.size,
+                excluded = excluded.size, undatedExcluded = undatedIds.size,
                 start = start,
             )
         }
@@ -291,10 +372,11 @@ object PortfolioAnalytics {
         for ((date, flow) in flowsByDate) {
             if (!date.isAfter(start)) continue
             val after = valueAt(events, book, scope, date, inclusive = true, excluded = excluded)
+            noteBoundary(after)
             if (after.unpricedInstrumentIds.isNotEmpty()) {
                 return unavailable(
                     "a holding has no stored price on $date",
-                    excluded = excluded.size,
+                    excluded = excluded.size, undatedExcluded = undatedIds.size,
                     start = start,
                 )
             }
@@ -305,7 +387,7 @@ object PortfolioAnalytics {
             if (marketValue.signum() < 0) {
                 return unavailable(
                     "recorded withdrawals exceed the portfolio value",
-                    excluded = excluded.size,
+                    excluded = excluded.size, undatedExcluded = undatedIds.size,
                     start = start,
                 )
             }
@@ -315,7 +397,7 @@ object PortfolioAnalytics {
             } else if (marketValue.signum() != 0) {
                 return unavailable(
                     "value appears without a recorded contribution",
-                    excluded = excluded.size,
+                    excluded = excluded.size, undatedExcluded = undatedIds.size,
                     start = start,
                 )
             }
@@ -323,10 +405,11 @@ object PortfolioAnalytics {
         }
 
         val end = valueAt(events, book, scope, to, inclusive = true, excluded = excluded)
+        noteBoundary(end)
         if (end.unpricedInstrumentIds.isNotEmpty()) {
             return unavailable(
                 "a holding has no stored price at the period end",
-                excluded = excluded.size,
+                excluded = excluded.size, undatedExcluded = undatedIds.size,
                 start = start,
             )
         }
@@ -339,21 +422,27 @@ object PortfolioAnalytics {
         } else if (endValue.signum() != 0) {
             return unavailable(
                 "value appears without a recorded contribution",
-                excluded = excluded.size,
+                excluded = excluded.size, undatedExcluded = undatedIds.size,
                 start = start,
             )
         }
         val rate = Twr.linkReturns(returns)
             ?: return unavailable(
                 "period is too short to measure",
-                excluded = excluded.size,
+                excluded = excluded.size, undatedExcluded = undatedIds.size,
                 start = start,
             )
+        val spanDays = ChronoUnit.DAYS.between(start, to)
+        val annualised = annualisedRate(rate, spanDays)
         return TwrResult(
             rate = rate,
             startDate = start,
             endDate = to,
             excludedUnpricedCount = excluded.size,
+            annualisedRate = annualised,
+            annualised = annualised != null,
+            undatedExcludedCount = undatedIds.size,
+            oldestBoundaryPriceDate = oldestBoundaryPrice,
         )
     }
 
@@ -408,7 +497,13 @@ object PortfolioAnalytics {
         }
         val rate = endPoint.value.divide(startPoint.value, 10, RoundingMode.HALF_UP) -
             BigDecimal.ONE
-        return BenchmarkResult(rate, startPoint.date, endPoint.date)
+        val annualised = annualisedRate(
+            rate, ChronoUnit.DAYS.between(startPoint.date, endPoint.date),
+        )
+        return BenchmarkResult(
+            rate, startPoint.date, endPoint.date,
+            annualisedRate = annualised, annualised = annualised != null,
+        )
     }
 
     // ------------------------------------------------------------------
@@ -420,6 +515,16 @@ object PortfolioAnalytics {
     )
 
     private fun heldInstrumentIds(
+        events: Collection<LedgerEvent>,
+        scope: PanScope,
+        date: LocalDate,
+    ): Set<UUID> =
+        HoldingsProjector.project(
+            events, asOf = date, scope = scope,
+            undated = UndatedEventPolicy.EXCLUDE,
+        ).holdings.map { it.key.instrumentId }.toSet()
+
+    private fun heldInstrumentIdsIncludingUndated(
         events: Collection<LedgerEvent>,
         scope: PanScope,
         date: LocalDate,
@@ -442,7 +547,10 @@ object PortfolioAnalytics {
         excluded: Set<UUID>,
     ): Valuation {
         val asOf = if (inclusive) date else date.minusDays(1)
-        val holdings = HoldingsProjector.project(events, asOf = asOf, scope = scope).holdings
+        val holdings = HoldingsProjector.project(
+            events, asOf = asOf, scope = scope,
+            undated = UndatedEventPolicy.EXCLUDE,
+        ).holdings
         val quantityByInstrument = holdings
             .filter { it.key.instrumentId !in excluded }
             .groupBy { it.key.instrumentId }
@@ -471,12 +579,18 @@ object PortfolioAnalytics {
         )
     }
 
+    /**
+     * Market value of units arriving/leaving on [date]. With no price
+     * on or before that day, the earliest later price values the
+     * arrival (Chavanni `_inflow_value`/`price_after`): units that
+     * arrived before price history starts are not a made-up gain.
+     */
     private fun marketValueOf(
         quantity: BigDecimal,
         instrumentId: UUID,
         date: LocalDate,
         book: PriceBook,
-    ): BigDecimal? = book.onOrBefore(instrumentId, date)
+    ): BigDecimal? = (book.onOrBefore(instrumentId, date) ?: book.firstAfter(instrumentId, date))
         ?.let { (quantity * it.pricePerUnit).roundToPaisa() }
 
     /** Evenly thin [dates] to at most [maxPoints], keeping both ends. */
@@ -489,6 +603,28 @@ object PortfolioAnalytics {
         return picked.map { dates[it] }
     }
 
+    /** Dated split/bonus factors per instrument, for price adjustment. */
+    private fun corporateActions(
+        events: Collection<LedgerEvent>,
+        scope: PanScope,
+    ): Map<UUID, List<Pair<LocalDate, BigDecimal>>> {
+        // A split/bonus is an instrument fact: it adjusts prices in
+        // every scope, even when recorded under one person/account,
+        // and the same action recorded per account applies once.
+        return effectiveEventsOf(events, asOf = null)
+            .mapNotNull { event ->
+                val date = event.meta.businessDate ?: return@mapNotNull null
+                val factor = when (event) {
+                    is Split -> event.factor
+                    is Bonus -> event.factor
+                    else -> return@mapNotNull null
+                }
+                event.meta.instrumentId to (date to factor)
+            }
+            .distinct()
+            .groupBy({ it.first }, { it.second })
+    }
+
     /**
      * Last-observation-carried-forward price lookup. Later entries in the
      * input win for the same instrument/date, so callers pass trade-implied
@@ -496,8 +632,15 @@ object PortfolioAnalytics {
      * [valueSeries]/[twr] append trade prices after stored ones, so this
      * class instead keeps the FIRST entry per instrument/date and the
      * stored price (passed first) wins. See call sites.
+     *
+     * A price carried across a split/bonus ex-date is adjusted per
+     * unit (Chavanni `price_on`/`_per_unit_on`): post-split quantity
+     * times a pre-split price would otherwise fabricate value.
      */
-    private class PriceBook(prices: List<DatedPrice>) {
+    private class PriceBook(
+        prices: List<DatedPrice>,
+        private val actions: Map<UUID, List<Pair<LocalDate, BigDecimal>>> = emptyMap(),
+    ) {
         private val byInstrument: Map<UUID, List<DatedPrice>>
         val dates: Set<LocalDate>
 
@@ -515,6 +658,30 @@ object PortfolioAnalytics {
         fun hasPriceOnOrBefore(instrumentId: UUID, date: LocalDate): Boolean =
             onOrBefore(instrumentId, date) != null
 
+        /** Earliest observation strictly after [date], if any. */
+        fun firstAfter(instrumentId: UUID, date: LocalDate): DatedPrice? =
+            byInstrument[instrumentId]?.firstOrNull { it.date.isAfter(date) }
+                ?.let { adjust(it, date) }
+
+        /**
+         * [price] restated per unit as of [target]: divided by the
+         * split/bonus factors between the price date and a later
+         * target, multiplied back for an earlier target. The
+         * observation date itself is unchanged (staleness disclosure).
+         */
+        private fun adjust(price: DatedPrice, target: LocalDate): DatedPrice {
+            var perUnit = price.pricePerUnit
+            for ((exDate, factor) in actions[price.instrumentId].orEmpty()) {
+                if (exDate.isAfter(price.date) && !exDate.isAfter(target)) {
+                    perUnit = perUnit.divide(factor, 12, RoundingMode.HALF_UP)
+                } else if (exDate.isAfter(target) && !exDate.isAfter(price.date)) {
+                    perUnit *= factor
+                }
+            }
+            return if (perUnit.compareTo(price.pricePerUnit) == 0) price
+            else price.copy(pricePerUnit = perUnit)
+        }
+
         fun onOrBefore(instrumentId: UUID, date: LocalDate): DatedPrice? {
             val rows = byInstrument[instrumentId] ?: return null
             var lo = 0
@@ -529,7 +696,7 @@ object PortfolioAnalytics {
                     hi = mid - 1
                 }
             }
-            return found
+            return found?.let { adjust(it, date) }
         }
     }
 }

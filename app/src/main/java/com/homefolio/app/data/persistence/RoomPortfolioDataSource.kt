@@ -81,8 +81,9 @@ class RoomPortfolioDataSource(
         ) { people, accounts, instruments, events, prices ->
             listOf(people, accounts, instruments, events, prices)
         },
+        db.importDao().observeProvenance(),
         isSample,
-    ) { parts, sample ->
+    ) { parts, provenance, sample ->
         @Suppress("UNCHECKED_CAST")
         val people = parts[0] as List<com.homefolio.database.PersonEntity>
         @Suppress("UNCHECKED_CAST")
@@ -119,6 +120,17 @@ class RoomPortfolioDataSource(
                         ?.let { entity.id to it }
                 }
                 .toMap(),
+            // First row per event wins: the DAO orders the creating
+            // batch ahead of later duplicate matches.
+            importProvenance = provenance
+                .groupBy { it.eventId }
+                .mapValues { (_, rows) ->
+                    val first = rows.first()
+                    com.homefolio.app.data.model.ImportProvenance(
+                        sourceKind = first.sourceKind,
+                        externalId = first.externalId,
+                    )
+                },
             isSample = sample,
         )
     }.distinctUntilChanged()

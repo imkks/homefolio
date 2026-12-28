@@ -37,7 +37,26 @@ interface SpreadsheetReader {
     fun read(bytes: ByteArray): Spreadsheet
 }
 
-class XlsxException(message: String) : Exception(maskPansInText(message))
+open class XlsxException(message: String) : Exception(maskPansInText(message))
+
+/** One sheet a user can choose, as Chavanni's sheet question lists them. */
+data class SpreadsheetSheetInfo(
+    val name: String,
+    val hidden: Boolean,
+    val hasContent: Boolean,
+)
+
+/**
+ * The workbook has more than one sheet that could be the statement
+ * (or only hidden sheets): Chavanni asks which sheet to read
+ * (`mapped.py` analyze_mapping sheet_question) instead of guessing.
+ * [sheets] is what the UI should offer; retry with
+ * `XlsxImport.parse(..., selectedSheet = name)`.
+ */
+class SheetChoiceRequiredException(
+    val sheets: List<SpreadsheetSheetInfo>,
+    message: String,
+) : XlsxException(message)
 
 object ZipXmlXlsxReader : SpreadsheetReader {
     private const val MAX_ENTRIES = 200
@@ -62,6 +81,14 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         val (sheetRefs, date1904) =
             parseWorkbookSheets(workbook, entries["xl/_rels/workbook.xml.rels"])
         if (sheetRefs.isEmpty()) throw XlsxException("XLSX workbook declares no sheets")
+        val duplicateNames = sheetRefs.map { it.name.lowercase() }
+            .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        if (duplicateNames.isNotEmpty()) {
+            throw XlsxException(
+                "XLSX workbook declares duplicate sheet name(s): " +
+                    duplicateNames.joinToString(),
+            )
+        }
 
         val sheets = sheetRefs.map { ref ->
             val xml = entries[ref.path] ?: entries.entries
@@ -167,11 +194,36 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         return if (nodes.length == 0) null else nodes.item(0).textContent
     }
 
+    /**
+     * Rich-text runs under [element], excluding phonetic guides:
+     * `<rPh><t>…</t></rPh>` is pronunciation help (openpyxl does
+     * not include it in the cell value), and joining every
+     * descendant <t> duplicated it into names/symbols.
+     */
+    private fun Element.richText(): String {
+        val out = StringBuilder()
+        fun walk(node: org.w3c.dom.Node) {
+            if (node is Element) {
+                when (node.localName ?: node.tagName) {
+                    "rPh" -> return
+                    "t" -> {
+                        out.append(node.textContent)
+                        return
+                    }
+                }
+            }
+            val children = node.childNodes
+            for (i in 0 until children.length) walk(children.item(i))
+        }
+        walk(this)
+        return out.toString()
+    }
+
     private fun parseSharedStrings(bytes: ByteArray): List<String> {
         val document = parseXml(bytes)
         return document.documentElement.children("si").map { si ->
             // Rich text splits a string over several <t> runs.
-            si.children("t").joinToString("") { it.textContent }
+            si.richText()
         }
     }
 
@@ -242,12 +294,22 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         date1904: Boolean = false,
     ): List<List<String>> {
         val document = parseXml(xml)
-        val rows = mutableListOf<List<String>>()
+        // Keyed by Excel row number (r attribute): sheetData omits
+        // blank rows, and compacting them would shift every later
+        // row number away from what the user sees in Excel
+        // (Chavanni enumerates iter_rows with real row numbers).
+        val byRow = mutableMapOf<Int, List<String>>()
         var cellCount = 0
+        var formulaWithoutValue = 0
+        var nextRow = 1
         for (rowElement in document.documentElement.children("row")) {
-            if (rows.size >= MAX_ROWS) {
-                throw XlsxException("XLSX sheet has too many rows (limit $MAX_ROWS)")
+            val rowNumber = rowElement.getAttribute("r").toIntOrNull() ?: nextRow
+            if (rowNumber < 1 || rowNumber > MAX_ROWS) {
+                throw XlsxException(
+                    "XLSX row number out of range: $rowNumber (limit $MAX_ROWS)",
+                )
             }
+            nextRow = rowNumber + 1
             val cells = mutableMapOf<Int, String>()
             var maxColumn = -1
             for (cell in rowElement.children("c")) {
@@ -264,12 +326,29 @@ object ZipXmlXlsxReader : SpreadsheetReader {
                     throw XlsxException("XLSX cell reference out of range: $ref")
                 }
                 maxColumn = maxOf(maxColumn, column)
-                cells[column] = cellValue(cell, sharedStrings, dateStyleIndexes, warnings, date1904)
+                val cellText = cellValue(
+                    cell, sharedStrings, dateStyleIndexes, warnings, date1904,
+                )
+                if (cellText.formulaWithoutValue) formulaWithoutValue++
+                cells[column] = cellText.text
             }
-            rows += List(maxColumn + 1) { cells[it] ?: "" }
+            byRow[rowNumber] = List(maxColumn + 1) { cells[it] ?: "" }
         }
-        return rows
+        if (formulaWithoutValue > 0) {
+            // One notice per sheet, as Chavanni's formula_notice
+            // (mapped_columns.py _read_xlsx_local), not one per cell.
+            warnings += "This sheet has $formulaWithoutValue formula cell" +
+                (if (formulaWithoutValue == 1) "" else "s") +
+                " without a saved value; those cells were read as blank."
+        }
+        val last = byRow.keys.maxOrNull() ?: return emptyList()
+        return List(last) { byRow[it + 1] ?: emptyList() }
     }
+
+    private data class CellText(
+        val text: String,
+        val formulaWithoutValue: Boolean = false,
+    )
 
     private fun cellValue(
         cell: Element,
@@ -277,19 +356,16 @@ object ZipXmlXlsxReader : SpreadsheetReader {
         dateStyleIndexes: Set<Int>,
         warnings: MutableList<String>,
         date1904: Boolean = false,
-    ): String {
+    ): CellText {
         val type = cell.getAttribute("t")
         if (type == "inlineStr") {
-            return cell.children("t").joinToString("") { it.textContent }
+            return CellText(cell.richText())
         }
         val raw = cell.firstChildText("v")?.trim()
         if (raw.isNullOrEmpty()) {
-            if (cell.firstChildText("f") != null) {
-                warnings += "Formula cell ${cell.getAttribute("r")} has no cached value; treated as unknown"
-            }
-            return ""
+            return CellText("", formulaWithoutValue = cell.firstChildText("f") != null)
         }
-        return when (type) {
+        return CellText(when (type) {
             "s" -> sharedStrings.getOrNull(raw.toIntOrNull() ?: -1) ?: run {
                 warnings += "Shared-string index $raw out of range; cell treated as unknown"
                 ""
@@ -304,13 +380,28 @@ object ZipXmlXlsxReader : SpreadsheetReader {
                 val styleIndex = cell.getAttribute("s").toIntOrNull()
                 val serial = raw.toDoubleOrNull()
                 if (styleIndex != null && styleIndex in dateStyleIndexes && serial != null) {
-                    excelSerialToDate(serial, date1904)?.toString() ?: raw
+                    // Keep the time fraction (openpyxl returns a
+                    // datetime): execution time orders same-day
+                    // trades and must not be silently dropped.
+                    excelSerialToDate(serial, date1904)?.let { date ->
+                        val seconds = Math.round(
+                            (serial - serial.toLong()) * 86_400.0,
+                        )
+                        if (seconds in 1 until 86_400) {
+                            "%s %02d:%02d:%02d".format(
+                                date, seconds / 3600,
+                                (seconds % 3600) / 60, seconds % 60,
+                            )
+                        } else {
+                            date.toString()
+                        }
+                    } ?: raw
                 } else {
                     // Normalise 10.0 -> "10" so downstream parsing/fingerprints agree.
                     parseDecimal(raw)?.stripTrailingZeros()?.toPlainString() ?: raw
                 }
             }
-        }
+        })
     }
 
     /**
@@ -349,22 +440,93 @@ object ZipXmlXlsxReader : SpreadsheetReader {
 }
 
 /**
- * XLSX -> tabular -> broker parser. Picks the sheet whose header row best
- * matches a known format (exports often add a cover/summary sheet first).
+ * XLSX -> tabular -> broker parser.
+ *
+ * Sheet choice follows Chavanni's column mapper (`mapped.py`
+ * analyze_mapping/parse_mapped, `mapped_columns.py`
+ * _read_xlsx_local): a hidden sheet is read only when the user
+ * chose it by name, and when no broker format fits and several
+ * visible sheets could be the statement, the sheet is a question
+ * ([SheetChoiceRequiredException]), never a guess. A single
+ * visible content sheet, or a sheet whose headers confidently
+ * match a broker format, imports directly and any other content
+ * sheets are named in a warning instead of silently dropped.
  */
 object XlsxImport {
+
+    /** Sheets the UI can offer, in workbook order. */
+    fun sheetChoices(
+        bytes: ByteArray,
+        reader: SpreadsheetReader = ZipXmlXlsxReader,
+    ): List<SpreadsheetSheetInfo> = reader.read(bytes).sheets.map { sheet ->
+        SpreadsheetSheetInfo(
+            name = sheet.name,
+            hidden = sheet.hidden,
+            hasContent = sheet.rows.any { row -> row.any { it.isNotBlank() } },
+        )
+    }
+
     fun parse(
         bytes: ByteArray,
         reader: SpreadsheetReader = ZipXmlXlsxReader,
         forced: TabularParser? = null,
+        selectedSheet: String? = null,
+        requireSheetChoice: Boolean = false,
+        fileName: String? = null,
     ): ParseResult {
         val spreadsheet = reader.read(bytes)
+        val infos = spreadsheet.sheets.map { sheet ->
+            SpreadsheetSheetInfo(
+                name = sheet.name,
+                hidden = sheet.hidden,
+                hasContent = sheet.rows.any { row -> row.any { it.isNotBlank() } },
+            )
+        }
+        val visibleContent = spreadsheet.sheets.filter { sheet ->
+            !sheet.hidden && sheet.rows.any { row -> row.any { it.isNotBlank() } }
+        }
+        val candidateSheets: List<SpreadsheetSheet> = when {
+            selectedSheet != null -> {
+                val chosen = spreadsheet.sheets.filter { it.name == selectedSheet }
+                when {
+                    chosen.isEmpty() -> throw XlsxException(
+                        "The sheet '${maskPansInText(selectedSheet)}' was not " +
+                            "found in this workbook. Sheets: " +
+                            infos.joinToString { "'${maskPansInText(it.name)}'" },
+                    )
+                    chosen.size > 1 -> throw SheetChoiceRequiredException(
+                        infos,
+                        "More than one sheet is named " +
+                            "'${maskPansInText(selectedSheet)}'; choose the sheet " +
+                            "to read from this workbook.",
+                    )
+                    else -> chosen
+                }
+            }
+            visibleContent.isEmpty() -> throw SheetChoiceRequiredException(
+                infos,
+                "Choose the sheet to read from this workbook: " +
+                    infos.joinToString {
+                        "'${maskPansInText(it.name)}'" +
+                            if (it.hidden) " (hidden)" else ""
+                    } +
+                    ". Hidden sheets are read only when you choose them.",
+            )
+            requireSheetChoice && visibleContent.size > 1 ->
+                throw SheetChoiceRequiredException(
+                    infos,
+                    "Choose the sheet to read from this workbook: " +
+                        visibleContent.joinToString {
+                            "'${maskPansInText(it.name)}'"
+                        },
+                )
+            else -> visibleContent
+        }
+
         var best: Triple<TabularData, TabularParser, Double>? = null
         var bestSheetName: String? = null
         var bestPreambleRows = 0
         var bestPreamble: List<List<String>> = emptyList()
-        val visibleSheets = spreadsheet.sheets.filter { !it.hidden }
-        val candidateSheets = visibleSheets.ifEmpty { spreadsheet.sheets }
         for (sheet in candidateSheets) {
             val nonBlank = sheet.rows.withIndex().filter { (_, row) -> row.any { it.isNotBlank() } }
             // Header may not be row 1 (title lines); try the first 15 rows.
@@ -394,9 +556,78 @@ object XlsxImport {
         }
         val (data, parser, confidence) = best
             ?: throw XlsxException("XLSX contains no readable rows")
-        val result = parser.parse(data)
+        val chosenSheet = spreadsheet.sheets.firstOrNull { it.name == bestSheetName }
+        // Same routing as CSV: Chavanni headings first, then the
+        // column mapper when no broker format fits the sheet.
+        val result = when {
+            forced == null &&
+                ChavanniCsvParser.looksLikeChavanniCsv(data.headers) ->
+                ChavanniCsvParser.parse(data)
+            forced == null && confidence < 0.4 -> {
+                if (selectedSheet == null && visibleContent.size > 1) {
+                    // Generic mapping must not guess which of several
+                    // sheets is the statement (Chavanni sheet question).
+                    throw SheetChoiceRequiredException(
+                        infos,
+                        "Choose the sheet to read from this workbook: " +
+                            visibleContent.joinToString {
+                                "'${maskPansInText(it.name)}'"
+                            },
+                    )
+                }
+                val mapping = ColumnMapper.defaultMapping(data)
+                    .copy(sourceFileKind = "excel", sheet = bestSheetName)
+                val analysis = ColumnMapper.analyze(data, mapping)
+                // Gate on the effective mapping, as the CSV route
+                // does: defaultMapping guesses no type source, so
+                // reading its raw fields refused sheets whose type
+                // comes from quantity sign / buy-sell columns.
+                val effective = analysis.mapping
+                val identityOk = effective.fields.any {
+                    it in setOf(
+                        MappedField.NAME, MappedField.ISIN, MappedField.TICKER,
+                    )
+                }
+                if (MappedField.DATE in effective.fields && identityOk &&
+                    effective.typeSource != null
+                ) {
+                    val mapped = ColumnMapper.parse(data, analysis.mapping)
+                    val questions = analysis.questions.filter { it.blocking }
+                    if (questions.isEmpty()) {
+                        mapped
+                    } else {
+                        mapped.copy(
+                            warnings = mapped.warnings + questions.map {
+                                "Column matching question: ${it.message}"
+                            },
+                        )
+                    }
+                } else {
+                    // Unknown sheet: mapping questions, nothing imported
+                    // through fixed aliases (Chavanni never guesses).
+                    ParseResult(
+                        source = SourceKind.UNKNOWN,
+                        transactions = emptyList(),
+                        holdings = emptyList(),
+                        warnings = data.warnings +
+                            analysis.questions.map {
+                                "Column matching question: ${it.message}"
+                            } +
+                            "Columns could not be matched confidently; " +
+                            "match the columns yourself - nothing was added.",
+                        skippedRows = data.rows.size,
+                    )
+                }
+            }
+            else -> parser.parse(data.withZerodhaFileNameIdentity(parser, fileName))
+        }
         val extraWarnings = mutableListOf<String>()
-        if (confidence < 0.4) {
+        if (chosenSheet?.hidden == true && selectedSheet != null) {
+            extraWarnings += "The sheet '${maskPansInText(chosenSheet.name)}' " +
+                "is hidden in this workbook; it was read because you chose it."
+        }
+        mixedExcelTextDateWarning(data)?.let { extraWarnings += it }
+        if (confidence < 0.4 && result.source == parser.source) {
             extraWarnings +=
                 "Spreadsheet headers only weakly match ${parser.source}; verify the format in review"
         }
@@ -419,5 +650,34 @@ object XlsxImport {
         } else {
             result.copy(warnings = result.warnings + extraWarnings)
         }
+    }
+
+    /**
+     * Excel dates arrive as ISO text; dates stored as text keep
+     * their printed order. A column holding both can hide a
+     * day/month swap (Chavanni warns in _evaluate).
+     */
+    private fun mixedExcelTextDateWarning(data: TabularData): String? {
+        val iso = Regex("""^\d{4}-\d{2}-\d{2}([T ].*)?$""")
+        val textDate = Regex(
+            """^(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}[- ][A-Za-z]{3,9}[- ]\d{2,4}).*$""",
+        )
+        for ((idx, header) in data.headers.withIndex()) {
+            if (!header.lowercase().contains("date")) continue
+            var isoRow: TabularRow? = null
+            var textRow: TabularRow? = null
+            for (row in data.rows) {
+                val value = row.fields.getOrNull(idx)?.trim().orEmpty()
+                if (value.isEmpty()) continue
+                if (isoRow == null && iso.matches(value)) isoRow = row
+                if (textRow == null && textDate.matches(value)) textRow = row
+            }
+            if (isoRow != null && textRow != null) {
+                return "The $header column has both Excel dates " +
+                    "(row ${isoRow.lineNumber}) and dates stored as text " +
+                    "(row ${textRow.lineNumber}); check the day and month order."
+            }
+        }
+        return null
     }
 }

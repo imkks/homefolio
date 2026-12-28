@@ -337,6 +337,12 @@ private fun TaxDetailsDialog(
                             "Listed business trust (REIT/InvIT)",
                         TaxAssetClass.LISTED_BOND_DEBENTURE to "Listed bond/debenture",
                         TaxAssetClass.UNLISTED_SHARE to "Unlisted share",
+                        TaxAssetClass.MARKET_LINKED_DEBENTURE to
+                            "Market-linked debenture",
+                        TaxAssetClass.UNLISTED_BOND_DEBENTURE to
+                            "Unlisted bond/debenture",
+                        TaxAssetClass.MANUAL_TAX_REVIEW to
+                            "No checked rule — work out by hand",
                         TaxAssetClass.OTHER_CAPITAL_ASSET to "Other capital asset",
                     ),
                     selected = taxClass,
@@ -511,6 +517,9 @@ private fun taxClassLabel(taxClass: TaxAssetClass?): String = when (taxClass) {
     TaxAssetClass.UNLISTED_SHARE -> "Unlisted share"
     TaxAssetClass.GOLD_PHYSICAL -> "Gold"
     TaxAssetClass.IMMOVABLE_PROPERTY -> "Property"
+    TaxAssetClass.MARKET_LINKED_DEBENTURE -> "Market-linked debenture"
+    TaxAssetClass.UNLISTED_BOND_DEBENTURE -> "Unlisted bond"
+    TaxAssetClass.MANUAL_TAX_REVIEW -> "Work out tax by hand"
     TaxAssetClass.OTHER_CAPITAL_ASSET -> "Other capital asset"
     null -> "—"
 }

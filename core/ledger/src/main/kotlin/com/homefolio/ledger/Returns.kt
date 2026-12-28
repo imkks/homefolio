@@ -5,8 +5,11 @@ import com.homefolio.model.Dividend
 import com.homefolio.model.Fee
 import com.homefolio.model.Interest
 import com.homefolio.model.LedgerEvent
+import com.homefolio.model.Money
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.Sell
+import com.homefolio.model.TransferIn
+import com.homefolio.model.TransferOut
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -183,6 +186,14 @@ object Xirr {
         (calculate(flows, guess) as? XirrResult.Success)?.rate
 }
 
+/** Why an instrument is left out of a return (Chavanni `returns_left_out` codes, core subset). */
+enum class ReturnLeftOutReason {
+    UNKNOWN_COST_OR_DATE,
+    UNVALUED_TRANSFER_OUT,
+    GIFT_MATCH_AMBIGUOUS,
+    NON_INR_CURRENCY,
+}
+
 data class CashFlowExtraction(
     val flows: List<CashFlow>,
     /** Events skipped because amount or date was unknown (never zero-filled). */
@@ -193,75 +204,171 @@ data class CashFlowExtraction(
      * or the return is inflated by value whose cost never entered.
      */
     val skippedInstrumentIds: Set<UUID> = emptySet(),
+    /** Per-instrument left-out reasons, for plain-words disclosure. */
+    val leftOutReasons: Map<UUID, Set<ReturnLeftOutReason>> = emptyMap(),
 )
+
+/** INR amount, or null when the money is in another currency (never read as rupees). */
+internal fun Money?.inrAmountOrNull(): BigDecimal? =
+    this?.takeIf { it.currency == Money.INR }?.amount
+
+internal fun Money?.isNonInr(): Boolean = this != null && currency != Money.INR
 
 object Returns {
     /**
-     * Investor cash flows from effective events: buys and opening lots
-     * out (at acquisition date when known), sells/dividends/interest
-     * in, standalone fees out. Transfers are not external flows here:
-     * an own-account move has both legs in the ledger and nets out,
-     * and [com.homefolio.model.TransferOut] carries no amount to value
-     * an external gift leg — see the audit note. Pass
-     * [terminalValue]/[terminalDate] (current market value) to close
-     * the series for XIRR; events after [terminalDate] (including a
-     * later reversal) do not leak into the series.
+     * Investor cash flows from effective events: buys out, sells /
+     * dividends / interest in, standalone fees out.
+     *
+     * Opening lots and transfers-in count as money put in only when the
+     * original acquisition date and cost are both known — a statement
+     * snapshot date or a transfer credit's amount is not a purchase
+     * (Chavanni `acquisition_facts`). Transfer legs matched inside the
+     * family or between the owner's own accounts ([FamilyGifts]) are
+     * internal and add no flow; a partly-inside gift counts only its
+     * outside part. A transfer-out with units leaving the family has
+     * no recorded amount in this model, so its instrument is left out
+     * (Chavanni unvalued-disposal rule) instead of silently vanishing
+     * from the return. Money in a non-INR currency is likewise left
+     * out, never read as rupees; there is no FX model yet.
+     *
+     * Pass [terminalValue]/[terminalDate] (current market value) to
+     * close the series for XIRR; events after [terminalDate]
+     * (including a later reversal) do not leak into the series. The
+     * caller excludes [CashFlowExtraction.skippedInstrumentIds] from
+     * that terminal value.
      */
     fun cashFlows(
         events: Collection<LedgerEvent>,
         terminalValue: BigDecimal? = null,
         terminalDate: LocalDate? = null,
+        personByAccount: Map<UUID, UUID> = emptyMap(),
     ): CashFlowExtraction {
         val flows = mutableListOf<CashFlow>()
         var skipped = 0
-        val skippedInstruments = mutableSetOf<UUID>()
+        val reasons = mutableMapOf<UUID, MutableSet<ReturnLeftOutReason>>()
+
+        fun skip(event: LedgerEvent, reason: ReturnLeftOutReason) {
+            skipped++
+            reasons.getOrPut(event.meta.instrumentId) { mutableSetOf() } += reason
+        }
+
+        val giftMatch = FamilyGifts.match(events, cutoff = terminalDate, personByAccount)
         for (event in effectiveEventsOf(events, asOf = terminalDate)) {
             val date: LocalDate?
             val signed: BigDecimal?
+            var skipReason = ReturnLeftOutReason.UNKNOWN_COST_OR_DATE
             when (event) {
                 is Buy -> {
                     date = event.meta.businessDate
-                    signed = event.resolvedTotalCost?.amount?.negate()
+                    if (event.totalCost.isNonInr() || event.fees.isNonInr()) {
+                        skipReason = ReturnLeftOutReason.NON_INR_CURRENCY
+                        signed = null
+                    } else {
+                        signed = event.resolvedTotalCost.inrAmountOrNull()?.negate()
+                    }
                 }
                 is OpeningLot -> {
-                    date = event.acquiredDate ?: event.meta.businessDate
-                    signed = event.resolvedTotalCost?.amount?.negate()
+                    // Snapshot/business date is not the purchase date.
+                    date = event.acquiredDate
+                    if (event.totalCost.isNonInr()) {
+                        skipReason = ReturnLeftOutReason.NON_INR_CURRENCY
+                        signed = null
+                    } else {
+                        signed = event.resolvedTotalCost.inrAmountOrNull()?.negate()
+                    }
+                }
+                is TransferIn -> {
+                    if (giftMatch.isFullyInside(event)) continue
+                    date = event.acquiredDate
+                    if (event.totalCost.isNonInr()) {
+                        skipReason = ReturnLeftOutReason.NON_INR_CURRENCY
+                        signed = null
+                    } else {
+                        signed = event.resolvedTotalCost.inrAmountOrNull()?.let { cost ->
+                            -FamilyGifts.outsideAmount(
+                                cost, giftMatch.insideUnitsOf(event.id), event.quantity,
+                            )
+                        }
+                    }
+                    if (event.id in giftMatch.unclearEventIds) {
+                        skipReason = ReturnLeftOutReason.GIFT_MATCH_AMBIGUOUS
+                        // An unclear leg's outside part is not known either.
+                        skip(event, skipReason)
+                        continue
+                    }
+                }
+                is TransferOut -> {
+                    if (giftMatch.isFullyInside(event)) continue
+                    skip(
+                        event,
+                        if (event.id in giftMatch.unclearEventIds) {
+                            ReturnLeftOutReason.GIFT_MATCH_AMBIGUOUS
+                        } else {
+                            ReturnLeftOutReason.UNVALUED_TRANSFER_OUT
+                        },
+                    )
+                    continue
                 }
                 is Sell -> {
                     date = event.meta.businessDate
-                    signed = event.resolvedProceeds?.amount
+                    if (event.totalProceeds.isNonInr() || event.fees.isNonInr()) {
+                        skipReason = ReturnLeftOutReason.NON_INR_CURRENCY
+                        signed = null
+                    } else {
+                        signed = event.resolvedProceeds.inrAmountOrNull()
+                    }
                 }
                 is Dividend -> {
                     date = event.meta.businessDate
-                    signed = event.amount.amount
+                    if (event.amount.isNonInr()) {
+                        skipReason = ReturnLeftOutReason.NON_INR_CURRENCY
+                        signed = null
+                    } else {
+                        signed = event.amount.amount
+                    }
                 }
                 is Interest -> {
                     date = event.meta.businessDate
-                    signed = event.amount.amount
+                    if (event.amount.isNonInr()) {
+                        skipReason = ReturnLeftOutReason.NON_INR_CURRENCY
+                        signed = null
+                    } else {
+                        signed = event.amount.amount
+                    }
                 }
                 is Fee -> {
                     date = event.meta.businessDate
-                    signed = event.amount.amount.negate()
+                    if (event.amount.isNonInr()) {
+                        skipReason = ReturnLeftOutReason.NON_INR_CURRENCY
+                        signed = null
+                    } else {
+                        signed = event.amount.amount.negate()
+                    }
                 }
                 else -> continue
             }
             if (date == null || signed == null ||
                 (terminalDate != null && date.isAfter(terminalDate))
             ) {
-                // A flow dated after the terminal date is out of scope,
-                // not unknown; only unknown amount/date is a skip.
-                if (date == null || signed == null) {
-                    skipped++
-                    skippedInstruments += event.meta.instrumentId
-                }
-            } else {
+                // Effective events are already bounded by the terminal
+                // date, so a flow date after it is an acquisition date
+                // in the future for a holding already counted in the
+                // terminal value: leaving the instrument out is the
+                // honest reading, not silently dropping the flow.
+                skip(event, skipReason)
+            } else if (signed.signum() != 0) {
                 flows += CashFlow(date, signed)
             }
         }
         if (terminalValue != null && terminalDate != null) {
             flows += CashFlow(terminalDate, terminalValue)
         }
-        return CashFlowExtraction(flows.sortedBy { it.date }, skipped, skippedInstruments)
+        return CashFlowExtraction(
+            flows = flows.sortedBy { it.date },
+            skippedUnknownCount = skipped,
+            skippedInstrumentIds = reasons.keys.toSet(),
+            leftOutReasons = reasons.mapValues { it.value.toSet() },
+        )
     }
 }
 

@@ -20,6 +20,7 @@ import com.homefolio.ingest.TxType
 import com.homefolio.ingest.WrongPdfPasswordException
 import com.homefolio.ingest.XlsxException
 import com.homefolio.ingest.XlsxImport
+import com.homefolio.ingest.canonicalDepositoryMask
 import com.homefolio.ingest.maskPansInText
 import com.homefolio.ingest.isPasswordProtectedPdf
 import com.homefolio.model.Account
@@ -458,6 +459,63 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         depth = 0,
     )
 
+    /**
+     * Reactive saved-password retry, transliterating Chavanni
+     * preview.py:2239-2266 `_run_with_saved_pdf_passwords`: parse
+     * first with no (or the supplied) password, and only when that
+     * fails with a password demand — and no password was supplied —
+     * try each saved password in order. The old app flow loaded the
+     * saved password proactively only when its encryption sniff
+     * fired, so a PDF whose `/Encrypt` marker the sniff missed, or
+     * an encrypted CAS inside a ZIP, prompted despite a saved
+     * password. A supplied-but-wrong password never falls through
+     * to saved ones (preview.py:2250), and a non-PDF/ZIP file never
+     * retries. Saved arrays are wiped here; the caller must not
+     * reuse them. Divergence: Chavanni retries PDFs only; Homefolio
+     * also retries ZIPs because its ZIP path can surface the inner
+     * CAS's password demand.
+     */
+    fun parseWithSavedPasswords(
+        bytes: ByteArray,
+        fileName: String?,
+        mimeType: String?,
+        password: CharArray? = null,
+        savedPasswords: () -> List<CharArray>,
+    ): ParseResult {
+        try {
+            return parse(bytes, fileName, mimeType, password)
+        } catch (first: WrongPdfPasswordException) {
+            val supplied = password != null &&
+                password.any { !it.isWhitespace() }
+            val name = fileName?.lowercase().orEmpty()
+            val looksPdfOrZip = name.endsWith(".pdf") ||
+                name.endsWith(".zip") ||
+                StatementFormatDetector.pdfHeaderOffset(bytes) >= 0 ||
+                (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() &&
+                    bytes[1] == 'K'.code.toByte())
+            if (supplied || !looksPdfOrZip) throw first
+            val candidates = savedPasswords()
+            try {
+                for (candidate in candidates) {
+                    if (candidate.all { it.isWhitespace() }) continue
+                    try {
+                        val result = parse(bytes, fileName, mimeType, candidate)
+                        return result.copy(
+                            warnings = listOf(
+                                "Unlocked using your saved CAS password.",
+                            ) + result.warnings,
+                        )
+                    } catch (e: WrongPdfPasswordException) {
+                        continue
+                    }
+                }
+            } finally {
+                candidates.forEach { it.fill('\u0000') }
+            }
+            throw first
+        }
+    }
+
     private fun parseInternal(
         bytes: ByteArray,
         fileName: String?,
@@ -487,7 +545,19 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
             StatementFormat.PDF -> parsePdf(bytes, password)
             StatementFormat.ZIP -> parseZip(bytes, password, budget, depth)
             StatementFormat.XLSX -> try {
-                XlsxImport.parse(bytes)
+                XlsxImport.parse(bytes, fileName = fileName)
+            } catch (e: CsvException) {
+                // Broker parsers refuse a sheet missing required
+                // headers with CsvException (shared tabular code);
+                // on the XLSX path that is a spreadsheet parse
+                // failure, not an uncaught crash.
+                throw StatementImportException(
+                    ImportStage.PARSE,
+                    "That spreadsheet could not be read (stage: parse). " +
+                        "Re-export it as .xlsx or .csv from the broker " +
+                        "and try again. Nothing was added. (${e.message})",
+                    e,
+                )
             } catch (e: XlsxException) {
                 throw StatementImportException(
                     ImportStage.PARSE,
@@ -508,7 +578,7 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                 )
             }
             StatementFormat.CSV -> try {
-                TabularParsers.parseCsv(bytes)
+                TabularParsers.parseCsv(bytes, fileName = fileName)
             } catch (e: CsvException) {
                 throw StatementImportException(
                     ImportStage.PARSE,
@@ -536,8 +606,9 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         if (pdfExtractor is AlternatePdfTextExtractor &&
             alternateRetryNeeded(primary, best)
         ) {
-            // Sort-by-position interleaves multi-column CAS pages and
-            // merges tight columns. A zero-row parse is not the only
+            // The primary layout (positioned cells for depository
+            // CAS, sorted text otherwise) can interleave
+            // multi-column CAS pages and merge tight columns. A zero-row parse is not the only
             // garbled outcome: holdings-only, or a stray row from a
             // long document, is just as suspect. Retry the other
             // layouts and keep the best evidence — most rows wins,
@@ -694,10 +765,13 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         var candidateCount = 0
         var bestParsed: ParseResult? = null
         var bestParsedScore = Int.MIN_VALUE
+        var bestParsedKey: ZipCandidateKey? = null
         var bestParsedPanSuffixes = emptySet<String>()
         var bestEncryptedScore: Int? = null
+        var bestEncryptedKey: ZipCandidateKey? = null
         var bestError: Exception? = null
         var bestErrorPriority = Int.MIN_VALUE
+        var bestErrorKey: ZipCandidateKey? = null
         var sawDocx = false
         var streamTruncated = false
         val panSuffixes = mutableSetOf<String>()
@@ -710,8 +784,19 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         val workbookPrefixes = mutableSetOf<String>()
         val workbookTooLarge = mutableSetOf<String>()
 
-        fun recordError(priority: Int, error: Exception) {
-            if (priority > bestErrorPriority) {
+        fun recordError(priority: Int, error: Exception, path: String = "") {
+            // Deterministic tie-break: equal-priority errors resolve
+            // by entry-path hash, never by ZIP entry order, so the
+            // same ZIP re-packed in another order reports the same
+            // failure. The path itself is never surfaced.
+            val key = ZipCandidateKey(
+                score = priority,
+                contentHash = StatementFormatDetector.sha256Hex(
+                    path.toByteArray(Charsets.UTF_8),
+                ),
+            )
+            if (bestErrorKey == null || key > bestErrorKey!!) {
+                bestErrorKey = key
                 bestErrorPriority = priority
                 bestError = error
             }
@@ -770,14 +855,18 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                 // its name so a detailed CAS behind a password is
                 // not silently passed over for a readable summary.
                 val provisional = ENCRYPTED_CANDIDATE_BASE_SCORE + nameScore
-                if (bestEncryptedScore == null ||
-                    provisional > bestEncryptedScore!!
-                ) {
+                val key = ZipCandidateKey(
+                    score = provisional,
+                    nameScore = nameScore,
+                    contentHash = StatementFormatDetector.sha256Hex(content),
+                )
+                if (bestEncryptedKey == null || key > bestEncryptedKey!!) {
+                    bestEncryptedKey = key
                     bestEncryptedScore = provisional
                 }
                 return
             } catch (e: Exception) {
-                recordError(nameScore + kind.priority, e)
+                recordError(nameScore + kind.priority, e, path)
                 return
             }
             val resultPanSuffixes =
@@ -788,7 +877,27 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                         .mapNotNull { maskedPanSuffix(it.panMasked) }
             panSuffixes += resultPanSuffixes
             val score = parsedCandidateScore(result, nameScore)
-            if (score > bestParsedScore) {
+            // Tie-break beyond the capped score (transactions cap
+            // at 200, holdings at 100 in parsedCandidateScore):
+            // more rows, then the later statement period, then
+            // fewer skipped rows/warnings, then content hash.
+            // Entry order never decides, so re-packing the same
+            // ZIP cannot change which statement imports.
+            val key = ZipCandidateKey(
+                score = score,
+                nameScore = nameScore,
+                transactions = result.transactions.size,
+                holdings = result.holdings.size,
+                periodEndEpochDay = result.periodEnd?.toEpochDay()
+                    ?: Long.MIN_VALUE,
+                periodStartEpochDay = result.periodStart?.toEpochDay()
+                    ?: Long.MIN_VALUE,
+                negSkippedRows = -result.skippedRows,
+                negWarnings = -result.warnings.size,
+                contentHash = StatementFormatDetector.sha256Hex(content),
+            )
+            if (bestParsedKey == null || key > bestParsedKey!!) {
+                bestParsedKey = key
                 bestParsedScore = score
                 bestParsed = result
                 bestParsedPanSuffixes = resultPanSuffixes.toSet()
@@ -806,6 +915,7 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                         "to import (stage: read). Extract it and " +
                         "pick the statement file directly.",
                 ),
+                path,
             )
         }
 
@@ -1011,6 +1121,28 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                     "Nothing was added."
             },
         )
+    }
+
+    /** Deterministic ZIP candidate ordering; see parseZip. */
+    private data class ZipCandidateKey(
+        val score: Int,
+        val nameScore: Int = 0,
+        val transactions: Int = 0,
+        val holdings: Int = 0,
+        val periodEndEpochDay: Long = Long.MIN_VALUE,
+        val periodStartEpochDay: Long = Long.MIN_VALUE,
+        val negSkippedRows: Int = 0,
+        val negWarnings: Int = 0,
+        val contentHash: String = "",
+    ) : Comparable<ZipCandidateKey> {
+        override fun compareTo(other: ZipCandidateKey): Int =
+            compareValuesBy(
+                this, other,
+                { it.score }, { it.transactions }, { it.holdings },
+                { it.periodEndEpochDay }, { it.periodStartEpochDay },
+                { it.negSkippedRows }, { it.negWarnings },
+                { it.nameScore }, { it.contentHash },
+            )
     }
 
     private enum class ZipCandidateKind(val priority: Int) {
@@ -1348,7 +1480,12 @@ private class ZipBudgetExceededException(
  * Ledger events as dedup input. The stored ingest fingerprint
  * (`ingest:<sha256>` dedup key) is passed through, so re-importing the
  * same statement classifies every row Duplicate exactly; material
- * fields are also filled for near-match conflict detection.
+ * fields are also filled for near-match conflict detection. Import
+ * provenance (the batch that created or duplicate-matched the event)
+ * supplies the exact source kind and external id the ledger event
+ * itself does not store, so the same-external-id, proven-distinct
+ * trade-id and cross-source date-shift rules in buildPreview can
+ * fire against stored rows, not only within one file.
  */
 fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
     val reversedIds = data.events.filterIsInstance<Reversal>()
@@ -1386,14 +1523,18 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
             }
             val account = data.accountsById[event.meta.accountId]
             val person = data.peopleById[event.meta.personId]
+            val provenance = data.importProvenance[event.id]
             ExistingTransaction(
                 id = event.id.toString(),
-                // Source is not recoverable from the dedup key; the
-                // fingerprint match is what near-match rules rely on.
-                // Transfers are the exception: settlement must tell a
-                // depository delivery (CAS import) from a manual gift
-                // or broker transfer, so those carry a marker source.
-                source = when {
+                // Exact source from import provenance when known.
+                // Without it (manual entry, reassigned/restored copy)
+                // transfers still carry a marker source: settlement
+                // must tell a depository delivery (CAS import) from a
+                // manual gift or broker transfer.
+                source = provenance?.let {
+                    runCatching { SourceKind.valueOf(it.sourceKind) }
+                        .getOrNull()
+                } ?: when {
                     event is TransferIn || event is TransferOut ->
                         if (event.meta.source ==
                             com.homefolio.model.EventSource.CAS_IMPORT
@@ -1404,6 +1545,8 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                         }
                     else -> SourceKind.UNKNOWN
                 },
+                externalId = provenance?.externalId
+                    ?.trim()?.ifEmpty { null },
                 instrument = InstrumentRef(
                     isin = instrument?.isin,
                     symbol = instrument?.symbol,
@@ -1447,6 +1590,50 @@ internal fun maskedPanSuffix(masked: String?): String? =
 /** Display/storage masked form used across the app: ••••••4821. */
 internal fun displayMaskedPan(masked: String?): String? =
     maskedPanSuffix(masked)?.let { "••••••$it" }
+
+/**
+ * Canonical identity of a masked account/folio reference. The same
+ * folio arrives as `XXXXXX4821`, `••••••4821`, `XXXX-4821` or
+ * `**4821` depending on source; comparing verbatim created a second
+ * account (and a second deterministic id) for one folio. A masked
+ * reference keys on its visible part only — mask glyph and mask
+ * length are presentation, and two folios that mask to the same
+ * visible part were already indistinguishable. An unmasked
+ * reference keys on its full value and never equals a masked one.
+ * Label prefixes ("Folio ••4821") are dropped.
+ */
+internal fun canonicalMaskedRefKey(ref: String?): String? {
+    if (ref.isNullOrBlank()) return null
+    val upper = ref.uppercase()
+    var alnum = upper.replace(Regex("[•·*]"), "X")
+        .replace(Regex("[^A-Z0-9]"), "")
+    for (label in listOf(
+        "FOLIONO", "FOLIO", "ACCOUNTNO", "ACCOUNT",
+        "CLIENTID", "CLIENT", "BOID", "DPID",
+    )) {
+        if (alnum.startsWith(label) && alnum.length > label.length) {
+            alnum = alnum.removePrefix(label)
+            break
+        }
+    }
+    if (alnum.isEmpty()) return null
+    val visible = alnum.trimStart('X')
+    return if (visible.length < alnum.length) {
+        "masked:" + visible.ifEmpty { alnum }
+    } else {
+        "full:$alnum"
+    }
+}
+
+/** Display form of a masked reference: `XXXX` + visible part. */
+internal fun canonicalMaskedRefDisplay(ref: String?): String? {
+    val key = canonicalMaskedRefKey(ref) ?: return null
+    return if (key.startsWith("masked:")) {
+        "XXXX" + key.removePrefix("masked:")
+    } else {
+        ref?.trim()
+    }
+}
 
 /**
  * Matches parsed rows to stored people/accounts/instruments, creating
@@ -1563,9 +1750,24 @@ class StatementIdentityResolver(
         assetClass: AssetClass,
     ): Account {
         val known = data.accounts + plannedAccounts.values
-        if (maskedRef != null) {
+        // X-mask canonicalisation for every source: depository rows
+        // emit ••••••<last4>, MF folios XXXXXX<last4>, manual
+        // accounts either; all are the same account. Matching keys
+        // on the visible part (canonicalMaskedRefKey); the planned
+        // display keeps the depository bullet form for demat
+        // sources and the X form elsewhere.
+        val canonicalKey = canonicalMaskedRefKey(maskedRef)
+        val canonicalRef = if (source == SourceKind.NSDL_CAS ||
+            source == SourceKind.CDSL_CAS
+        ) {
+            canonicalDepositoryMask(maskedRef)
+        } else {
+            canonicalMaskedRefDisplay(maskedRef)
+        }
+        if (canonicalKey != null) {
             known.firstOrNull {
-                it.personId == person.id && it.identifierMasked == maskedRef
+                it.personId == person.id &&
+                    canonicalMaskedRefKey(it.identifierMasked) == canonicalKey
             }?.let { return it }
         }
         val type = when (source) {
@@ -1590,16 +1792,18 @@ class StatementIdentityResolver(
         }
         val label = buildString {
             append(sourceLabel(source))
-            if (maskedRef != null) append(" ").append(maskedRef)
+            if (canonicalRef != null) append(" ").append(canonicalRef)
         }
         known.firstOrNull { it.personId == person.id && it.label == label }?.let { return it }
         val account = Account(
-            id = deterministicId("account:${person.id}:$type:${maskedRef ?: label}"),
+            id = deterministicId(
+                "account:${person.id}:$type:${canonicalKey ?: label}",
+            ),
             personId = person.id,
             type = type,
             label = label,
             institution = sourceLabel(source),
-            identifierMasked = maskedRef,
+            identifierMasked = canonicalRef,
         )
         plannedAccounts[account.id] = account
         return account

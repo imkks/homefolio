@@ -125,4 +125,38 @@ class CsvAndValuesTest {
         assertEquals("XXXX", maskAccountRef("123"))
         assertNull(maskAccountRef("  "))
     }
+
+    @Test
+    fun `pipe delimiter detected and quoted pipes kept`() {
+        val document = CsvParser.parse(
+            "date|symbol|qty\n2024-04-01|\"TCS|EQ\"|10".toByteArray(),
+        )
+        assertEquals('|', document.delimiter)
+        assertEquals(listOf("2024-04-01", "TCS|EQ", "10"), document.dataRows[0].fields)
+    }
+
+    @Test
+    fun `utf16 without bom detected from nul pattern`() {
+        val text = "date,symbol,qty\n2024-04-01,TCS,10"
+        val le = CsvParser.parse(text.toByteArray(Charsets.UTF_16LE))
+        assertEquals("UTF-16LE", le.encodingName)
+        assertEquals(listOf("2024-04-01", "TCS", "10"), le.dataRows[0].fields)
+        assertTrue(le.warnings.any { "no byte-order mark" in it })
+        val be = CsvParser.parse(text.toByteArray(Charsets.UTF_16BE))
+        assertEquals("UTF-16BE", be.encodingName)
+        assertEquals(listOf("2024-04-01", "TCS", "10"), be.dataRows[0].fields)
+    }
+
+    @Test
+    fun `utf32 and malformed declared utf16 refused by name`() {
+        val utf32 = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0, 0) +
+            "a,b".toByteArray(Charsets.UTF_16LE)
+        val error = assertThrows(CsvException::class.java) {
+            CsvParser.parse(utf32)
+        }
+        assertTrue(error.message!!.contains("UTF-32"))
+        // BOM declares UTF-16LE but the payload has an odd byte count.
+        val malformed = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x61)
+        assertThrows(CsvException::class.java) { CsvParser.parse(malformed) }
+    }
 }

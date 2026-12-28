@@ -245,6 +245,28 @@ interface ImportDao {
     )
     fun observeAllWithInsertedCount(): Flow<List<ImportWithInsertedCount>>
 
+    /**
+     * Provenance of every ledger event an import created or matched:
+     * the batch's source kind and the source row's external id.
+     * Ordered so the batch that created the event (NEW/CONFLICT)
+     * wins over a later batch that merely matched it as a
+     * DUPLICATE, earliest first within each class; callers keep
+     * the first row per event.
+     */
+    @Query(
+        """
+        SELECT it.event_id AS event_id, i.source_kind AS source_kind,
+               it.external_id AS external_id
+        FROM import_items it
+        JOIN imports i ON i.id = it.import_id
+        WHERE it.event_id IS NOT NULL
+        ORDER BY CASE WHEN it.classification IN ('NEW', 'CONFLICT')
+                      THEN 0 ELSE 1 END,
+                 i.committed_at ASC, it.id ASC
+        """,
+    )
+    fun observeProvenance(): Flow<List<ImportProvenanceRow>>
+
     @Query("SELECT * FROM imports WHERE id = :id")
     suspend fun getById(id: UUID): ImportEntity?
 
@@ -361,4 +383,11 @@ interface SettingsDao {
 data class ImportWithInsertedCount(
     @androidx.room.Embedded val importBatch: ImportEntity,
     @androidx.room.ColumnInfo(name = "inserted_count") val insertedCount: Int,
+)
+
+/** One import item's provenance for its ledger event. */
+data class ImportProvenanceRow(
+    @androidx.room.ColumnInfo(name = "event_id") val eventId: UUID,
+    @androidx.room.ColumnInfo(name = "source_kind") val sourceKind: String,
+    @androidx.room.ColumnInfo(name = "external_id") val externalId: String?,
 )
