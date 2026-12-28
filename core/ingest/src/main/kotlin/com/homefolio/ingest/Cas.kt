@@ -79,14 +79,23 @@ object CasTextParsers {
         val upperText = normalized.uppercase()
         val headText = normalized.lines().take(30)
             .joinToString("\n").uppercase()
+        val depositoryIssuer = "CENTRAL DEPOSITORY SERVICES" in headText ||
+            "NATIONAL SECURITIES DEPOSITORY" in headText ||
+            "NSDL CONSOLIDATED ACCOUNT STATEMENT" in headText ||
+            "ABOUT NSDL" in headText ||
+            "CDSL" in headText || "NSDL" in headText
+        val explicitMfIssuer = "CAMSCASWS" in upperText ||
+            "KFINCASWS" in upperText ||
+            ("MFCENTRAL" in headText && "CENTRAL DEPOSITORY" !in headText &&
+                "NATIONAL SECURITIES DEPOSITORY" !in headText)
         val forcedDepository =
-            ("MFCENTRAL" !in headText && "CAMS" !in headText &&
-                "KFINTECH" !in headText) &&
-                ("CDSL" in headText || "NSDL" in headText ||
-                    "CENTRAL DEPOSITORY" in headText ||
-                    "NATIONAL SECURITIES DEPOSITORY" in headText) &&
+            !explicitMfIssuer &&
+                depositoryIssuer &&
                 ("DP ID" in upperText || "BO ID" in upperText ||
-                    " UCC" in upperText || "BENEFICIARY" in upperText)
+                    "DPID" in upperText || " UCC" in upperText ||
+                    "BENEFICIARY" in upperText ||
+                    "HOLDING STATEMENT AS ON" in upperText ||
+                    "MUTUAL FUND UNITS HELD AS ON" in upperText)
         val result = if (forcedDepository) {
             DepositoryCasParser.parse(normalized)
         } else if (scored.size > 1 && scored[0].second >= 0.7 &&
@@ -303,9 +312,14 @@ private val DATE_TOKEN =
  * transaction lines only).
  */
 internal fun normalizeCasText(text: String): String = text
+    // Splice line-end / soft hyphens across wrapped tokens (notably
+    // 12-char ISINs split like "INF179K01\u00AD\nWN9" or "\u0002\n").
+    .replace(Regex("""[\u00AD\u0002\uFFFE]\r?\n"""), "")
+    .replace("\u0002", "")
+    .replace("\uFFFE", "")
     .replace("\u000C", "\n\u0001\n")
     .replace(Regex("""[\u00A0\u2000-\u200A\u202F\u205F\u3000]"""), " ")
-    .replace(Regex("""[\u200B-\u200D\uFEFF]"""), "")
+    .replace(Regex("""[\u200B-\u200D\uFEFF\u00AD]"""), "")
     .replace('\u2212', '-')
     .replace(Regex("""[\u2010-\u2015]"""), "-")
     .replace(Regex("""[\u2018\u2019]"""), "'")
@@ -3806,11 +3820,14 @@ object DepositoryCasParser : CasTextParser {
     }
 
     override fun parse(rawText: String): ParseResult {
-        // Positioned extraction is primary for depository CAS
-        // (casparser atoms in Chavanni): tab-cell text keeps blank
-        // Credit/Debit cells as explicit nil columns instead of
-        // flattening them away. Flat text passes through unchanged.
-        val text = positionedCellsToLines(normalizeCasText(rawText))
+        // Normalize once while preserving tab column boundaries and page
+        // break sentinels (\u0001). The faithful CDSL/NSDL parser uses
+        // tabs directly (keeping multi-word names like "ICICI PRUDENTIAL
+        // NIFTY 50 ETF" inside one cell); the legacy heuristic reader
+        // still gets positionedCellsToLines() so blank Credit/Debit
+        // columns stay explicit nil tokens.
+        val normalized = normalizeCasText(rawText)
+        val text = positionedCellsToLines(normalized)
         val detectedSource = detectSource(text)
         // Consolidated-layout zero-holdings fallback: the legacy
         // reader may rescue holdings the faithful transliteration
@@ -3847,24 +3864,24 @@ object DepositoryCasParser : CasTextParser {
         // (CdslCas.kt). Legacy heuristic parser below remains for NSDL and
         // non-consolidated variants; it is only a fallback when the
         // faithful parser reads no holdings at all.
-        if (detectedSource == SourceKind.CDSL_CAS && CdslCasParser.looksLikeCdslCas(text)) {
-            val faithful = CdslCasParser.parse(text)
+        if (detectedSource == SourceKind.CDSL_CAS && CdslCasParser.looksLikeCdslCas(normalized)) {
+            val faithful = CdslCasParser.parse(normalized)
             if (faithful.holdings.isNotEmpty()) {
                 return faithful.withCanonicalDepositoryMasks()
             }
             return consolidatedFallback(faithful, "CDSL")
         }
         // NSDL consolidated CAS in the casparser layout (summary
-        // roster + HOLDING STATEMENT + MUTUAL FUND UNITS HELD):
-        // holdings only, converted per _parse_demat_cas with the
-        // NSDL balance-shortfall rule, instead of the legacy reader
-        // importing its transaction section as transfers. Legacy
-        // remains for non-consolidated NSDL variants and as the
-        // zero-holdings fallback.
+        // roster + HOLDING STATEMENT + MUTUAL FUND UNITS HELD /
+        // Mutual Fund Folios (F) / Equities (E)): holdings only,
+        // converted per _parse_demat_cas with the NSDL balance-shortfall
+        // rule, instead of the legacy reader importing its transaction
+        // section as transfers. Legacy remains for non-consolidated NSDL
+        // variants and as the zero-holdings fallback.
         if (detectedSource == SourceKind.NSDL_CAS &&
-            CdslCasParser.looksLikeNsdlCas(text)
+            CdslCasParser.looksLikeNsdlCas(normalized)
         ) {
-            val faithful = CdslCasParser.parse(text, SourceKind.NSDL_CAS)
+            val faithful = CdslCasParser.parse(normalized, SourceKind.NSDL_CAS)
             if (faithful.holdings.isNotEmpty()) {
                 return faithful.withCanonicalDepositoryMasks()
             }

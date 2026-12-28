@@ -761,6 +761,9 @@ fun ImportReviewScreen(
                                         holding.asOfDate?.let {
                                             append(" · ${it.dateText()}")
                                         }
+                                        holding.instrument.isin?.let {
+                                            append(" · $it")
+                                        }
                                         folioOrAccountText(
                                             holding.instrument.folioMasked,
                                             holding.accountMasked,
@@ -805,6 +808,56 @@ fun ImportReviewScreen(
                                         color = HfColors.MutedSlate,
                                     ),
                                 )
+                                val extraDetails = buildList {
+                                    holding.rawFields["broker_name"]?.takeIf { it.isNotBlank() }?.let {
+                                        add(it)
+                                    }
+                                    holding.rawFields["distrib_mode"]?.takeIf { it.isNotBlank() }?.let {
+                                        add(it)
+                                    }
+                                    holding.rawFields["ucc"]?.takeIf { it.isNotBlank() }?.let {
+                                        add("UCC $it")
+                                    }
+                                    val totalCost = holding.rawFields["total_cost"]?.toBigDecimalOrNull()
+                                    if (totalCost != null) {
+                                        add("Invested ${totalCost.moneyText(hidden = amountsHidden)}")
+                                    } else {
+                                        holding.averageCost?.let {
+                                            add("Avg cost ${it.moneyText(hidden = amountsHidden)}")
+                                        }
+                                    }
+                                    holding.rawFields["pnl"]?.toBigDecimalOrNull()?.let {
+                                        add("P&L ${it.signedMoneyText(hidden = amountsHidden)}")
+                                    }
+                                    holding.rawFields["return_pct"]?.toBigDecimalOrNull()?.let {
+                                        val label = if (amountsHidden) "••••" else "${it.stripTrailingZeros().toPlainString()}%"
+                                        add("Return $label")
+                                    }
+                                    holding.rawFields["ter"]?.toBigDecimalOrNull()?.let {
+                                        add("TER ${it.stripTrailingZeros().toPlainString()}%")
+                                    }
+                                    holding.rawFields["coupon_rate"]?.toBigDecimalOrNull()?.let {
+                                        add("Coupon ${it.stripTrailingZeros().toPlainString()}%")
+                                    }
+                                    holding.rawFields["coupon_frequency"]?.takeIf { it.isNotBlank() }?.let {
+                                        add(it)
+                                    }
+                                    holding.rawFields["maturity_date"]?.takeIf { it.isNotBlank() }?.let {
+                                        add("Mat. $it")
+                                    }
+                                    holding.rawFields["face_value"]?.toBigDecimalOrNull()?.let {
+                                        add("FV ${it.moneyText(hidden = amountsHidden)}")
+                                    }
+                                }
+                                if (extraDetails.isNotEmpty()) {
+                                    Spacer(Modifier.height(HfSpace.Xs))
+                                    Text(
+                                        text = extraDetails.joinToString(" · "),
+                                        style = HfTextStyles.Caption.copy(
+                                            color = HfColors.Secondary,
+                                        ),
+                                    )
+                                }
                                 RowFlags(
                                     flags = rowFlags(
                                         confidence = holding.confidence,

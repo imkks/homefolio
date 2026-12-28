@@ -579,6 +579,23 @@ private val UPSTOX_RECIPE = BrokerRecipe(
     ),
 )
 
+// kotak_neo_transaction_statement.toml:11-26 (amount_basis before_charges;
+// GST/Brokerage/Misc./Total Charges/STT/CTT handled via chargesSummed).
+private val KOTAK_NEO_RECIPE = BrokerRecipe(
+    id = "kotak_neo_transaction_statement",
+    columns = listOf(
+        "Trade Date", "Trade Time", "Order Time", "Security Name", "ISIN",
+        "Exchange", "Order Source", "Transaction Type", "Quantity",
+        "Market Rate", "Total", "GST", "Brokerage", "Misc.",
+        "Total Charges", "STT/CTT",
+    ),
+    fields = listOf(
+        "date", "ignore", "ignore", "name", "isin", "ignore", "ignore",
+        "type", "quantity", "price", "amount", "ignore", "ignore",
+        "ignore", "fees", "stt",
+    ),
+)
+
 /**
  * Required-header refusal. Chavanni Zerodha raises when the tradebook
  * header is absent (`parsers/zerodha.py:204-209,525-530`); the mapped
@@ -1470,6 +1487,182 @@ object UpstoxParser : TabularParser, KnownHeaders {
             warnings = warnings + listOfNotNull(
                 emptyStatusWarning(data, usable.rows, aliases),
             ), skippedRows = skipped,
+        )
+    }
+}
+
+/**
+ * Kotak Neo Transaction Statement (CSV), transliterating Chavanni's
+ * bundled `kotak_neo_transaction_statement.toml` recipe.
+ */
+object KotakNeoParser : TabularParser, KnownHeaders {
+    override val source = SourceKind.KOTAK_NEO
+
+    private val aliases = mapOf(
+        "symbol" to listOf("symbol", "trading symbol", "scrip"),
+        "name" to listOf("security name", "scrip name", "company name", "name"),
+        "isin" to listOf("isin", "isin code"),
+        "type" to listOf("transaction type", "trade type", "buy/sell", "side", "type"),
+        "quantity" to listOf("quantity", "qty", "traded quantity"),
+        "price" to listOf("market rate", "price", "trade price", "rate", "avg price"),
+        "amount" to listOf("total", "trade value", "amount", "value", "net amount"),
+        "tradeDate" to listOf("trade date", "date", "order date", "execution date"),
+        "tradeId" to listOf("trade id", "trade num", "trade number", "trade no"),
+        "orderId" to listOf("order id", "order number", "order no"),
+        "exchange" to listOf("exchange"),
+        "segment" to listOf("segment", "market segment", "product", "product type"),
+        "orderSource" to listOf("order source"),
+        "status" to listOf("status", "order status", "order state"),
+        "account" to listOf("account", "account number", "client id", "client_id", "ucc"),
+        "tradeTime" to listOf("trade time", "order time"),
+        "charges" to listOf("charges", "misc.", "misc"),
+    )
+
+    override val knownHeaders: Set<String> =
+        aliases.values.flatten().toSet() + CHARGE_COMPONENT_HEADERS + CHARGE_TOTAL_HEADERS +
+            setOf("stt/ctt", "misc.", "misc", "order source", "order time")
+
+    override fun headerConfidence(headers: List<String>): Double =
+        if (KOTAK_NEO_RECIPE.matches(headers)) {
+            1.0
+        } else {
+            signatureConfidence(
+                headers,
+                listOf(
+                    "security name", "order source", "transaction type",
+                    "market rate", "total charges", "stt/ctt",
+                    "isin", "trade date", "quantity",
+                ),
+            ) * 0.95
+        }
+
+    override fun parse(data: TabularData): ParseResult {
+        requireBrokerHeaders(
+            "Kotak Neo", data.headers, aliases,
+            listOf(
+                "date" to listOf("tradeDate"),
+                "name/ISIN/ticker" to listOf("name", "isin", "symbol"),
+                "quantity" to listOf("quantity"),
+                "price or amount" to listOf("price", "amount"),
+                "type" to listOf("type"),
+            ),
+        )
+        val recipe = KOTAK_NEO_RECIPE.takeIf { it.matches(data.headers) }
+        val usable = usableRows(data, knownHeaders)
+        val extraStatus = ExtraStatusColumns(data, usable.rows, knownHeaders)
+        var skipped = usable.skipped
+        val warnings = (data.warnings + usable.warnings +
+            listOfNotNull(netAmountWarning(data)) +
+            listOfNotNull(recipe?.let {
+                "Matched exact ordered-heading recipe ${it.id}; " +
+                    "columns read positionally (amount before charges)"
+            })).toMutableList()
+        val transactions = mutableListOf<ParsedTransaction>()
+        for (row in usable.rows) {
+            val rowRecipe = recipe?.takeIf { row.headers == null }
+            val r = RowReader(
+                row.headers ?: data.headers, row, aliases,
+                rowRecipe?.positional() ?: emptyMap(),
+            )
+            if (isNonExecuted(r.get("status")) || extraStatus.leaveOut(row)) {
+                skipped++
+                warnings += "Line ${row.lineNumber}: skipped non-executed order (status: ${maskPansInText(r.get("status").orEmpty())})"
+                continue
+            }
+            if (!isAllowedSegment(r.get("segment"))) {
+                skipped++
+                warnings += "Line ${row.lineNumber}: skipped non-delivery segment row " +
+                    "(${normalizedSegment(r.get("segment"))}); only EQ/MF/delivery rows are imported - F&O needs its own statement"
+                continue
+            }
+            val rowWarnings = row.repairWarnings.toMutableList()
+            val quantitySigned = decimalCell(r.get("quantity"), rowWarnings)
+            val quantity = quantitySigned?.abs()
+            val price = priceValue(r.get("price"), rowWarnings)
+            val amountSigned = decimalCell(r.get("amount"), rowWarnings)
+            val mappedType = when (r.get("type")?.trim()?.uppercase()) {
+                "BUY" -> TxType.BUY
+                "SELL" -> TxType.SELL
+                else -> mapTxType(r.get("type"))
+            }
+            val (signedType, signWarnings) = applySignConvention(
+                mappedType, r.get("type"), quantitySigned, amountSigned,
+            )
+            rowWarnings += signWarnings
+            val statusQ = statusQuestion(r.get("status")) ?: extraStatus.question(row)
+            statusQ?.let { rowWarnings += it }
+            val type = if (statusQ != null) null else signedType
+            amountMismatchWarning(amountSigned?.abs(), quantity, price)?.let { rowWarnings += it }
+            val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
+            // Recipe reads Total Charges (fees) and STT/CTT (stt) separately;
+            // reuse chargesSummed when non-recipe headers are present.
+            val charges = if (rowRecipe != null) {
+                val totalCharges = decimalCell(row.fields.getOrNull(14), rowWarnings)?.abs()
+                val stt = decimalCell(row.fields.getOrNull(15), rowWarnings)?.abs()
+                val gst = decimalCell(row.fields.getOrNull(11), rowWarnings)?.abs()
+                val brokerage = decimalCell(row.fields.getOrNull(12), rowWarnings)?.abs()
+                val misc = decimalCell(row.fields.getOrNull(13), rowWarnings)?.abs()
+                val componentSum = listOfNotNull(gst, brokerage, misc)
+                    .takeIf { it.isNotEmpty() }
+                    ?.fold(BigDecimal.ZERO, BigDecimal::add)
+                val baseCharges = totalCharges ?: componentSum
+                if (totalCharges != null && componentSum != null &&
+                    totalCharges.subtract(componentSum).abs() > BigDecimal("0.05")
+                ) {
+                    rowWarnings += "Total Charges ($totalCharges) differs from GST+Brokerage+Misc. ($componentSum); kept Total Charges"
+                }
+                when {
+                    baseCharges != null && stt != null -> baseCharges + stt
+                    baseCharges != null -> baseCharges
+                    else -> stt
+                }
+            } else {
+                chargesSummed(r, rowWarnings)
+            }
+            val hash = accountHash("demat", "Kotak Neo", r.get("account"))
+            val (tradeDate, dateWarning) = dateCell(r.get("tradeDate"))
+            dateWarning?.let { rowWarnings += it }
+            val (resolvedQty, resolvedPrice, resolvedAmount) =
+                resolveAmounts(type, amountSigned?.abs(), quantity, price, rowWarnings)
+            transactions += finishRow(
+                ParsedTransaction(
+                    source = source,
+                    sourceRow = row.lineNumber,
+                    externalId = r.get("tradeId") ?: r.get("orderId"),
+                    instrument = InstrumentRef(
+                        isin = isin,
+                        symbol = symbol,
+                        name = r.get("name"),
+                    ),
+                    type = type,
+                    rawType = r.get("type"),
+                    tradeDate = tradeDate,
+                    quantity = resolvedQty,
+                    price = resolvedPrice,
+                    amount = resolvedAmount,
+                    charges = charges,
+                    currency = "INR",
+                    accountMasked = maskAccountRef(r.get("account"))
+                        ?: data.preambleAccountMasked,
+                    panMasked = data.preamblePanMasked,
+                    warnings = rowWarnings,
+                    notes = listOfNotNull(
+                        r.get("exchange")?.let { "Exchange: $it" },
+                        r.get("orderSource")?.let { "Order source: $it" },
+                    ).joinToString("; ").ifEmpty { null },
+                    rawFields = withAccountHash(
+                        rawFieldMap(row.headers ?: data.headers, row), hash,
+                    ),
+                ),
+            )
+        }
+        return ParseResult(
+            source, transactions,
+            panMasked = data.preamblePanMasked,
+            warnings = warnings + listOfNotNull(
+                emptyStatusWarning(data, usable.rows, aliases),
+            ),
+            skippedRows = skipped,
         )
     }
 }

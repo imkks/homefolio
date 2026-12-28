@@ -3,10 +3,14 @@ package com.homefolio.app.feature.inbox
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +28,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,9 +78,15 @@ import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionBlock
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.hfEntrance
+import com.homefolio.app.ui.state.ColumnMappingPromptState
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.ImportPhase
+import com.homefolio.app.ui.state.SheetChoicePromptState
 import com.homefolio.app.ui.state.instantText
+import com.homefolio.ingest.AmountBasis
+import com.homefolio.ingest.DateOrder
+import com.homefolio.ingest.MappedField
+import com.homefolio.ingest.TypeSource
 
 /** Statement mime types offered in the system file picker. */
 val STATEMENT_MIME_TYPES = arrayOf(
@@ -107,6 +119,8 @@ fun StatementImportHost(
 ) {
     val importState by state.importState.collectAsState()
     val prompt by state.passwordPrompt.collectAsState()
+    val sheetPrompt by state.sheetChoicePrompt.collectAsState()
+    val mappingPrompt by state.columnMappingPrompt.collectAsState()
     val haptics = LocalHapticFeedback.current
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -234,6 +248,477 @@ fun StatementImportHost(
             }
         }
     }
+
+    sheetPrompt?.let { current ->
+        SheetChoiceDialog(
+            current = current,
+            onSelectSheet = { sheetName ->
+                HfHaptics.confirm(haptics)
+                state.submitSelectedSheet(sheetName)
+            },
+            onDismiss = { state.cancelSheetChoice() },
+        )
+    }
+
+    mappingPrompt?.let { current ->
+        ColumnMappingDialog(
+            current = current,
+            onFieldChange = { index, field ->
+                state.updateColumnMappingField(index, field)
+            },
+            onTypeSourceChange = { state.updateColumnMappingTypeSource(it) },
+            onDateOrderChange = { state.updateColumnMappingDateOrder(it) },
+            onAmountBasisChange = { state.updateColumnMappingAmountBasis(it) },
+            onAccountNameChange = { state.updateColumnMappingAccountName(it) },
+            onConfirm = { rememberMapping ->
+                HfHaptics.confirm(haptics)
+                state.submitColumnMapping(rememberMapping)
+            },
+            onDismiss = { state.cancelColumnMapping() },
+        )
+    }
+}
+
+@Composable
+private fun SheetChoiceDialog(
+    current: SheetChoicePromptState,
+    onSelectSheet: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    HfDialog(
+        onDismissRequest = onDismiss,
+        title = "Choose sheet",
+        dismissText = "Cancel",
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+            Text(
+                text = current.fileName,
+                color = HfColors.Ivory,
+                style = HfTextStyles.MonoCaption,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = current.message,
+                color = HfColors.Secondary,
+                style = HfTextStyles.BodySmall,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+                current.sheets.forEach { sheet ->
+                    val statusNote = buildList {
+                        if (sheet.hidden) add("Hidden")
+                        if (!sheet.hasContent) add("Empty")
+                    }.joinToString(" · ")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = HfShape.MinTouchTarget)
+                            .clip(RoundedCornerShape(HfShape.ControlRadius))
+                            .background(HfColors.Higher)
+                            .border(
+                                1.dp,
+                                HfColors.Outline,
+                                RoundedCornerShape(HfShape.ControlRadius),
+                            )
+                            .clickable(
+                                role = Role.Button,
+                                onClick = { onSelectSheet(sheet.name) },
+                            )
+                            .padding(horizontal = HfSpace.Md, vertical = HfSpace.Sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = sheet.name,
+                            color = HfColors.Ivory,
+                            style = HfTextStyles.CardTitle,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (statusNote.isNotEmpty()) {
+                            Spacer(Modifier.width(HfSpace.Sm))
+                            Text(
+                                text = statusNote,
+                                color = HfColors.MutedSlate,
+                                style = HfTextStyles.Caption,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnMappingDialog(
+    current: ColumnMappingPromptState,
+    onFieldChange: (Int, MappedField) -> Unit,
+    onTypeSourceChange: (TypeSource) -> Unit,
+    onDateOrderChange: (DateOrder) -> Unit,
+    onAmountBasisChange: (AmountBasis) -> Unit,
+    onAccountNameChange: (String) -> Unit,
+    onConfirm: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var rememberMapping by remember(current.fileName, current.sheetName) {
+        mutableStateOf(true)
+    }
+    HfDialog(
+        onDismissRequest = onDismiss,
+        title = "Match columns",
+        confirmText = if (current.busy) "Importing" else "Import rows",
+        busy = current.busy,
+        onConfirm = { onConfirm(rememberMapping) },
+        confirmEnabled = !current.busy,
+    ) {
+        // No inner verticalScroll here: HfDialog already scrolls content
+        // inside a bounded Column.
+        Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Xs)) {
+                Text(
+                    text = if (current.sheetName != null) {
+                        "${current.fileName} · ${current.sheetName}"
+                    } else {
+                        current.fileName
+                    },
+                    color = HfColors.Ivory,
+                    style = HfTextStyles.MonoCaption,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "This file layout is not built in yet. " +
+                        "Pick what each column means so Homefolio can read it.",
+                    color = HfColors.Secondary,
+                    style = HfTextStyles.BodySmall,
+                )
+            }
+
+            if (current.questions.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(HfShape.SmallRadius))
+                        .background(HfColors.Higher)
+                        .padding(HfSpace.Sm),
+                    verticalArrangement = Arrangement.spacedBy(HfSpace.Xs),
+                ) {
+                    current.questions.take(4).forEach { question ->
+                        Text(
+                            text = "• $question",
+                            color = HfColors.Secondary,
+                            style = HfTextStyles.Caption,
+                        )
+                    }
+                }
+            }
+
+            if (current.error != null) {
+                Text(
+                    text = current.error,
+                    modifier = Modifier.semantics {
+                        liveRegion = LiveRegionMode.Assertive
+                    },
+                    color = HfColors.LossRose,
+                    style = HfTextStyles.BodySmall,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Xs)) {
+                Text(
+                    text = "Account name (optional)",
+                    color = HfColors.Ivory,
+                    style = HfTextStyles.Label,
+                )
+                OutlinedTextField(
+                    value = current.accountName,
+                    onValueChange = onAccountNameChange,
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = "e.g. Zerodha demat",
+                            color = HfColors.MutedSlate,
+                            style = HfTextStyles.Input,
+                        )
+                    },
+                    textStyle = HfTextStyles.Input.copy(color = HfColors.Ivory),
+                    shape = RoundedCornerShape(HfShape.ControlRadius),
+                    colors = hfFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                )
+            }
+
+            MappingOptionChipGroup(
+                label = "Trade direction",
+                options = TypeSource.entries,
+                selected = current.typeSource,
+                optionLabel = ::typeSourceLabel,
+                onSelect = onTypeSourceChange,
+            )
+
+            MappingOptionChipGroup(
+                label = "Date order",
+                options = DateOrder.entries,
+                selected = current.dateOrder,
+                optionLabel = { if (it == DateOrder.DMY) "DD/MM/YYYY" else "MM/DD/YYYY" },
+                onSelect = onDateOrderChange,
+            )
+
+            MappingOptionChipGroup(
+                label = "Amount column",
+                options = AmountBasis.entries,
+                selected = current.amountBasis,
+                optionLabel = {
+                    if (it == AmountBasis.BEFORE_CHARGES) {
+                        "Before charges"
+                    } else {
+                        "After charges"
+                    }
+                },
+                onSelect = onAmountBasisChange,
+            )
+
+            Hairline()
+
+            Text(
+                text = "Columns",
+                color = HfColors.Ivory,
+                style = HfTextStyles.Label,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Sm)) {
+                current.headers.forEachIndexed { index, header ->
+                    val assigned = current.fields.getOrNull(index) ?: MappedField.IGNORE
+                    val sample = current.sampleValues.getOrNull(index).orEmpty()
+                    ColumnMappingRow(
+                        header = header.ifBlank { "Column ${index + 1}" },
+                        sample = sample,
+                        assigned = assigned,
+                        onSelect = { onFieldChange(index, it) },
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = HfShape.MinTouchTarget)
+                    .clip(RoundedCornerShape(HfShape.ControlRadius))
+                    .toggleable(
+                        value = rememberMapping,
+                        role = Role.Checkbox,
+                    ) { rememberMapping = it }
+                    .padding(end = HfSpace.Sm),
+            ) {
+                Checkbox(
+                    checked = rememberMapping,
+                    onCheckedChange = null,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = HfColors.Champagne,
+                        checkmarkColor = HfColors.OnChampagne,
+                        uncheckedColor = HfColors.MutedSlate,
+                    ),
+                )
+                Spacer(Modifier.width(HfSpace.Sm))
+                Text(
+                    text = "Remember for this format (headings only, no balances)",
+                    modifier = Modifier.weight(1f),
+                    color = HfColors.Secondary,
+                    style = HfTextStyles.BodySmall,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> MappingOptionChipGroup(
+    label: String,
+    options: List<T>,
+    selected: T,
+    optionLabel: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Xs)) {
+        Text(
+            text = label,
+            color = HfColors.Ivory,
+            style = HfTextStyles.Label,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Xs),
+        ) {
+            options.forEach { option ->
+                val isSelected = option == selected
+                Text(
+                    text = optionLabel(option),
+                    style = HfTextStyles.Caption.copy(
+                        color = if (isSelected) {
+                            HfColors.OnChampagneWash
+                        } else {
+                            HfColors.Secondary
+                        },
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(HfShape.PillRadius))
+                        .background(
+                            if (isSelected) HfColors.ChampagneTint else HfColors.Higher,
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelected) HfColors.Champagne else HfColors.Outline,
+                            RoundedCornerShape(HfShape.PillRadius),
+                        )
+                        .clickable(
+                            role = Role.RadioButton,
+                            onClick = { onSelect(option) },
+                        )
+                        .padding(horizontal = HfSpace.Md, vertical = 6.dp),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnMappingRow(
+    header: String,
+    sample: String,
+    assigned: MappedField,
+    onSelect: (MappedField) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val isMapped = assigned != MappedField.IGNORE
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(HfShape.ControlRadius))
+            .background(HfColors.Higher)
+            .border(
+                1.dp,
+                if (isMapped) HfColors.Champagne else HfColors.Outline,
+                RoundedCornerShape(HfShape.ControlRadius),
+            )
+            .padding(horizontal = HfSpace.Md, vertical = HfSpace.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = header,
+                color = HfColors.Ivory,
+                style = HfTextStyles.BodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (sample.isNotBlank()) {
+                Text(
+                    text = sample,
+                    color = HfColors.MutedSlate,
+                    style = HfTextStyles.MonoCaption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box {
+            Text(
+                text = mappedFieldLabel(assigned),
+                style = HfTextStyles.Caption.copy(
+                    color = if (isMapped) HfColors.Champagne else HfColors.Secondary,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(HfShape.PillRadius))
+                    .background(
+                        if (isMapped) HfColors.ChampagneTint else HfColors.Raised,
+                    )
+                    .border(
+                        1.dp,
+                        if (isMapped) HfColors.Champagne else HfColors.Outline,
+                        RoundedCornerShape(HfShape.PillRadius),
+                    )
+                    .clickable(
+                        role = Role.Button,
+                        onClick = { menuOpen = true },
+                    )
+                    .padding(horizontal = HfSpace.Md, vertical = 6.dp),
+                maxLines = 1,
+            )
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(HfShape.CardRadius))
+                    .background(HfColors.Higher)
+                    .border(
+                        1.dp,
+                        HfColors.Outline,
+                        RoundedCornerShape(HfShape.CardRadius),
+                    ),
+            ) {
+                MappedField.entries.forEach { field ->
+                    val active = field == assigned
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = mappedFieldLabel(field),
+                                style = HfTextStyles.BodySmall.copy(
+                                    color = if (active) {
+                                        HfColors.Champagne
+                                    } else {
+                                        HfColors.Ivory
+                                    },
+                                ),
+                                maxLines = 1,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onSelect(field)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun mappedFieldLabel(field: MappedField): String = when (field) {
+    MappedField.IGNORE -> "Ignore"
+    MappedField.DATE -> "Date"
+    MappedField.TYPE -> "Type"
+    MappedField.NAME -> "Name"
+    MappedField.ISIN -> "ISIN"
+    MappedField.TICKER -> "Ticker"
+    MappedField.QUANTITY -> "Quantity"
+    MappedField.BUY_QUANTITY -> "Buy qty"
+    MappedField.SELL_QUANTITY -> "Sell qty"
+    MappedField.PRICE -> "Price"
+    MappedField.AMOUNT -> "Amount"
+    MappedField.FEES -> "Fees"
+    MappedField.STT -> "STT"
+    MappedField.TRANSACTION_ID -> "Trade ID"
+    MappedField.ACCOUNT -> "Account"
+}
+
+private fun typeSourceLabel(source: TypeSource): String = when (source) {
+    TypeSource.COLUMN -> "Type column"
+    TypeSource.QUANTITY_SIGN -> "Qty sign (+/-)"
+    TypeSource.BUY_SELL_COLUMNS -> "Buy/Sell qty"
+    TypeSource.ALL_PURCHASES -> "All buys"
 }
 
 /**

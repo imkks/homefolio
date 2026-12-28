@@ -98,6 +98,16 @@ object CdslCasParser {
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
     private val NPS_SCHEME_MARKER = "nps trust"
+    // casparser/parsers/cdsl.py:121-136 NPS section patterns.
+    private val NPS_SP_RE = Regex("""NPS[-\s]*SP\s*:\s*([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
+    private val NPS_PRAN_RE = Regex("""PRAN\s*ID\s*:\s*([A-Z0-9]+)""", RegexOption.IGNORE_CASE)
+    private val NPS_VALUE_RE = Regex("""Portfolio\s+Value[^\d]*([\d,]+\.\d+)""", RegexOption.IGNORE_CASE)
+    private val NPS_TIER_RE = Regex("""\bTIER\s*[-\s]*(I{1,2}|1|2)\b""", RegexOption.IGNORE_CASE)
+    private val NPS_ASSET_RE = Regex("""\bSCHEME\s+([A-Za-z])\b""", RegexOption.IGNORE_CASE)
+    private val NPS_HOLDING_TEXT_RE = Regex(
+        """NPS\s+TRUST|PENSION\s+FUND|MANAGEMENT\s+LIMITED|SCHEME\s+[A-Z0-9]\s*-\s*TIER""",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** casparser detect.py: CDSL iff the header names the depository. */
     fun looksLikeCdslCas(text: String): Boolean {
@@ -205,6 +215,20 @@ object CdslCasParser {
         val totalCost: BigDecimal? = null, val avgCost: BigDecimal? = null,
         val ucc: String? = null, val folio: String? = null,
         val pnl: BigDecimal? = null, val returnPct: BigDecimal? = null,
+        val distribMode: String? = null,
+        val ter: BigDecimal? = null,
+        val commission: BigDecimal? = null,
+        val sourceRow: Int,
+    )
+
+    private data class BondRow(
+        val isin: String, val name: String?,
+        val numBonds: BigDecimal, val value: BigDecimal,
+        val marketPrice: BigDecimal? = null,
+        val faceValue: BigDecimal? = null,
+        val couponRate: BigDecimal? = null,
+        val couponFrequency: String? = null,
+        val maturityDate: String? = null,
         val sourceRow: Int,
     )
 
@@ -216,6 +240,7 @@ object CdslCasParser {
     ) {
         val equities = mutableListOf<EquityRow>()
         val mutualFunds = mutableListOf<MfRow>()
+        val bonds = mutableListOf<BondRow>()
     }
 
     private fun fullType(typeWord: String) = "${typeWord.uppercase()} Demat Account"
@@ -237,20 +262,121 @@ object CdslCasParser {
     private fun tokens(line: String): List<String> =
         line.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
 
+    /** Tab-preserving cells when positioned extraction emitted tabs; whitespace tokens otherwise. */
+    private fun cellsOf(line: String): List<String> =
+        if ('\t' in line) {
+            line.split('\t').map { it.trim() }.filter { it.isNotEmpty() }
+        } else {
+            tokens(line)
+        }
+
+    /** Flatten tabs to single spaces for regexes/marker checks. */
+    private fun flatText(line: String): String =
+        if ('\t' in line) line.replace(Regex("""\t+"""), " ") else line
+
+    private data class PagedLine(val page: Int, val lineNumber: Int, val raw: String)
+
+    private fun toPagedLines(text: String): List<PagedLine> {
+        var page = 1
+        val out = mutableListOf<PagedLine>()
+        for ((idx, line) in text.lines().withIndex()) {
+            if (line.trim() == PAGE_BREAK_SENTINEL) {
+                page++
+                continue
+            }
+            out += PagedLine(page = page, lineNumber = idx + 1, raw = line)
+        }
+        return out
+    }
+
+    private fun isDashOrNa(token: String): Boolean = token.trim() in DASH_TOKENS
+
+    private fun isDataPlaceholderOrNumber(token: String): Boolean {
+        val t = token.trim()
+        return looksNumeric(t) || t in DASH_TOKENS
+    }
+
+    private fun closesValue(qty: BigDecimal, price: BigDecimal, value: BigDecimal): Boolean {
+        if (qty.signum() <= 0 || price.signum() <= 0 || value.signum() <= 0) return false
+        val derived = qty.multiply(price)
+        val tol = maxOf(BigDecimal("0.01"), value.abs().multiply(BigDecimal("0.005")))
+        return derived.subtract(value).abs() <= tol
+    }
+
+    private fun pickBalanceClosing(
+        candidates: List<BigDecimal>,
+        price: BigDecimal,
+        value: BigDecimal,
+    ): BigDecimal {
+        if (candidates.isEmpty()) return BigDecimal.ZERO
+        val positives = candidates.filter { it.signum() > 0 }.ifEmpty { candidates }
+        if (price.signum() > 0 && value.signum() > 0) {
+            val closed = positives.filter { closesValue(it, price, value) }
+            if (closed.size == 1) return closed[0]
+        }
+        return positives.maxOrNull() ?: BigDecimal.ZERO
+    }
+
+    private fun isTruncatedValueFragment(r: BigDecimal, value: BigDecimal): Boolean {
+        if (r.signum() <= 0 || r >= value) return false
+        val intPart = r.toBigInteger().toString()
+        val digits = intPart.length
+        if (digits < 4) return false
+        val modulus = BigDecimal.TEN.pow(digits)
+        return value.subtract(r).remainder(modulus).signum() == 0
+    }
+
+    private fun dropValueFragments(
+        remaining: List<BigDecimal>,
+        lockedValue: BigDecimal,
+        totalCost: BigDecimal?,
+    ): List<BigDecimal> {
+        if (lockedValue.signum() <= 0) return remaining
+        val expectedPnl = if (totalCost != null && totalCost.signum() > 0) {
+            lockedValue - totalCost
+        } else null
+        return remaining.filter { r ->
+            (expectedPnl != null && relClose(r, expectedPnl)) ||
+                !isTruncatedValueFragment(r, lockedValue)
+        }
+    }
+
+    private fun parseNsdlCouponOrDate(token: String): Boolean =
+        COUPON_MATURITY_DATE_RE.matches(token.trim())
+
     fun parse(
         rawText: String,
         sourceKind: SourceKind = SourceKind.CDSL_CAS,
     ): ParseResult {
-        // Positioned extraction primary: tab cells keep blank
-        // columns as explicit nil tokens (see DepositoryParity.kt).
-        val text = positionedCellsToLines(normalizeCasText(rawText))
-        val lines = text.lines()
+        // Keep tab cell boundaries intact (positioned extraction emits
+        // '\t' between real columns so multi-word names like "ICICI
+        // PRUDENTIAL NIFTY 50 ETF" stay one cell). Page-break sentinels
+        // (\u0001) scope roster/scheme-meta/holdings phases just like
+        // casparser cdsl.py / nsdl.py.
+        val text = normalizeCasText(rawText)
+        val pagedLines = toPagedLines(text)
+        val maxPage = pagedLines.maxOfOrNull { it.page } ?: 1
+        // Scope roster to page 2 and scheme-meta/holdings to page >= 3 only
+        // when the document actually separates them across pages (matches
+        // casparser cdsl.py/nsdl.py without skipping holdings on short PDFs).
+        val hasPages = maxPage >= 3 &&
+            pagedLines.any {
+                it.page == 2 && Regex(
+                    """(?i)account\s+type|dp\s*id\s*:|mutual\s+fund\s+folios""",
+                ).containsMatchIn(flatText(it.raw))
+            } &&
+            pagedLines.none {
+                it.page == 2 && Regex(
+                    """(?i)holding\s+statement\s+as\s+on|mutual\s+fund\s+units\s+held""",
+                ).containsMatchIn(flatText(it.raw))
+            }
+        val lines = pagedLines.map { it.raw }
 
         // _find_period
         var periodStart: LocalDate? = null
         var periodEnd: LocalDate? = null
         for (line in lines) {
-            val m = PERIOD_RE.find(line) ?: continue
+            val m = PERIOD_RE.find(flatText(line)) ?: continue
             periodStart = parseCasDate(m.groupValues[1], null)
             periodEnd = parseCasDate(m.groupValues[2], null)
             break
@@ -259,21 +385,29 @@ object CdslCasParser {
             // Homefolio fallback (legacy parsePeriod) so holdings get an
             // as-of date; casparser would leave period empty and Chavanni
             // substitutes today_ist().
-            val (s, e) = parsePeriodFallback(text)
+            val (s, e) = parsePeriodFallback(flatText(text))
             if (periodStart == null) periodStart = s
             periodEnd = e
         }
 
-        // Phase 1: account roster (casparser: page 2; here whole document,
-        // same recognisers). Owners accumulate until a summary row.
+        // Phase 1: account roster (casparser: page 2; when no page
+        // markers exist, scan whole document with the same recognisers).
+        // Owners accumulate under "in the single/joint name(s) of" and
+        // are NOT cleared per demat row (one holder can have several
+        // demat accounts + MF folios under a single owner header).
         val accountsByKey = linkedMapOf<Triple<String, String, String>, DematAccount>()
         val orderedAccounts = mutableListOf<DematAccount>()
         var mfFoliosAccount: DematAccount? = null
         var pendingOwners = mutableListOf<String>() // masked PANs only
 
-        for (line in lines) {
-            val txt = line.trim()
-            if (txt.isEmpty()) continue
+        var rosterIdx = 0
+        while (rosterIdx < pagedLines.size) {
+            val pl = pagedLines[rosterIdx]
+            rosterIdx++
+            if (hasPages && pl.page != 2) continue
+            val rawTxt = pl.raw.trim()
+            if (rawTxt.isEmpty()) continue
+            val txt = flatText(rawTxt).trim()
             val ltxt = txt.lowercase()
             if ("in the single name of" in ltxt || "in the joint name" in ltxt) {
                 pendingOwners = mutableListOf()
@@ -285,60 +419,107 @@ object CdslCasParser {
                 }
                 continue
             }
-            summaryDematRow(txt, pendingOwners)?.let { (ac, key) ->
+            // Handle a summary demat row whose DP Id/Client Id or
+            // balance wrapped onto the next line.
+            var dematLine = rawTxt
+            if (Regex("""^(CDSL|NSDL)\s+Demat\s+Account\b""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(txt) &&
+                !SUMMARY_DPC_RE.containsMatchIn(txt) &&
+                rosterIdx < pagedLines.size &&
+                (!hasPages || pagedLines[rosterIdx].page == pl.page)
+            ) {
+                val nextTxt = pagedLines[rosterIdx].raw.trim()
+                if (nextTxt.isNotEmpty() &&
+                    !Regex("""^(CDSL|NSDL)\s+Demat\s+Account\b|^Mutual\s+Fund\s+Folios""", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(flatText(nextTxt))
+                ) {
+                    dematLine = "$rawTxt\t$nextTxt"
+                    rosterIdx++
+                }
+            }
+            summaryDematRow(dematLine, pendingOwners)?.let { (ac, key) ->
                 if (key !in accountsByKey) {
                     accountsByKey[key] = ac
                     orderedAccounts += ac
                 }
-                // Owners belong to the account they precede; the next
-                // account must not inherit them.
-                pendingOwners = mutableListOf()
                 return@let
             }
             if (mfFoliosAccount == null) {
-                summaryMfFoliosRow(txt, pendingOwners)?.let {
+                var mfLine = rawTxt
+                if (Regex("""^Mutual\s+Fund\s+Folios""", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(txt) &&
+                    cellsOf(rawTxt).none { looksNumeric(it) } &&
+                    rosterIdx < pagedLines.size &&
+                    (!hasPages || pagedLines[rosterIdx].page == pl.page)
+                ) {
+                    val nextTxt = pagedLines[rosterIdx].raw.trim()
+                    if (nextTxt.isNotEmpty() && tokens(flatText(nextTxt)).any { looksNumeric(it) }) {
+                        mfLine = "$rawTxt\t$nextTxt"
+                        rosterIdx++
+                    }
+                }
+                summaryMfFoliosRow(mfLine, pendingOwners)?.let {
                     mfFoliosAccount = it
                     orderedAccounts += it
-                    pendingOwners = mutableListOf()
                 }
             }
         }
 
         // Phase 2: scheme-code -> descriptive entries (cdsl.py phase 2).
-        // Bound-scan until the first per-account BO ID section header.
+        // Bound-scan from page 3 (when page breaks exist) up to the
+        // first per-account BO ID / DP ID section header.
         val schemeMeta = linkedMapOf<String, MutableList<MutableMap<String, String>>>()
         var pendingScheme = mutableMapOf<String, String>()
-        for (line in lines) {
-            val txt = line.trim()
+        var schemeIdx = 0
+        while (schemeIdx < pagedLines.size) {
+            val pl = pagedLines[schemeIdx]
+            schemeIdx++
+            if (hasPages && pl.page < 3) continue
+            val txt = flatText(pl.raw).trim()
+            if (txt.isEmpty()) continue
             if (SECTION_BOID_RE.containsMatchIn(txt)) break
-            when {
-                "Scheme Name :" in txt && "Scheme Code :" in txt -> {
-                    val sm = Regex(
-                        """Scheme\s*Name\s*:\s*(.+?)\s+Scheme\s*Code\s*:\s*(\S+)""",
-                        RegexOption.DOT_MATCHES_ALL,
-                    ).find(txt)
-                    if (sm != null) {
-                        pendingScheme = mutableMapOf(
-                            "scheme_name" to sm.groupValues[1].replace("\n", " ").trim(),
-                            "scheme_code" to sm.groupValues[2].trim(),
-                        )
-                    }
+            val lookaheadHeader = if ("dp name" in txt.lowercase() && schemeIdx < pagedLines.size) {
+                txt + "\n" + flatText(pagedLines[schemeIdx].raw).trim()
+            } else null
+            if (lookaheadHeader != null && SECTION_BOID_RE.containsMatchIn(lookaheadHeader)) break
+
+            val smInline = SCHEME_NAME_CODE_RE.find(txt)
+            if (smInline != null) {
+                pendingScheme = mutableMapOf(
+                    "scheme_name" to smInline.groupValues[1].replace("\n", " ").replace(Regex("""\s+"""), " ").trim(),
+                    "scheme_code" to smInline.groupValues[2].trim(),
+                )
+                continue
+            }
+            if (Regex("""Scheme\s*Name\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(txt) &&
+                !Regex("""Scheme\s*Code\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(txt) &&
+                schemeIdx < pagedLines.size
+            ) {
+                val combined = txt + " " + flatText(pagedLines[schemeIdx].raw).trim()
+                val smWrapped = SCHEME_NAME_CODE_RE.find(combined)
+                if (smWrapped != null) {
+                    pendingScheme = mutableMapOf(
+                        "scheme_name" to smWrapped.groupValues[1].replace("\n", " ").replace(Regex("""\s+"""), " ").trim(),
+                        "scheme_code" to smWrapped.groupValues[2].trim(),
+                    )
+                    schemeIdx++
+                    continue
                 }
-                "Folio No :" in txt -> {
-                    Regex("""Folio\s*No\s*:\s*(\S+)""").find(txt)?.let {
-                        pendingScheme["folio"] = it.groupValues[1]
-                    }
-                }
-                "ISIN :" in txt && "UCC" in txt -> {
-                    val im = Regex("""ISIN\s*:\s*(\S+)""").find(txt)
-                    val um = Regex("""UCC\s*:\s*([\w/]+)?""").find(txt)
-                    if (im != null && pendingScheme["scheme_code"] != null) {
-                        pendingScheme["isin"] = im.groupValues[1]
-                        um?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() }
-                            ?.let { pendingScheme["ucc"] = it }
-                        schemeMeta.getOrPut(pendingScheme.getValue("scheme_code")) {
-                            mutableListOf()
-                        } += pendingScheme.toMutableMap()
+            }
+            FOLIO_NO_LINE_RE.find(txt)?.let { fm ->
+                pendingScheme["folio"] = fm.groupValues[1].trim()
+                return@let
+            }
+            if (Regex("""ISIN\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(txt)) {
+                val im = ISIN_UCC_LINE_RE.find(txt)
+                val code = pendingScheme["scheme_code"]
+                if (im != null && code != null) {
+                    val isinToken = im.groupValues[1].trim().uppercase()
+                    if (ISIN_RE.matches(isinToken) || !PARTIAL_ISIN_RE.containsMatchIn(isinToken)) {
+                        pendingScheme["isin"] = isinToken
+                        val ucc = im.groupValues.getOrNull(2)?.trim().orEmpty()
+                        if (ucc.isNotEmpty()) pendingScheme["ucc"] = ucc
+                        schemeMeta.getOrPut(code) { mutableListOf() } += pendingScheme.toMutableMap()
                         pendingScheme = mutableMapOf()
                     }
                 }
@@ -347,16 +528,46 @@ object CdslCasParser {
 
         val inferredIsinNotes = mutableListOf<String>()
 
-        // Phase 3: walk for holdings tables (cdsl.py phase 3, same order).
+        // Phase 3: walk for holdings tables (cdsl.py phase 3 + nsdl.py phase 2).
         var curAccount: DematAccount? = null
-        var curMode: String? = null // "equities" | "mf_holdings"
+        var curMode: String? = null // "equities" | "equities_summary" | "mfunds_summary" | "mf_holdings" | "nsdl_mf_holdings" | "bonds_summary" | "bonds_detailed"
+        var curSection: String? = null // "equities" | "mfunds" | "bonds" | "unsupported"
         var index = 0
-        while (index < lines.size) {
-            val lineNumber = index + 1
-            var txt = lines[index].trim()
+        while (index < pagedLines.size) {
+            val pl = pagedLines[index]
+            val lineNumber = pl.lineNumber
+            var rawTxt = pl.raw.trim()
             index++
-            if (txt.isEmpty() || txt == "") continue
-            val ltxt = txt.lowercase()
+            if (hasPages && pl.page < 3) continue
+            if (rawTxt.isEmpty()) continue
+            var txt = flatText(rawTxt).trim()
+            var ltxt = txt.lowercase()
+
+            // Multi-line per-account header lookahead: DP Name : ... may wrap
+            // BO ID / DP ID / CLIENT ID across 1-2 following lines (making
+            // DOT_MATCHES_ALL on SECTION_BOID_RE actually work!).
+            if (Regex("""\bDP\s*Name\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(txt) &&
+                !SECTION_BOID_RE.containsMatchIn(txt) &&
+                !SECTION_DPC_RE.containsMatchIn(txt)
+            ) {
+                var joined = txt
+                var consumed = 0
+                for (la in 0 until 2) {
+                    if (index + la >= pagedLines.size) break
+                    val nextPl = pagedLines[index + la]
+                    if (hasPages && nextPl.page != pl.page) break
+                    val nextFlat = flatText(nextPl.raw).trim()
+                    if (nextFlat.isEmpty()) break
+                    joined += "\n" + nextFlat
+                    consumed++
+                    if (SECTION_BOID_RE.containsMatchIn(joined) || SECTION_DPC_RE.containsMatchIn(joined)) {
+                        txt = joined
+                        ltxt = txt.lowercase()
+                        index += consumed
+                        break
+                    }
+                }
+            }
 
             SECTION_BOID_RE.find(txt)?.let { m ->
                 val (typeWord, dpId, clientId) = splitBoId(m.groupValues[2])
@@ -367,7 +578,7 @@ object CdslCasParser {
                     // dropped (casparser drops them: cur_account None).
                     if (curAccount == null) {
                         val ac = DematAccount(
-                            name = m.groupValues[1].trim(),
+                            name = m.groupValues[1].replace("\n", " ").replace(Regex("""\s+"""), " ").trim(),
                             type = fullType(typeWord),
                             dpId = dpId, clientId = clientId,
                             folios = 0, balance = BigDecimal.ZERO,
@@ -378,6 +589,7 @@ object CdslCasParser {
                         curAccount = ac
                     }
                     curMode = null
+                    curSection = null
                 }
                 return@let
             }
@@ -392,7 +604,7 @@ object CdslCasParser {
                 curAccount = accountsByKey[key]
                 if (curAccount == null) {
                     val ac = DematAccount(
-                        name = m.groupValues[1].trim(),
+                        name = m.groupValues[1].replace("\n", " ").replace(Regex("""\s+"""), " ").trim(),
                         type = fullType(typeWord),
                         dpId = m.groupValues[2].trim(),
                         clientId = m.groupValues[3].trim(),
@@ -404,8 +616,54 @@ object CdslCasParser {
                     curAccount = ac
                 }
                 curMode = null
+                curSection = null
             }
             if (SECTION_DPC_RE.containsMatchIn(txt)) continue
+
+            // NSDL per-account header: single-line or 3-line joint form (nsdl.py:437-479).
+            if (Regex("""\b(NSDL|CDSL)\b\s+Demat\s+Account""", RegexOption.IGNORE_CASE).containsMatchIn(txt)) {
+                var headerText = txt
+                var consumed = 0
+                if (!NSDL_DP_CLIENT_RE.containsMatchIn(headerText) &&
+                    ("account holder" in ltxt || "account holders" in ltxt)
+                ) {
+                    for (la in 0 until 3) {
+                        if (index + la >= pagedLines.size) break
+                        val nextPl = pagedLines[index + la]
+                        if (hasPages && nextPl.page != pl.page) break
+                        val nextFlat = flatText(nextPl.raw).trim()
+                        if (nextFlat.isEmpty()) continue
+                        headerText += "\n" + nextFlat
+                        consumed++
+                        if (NSDL_DP_CLIENT_RE.containsMatchIn(headerText)) break
+                    }
+                }
+                val typeM = Regex("""\b(NSDL|CDSL)\b\s+Demat\s+Account""", RegexOption.IGNORE_CASE).find(headerText)
+                val dpcM = NSDL_DP_CLIENT_RE.find(headerText)
+                if (typeM != null && dpcM != null) {
+                    val typeWord = typeM.groupValues[1].uppercase()
+                    val dpId = dpcM.groupValues[1].trim()
+                    val clientId = dpcM.groupValues[2].trim()
+                    val key = accountKey(typeWord, dpId, clientId)
+                    curAccount = accountsByKey[key]
+                    if (curAccount == null) {
+                        val ac = DematAccount(
+                            name = typeWord,
+                            type = fullType(typeWord),
+                            dpId = dpId, clientId = clientId,
+                            folios = 0, balance = BigDecimal.ZERO,
+                            ownersPanMasked = pendingOwners.toList(),
+                        )
+                        accountsByKey[key] = ac
+                        orderedAccounts += ac
+                        curAccount = ac
+                    }
+                    curMode = null
+                    curSection = null
+                    index += consumed
+                    continue
+                }
+            }
 
             if ("statement of transactions" in ltxt ||
                 "transaction statement" in ltxt
@@ -420,12 +678,6 @@ object CdslCasParser {
             }
             if ("holding statement" in ltxt && "as on" in ltxt) {
                 if (curAccount == null) {
-                    // No per-account DP Name/BO ID section header
-                    // preceded the table (NSDL consolidated layout
-                    // goes roster -> HOLDING STATEMENT): attribute
-                    // to the sole roster demat account. With several
-                    // roster accounts the table stays unattributed
-                    // rather than guessing an owner.
                     val dematAccounts = orderedAccounts.filter {
                         it.dpId.isNotEmpty() || it.clientId.isNotEmpty()
                     }
@@ -434,12 +686,12 @@ object CdslCasParser {
                     }
                 }
                 curMode = "equities"
+                curSection = "equities"
                 continue
             }
             if ("mutual fund units held as on" in ltxt) {
                 curAccount = mfFoliosAccount
                 if (curAccount == null) {
-                    // Same roster-miss divergence as above.
                     val ac = DematAccount(
                         name = "Mutual Fund Folios", type = "Mutual Fund Folios",
                         dpId = "", clientId = "", folios = 0,
@@ -451,45 +703,145 @@ object CdslCasParser {
                     curAccount = ac
                 }
                 curMode = "mf_holdings"
+                curSection = "mfunds"
                 continue
             }
+            if ("mutual fund folios (f)" in ltxt) {
+                curAccount = mfFoliosAccount
+                if (curAccount == null) {
+                    val ac = DematAccount(
+                        name = "Mutual Fund Folios", type = "Mutual Fund Folios",
+                        dpId = "", clientId = "", folios = 0,
+                        balance = BigDecimal.ZERO,
+                        ownersPanMasked = pendingOwners.toList(),
+                    )
+                    mfFoliosAccount = ac
+                    orderedAccounts += ac
+                    curAccount = ac
+                }
+                curMode = "nsdl_mf_holdings"
+                curSection = "mfunds"
+                continue
+            }
+
+            // NSDL section markers (nsdl.py:528-564) disambiguate headers
+            // and prevent unsupported sections (AIF, Preference Shares, etc.)
+            // from leaking into the previous section.
+            val markerCells = cellsOf(rawTxt)
+            if (markerCells.size <= 2) {
+                val markerKey = txt.lowercase().replace(Regex("""\s+"""), " ")
+                val mappedSection = NSDL_SECTION_MARKER_MAP[markerKey]
+                if (mappedSection != null) {
+                    curSection = mappedSection
+                    curMode = null
+                    continue
+                }
+                if (markerKey in NSDL_UNSUPPORTED_SECTION_MARKERS) {
+                    curSection = "unsupported"
+                    curMode = null
+                    continue
+                }
+            }
+
+            // NSDL table-header mode detection (nsdl.py:482-518).
+            if (curAccount != null && sourceKind == SourceKind.NSDL_CAS) {
+                val nsdlMode = detectNsdlModeFromHeader(txt, curSection)
+                if (nsdlMode != null) {
+                    curMode = nsdlMode
+                    continue
+                }
+            }
+
             if (isHoldingsHeader(txt) || isTotalRow(txt)) continue
             val account = curAccount ?: continue
             val mode = curMode ?: continue
 
-            // Wrapped row: ISIN/name line with too few data tokens, data
-            // on the next line (block-cell divergence, see header doc).
-            if (index < lines.size) {
-                val toks = tokens(txt)
-                val numericCount = toks.count { looksNumeric(it) || it in setOf("--", "-") }
-                val next = lines[index].trim()
-                if (numericCount < 3 && next.isNotEmpty() &&
-                    !ISIN_RE.matches(tokens(next).firstOrNull().orEmpty()) &&
-                    "holding statement" !in next.lowercase() &&
-                    "statement of transactions" !in next.lowercase() &&
-                    "mutual fund units held" !in next.lowercase() &&
-                    tokens(next).any { looksNumeric(it) }
+            // Wrapped row handling:
+            //  1) ISIN/name line with too few numeric/data tokens, data on next line.
+            //  2) Folio tail ("82/0") wrapped onto the next line right after an MF row.
+            if (index < pagedLines.size && (!hasPages || pagedLines[index].page == pl.page)) {
+                val rowCells = cellsOf(rawTxt)
+                val numericCount = rowCells.count { isDataPlaceholderOrNumber(it) }
+                val nextRaw = pagedLines[index].raw.trim()
+                val nextFlat = flatText(nextRaw).trim()
+                val nextLower = nextFlat.lowercase()
+                val isSectionStop = nextRaw.isEmpty() ||
+                    ISIN_RE.matches(cellsOf(nextRaw).firstOrNull().orEmpty()) ||
+                    "holding statement" in nextLower ||
+                    "statement of transactions" in nextLower ||
+                    "transaction statement" in nextLower ||
+                    "mutual fund units held" in nextLower ||
+                    "mutual fund folios" in nextLower ||
+                    isHoldingsHeader(nextFlat) || isTotalRow(nextFlat)
+                if (!isSectionStop && numericCount < 3 &&
+                    cellsOf(nextRaw).any { looksNumeric(it) }
                 ) {
-                    txt = "$txt $next"
+                    rawTxt = if ('\t' in rawTxt || '\t' in nextRaw) "$rawTxt\t$nextRaw" else "$rawTxt $nextRaw"
+                    txt = flatText(rawTxt).trim()
                     index++
                 }
             }
 
-            if (mode == "equities") {
-                val row = parseHoldingsRow(txt, lineNumber) ?: continue
-                if (INF_ISIN_RE.matches(row.isin)) {
-                    // ETFs in the demat table route to mutual_funds.
+            // Check for a trailing wrapped folio tail line (e.g. "82/0") on MF rows.
+            var wrappedFolioTail: String? = null
+            if (mode in setOf("mf_holdings", "nsdl_mf_holdings") &&
+                index < pagedLines.size && (!hasPages || pagedLines[index].page == pl.page)
+            ) {
+                val nextFlat = flatText(pagedLines[index].raw).trim()
+                if (Regex("""^\d+/\d+$""").matches(nextFlat)) {
+                    wrappedFolioTail = nextFlat
+                    index++
+                }
+            }
+
+            when (mode) {
+                "equities" -> {
+                    val row = parseHoldingsRow(rawTxt, lineNumber, detailed = true) ?: continue
+                    if (INF_ISIN_RE.matches(row.isin)) {
+                        // ETFs in the demat table route to mutual_funds.
+                        account.mutualFunds += MfRow(
+                            isin = row.isin, name = row.name,
+                            balance = row.numShares, nav = row.price,
+                            value = row.value, sourceRow = lineNumber,
+                        )
+                    } else {
+                        account.equities += row
+                    }
+                }
+                "equities_summary" -> {
+                    val row = parseHoldingsRow(rawTxt, lineNumber, detailed = false) ?: continue
+                    if (INF_ISIN_RE.matches(row.isin)) {
+                        account.mutualFunds += MfRow(
+                            isin = row.isin, name = row.name,
+                            balance = row.numShares, nav = row.price,
+                            value = row.value, sourceRow = lineNumber,
+                        )
+                    } else {
+                        account.equities += row
+                    }
+                }
+                "mfunds_summary", "mfunds_detailed" -> {
+                    val row = parseHoldingsRow(rawTxt, lineNumber, detailed = mode == "mfunds_detailed") ?: continue
                     account.mutualFunds += MfRow(
                         isin = row.isin, name = row.name,
                         balance = row.numShares, nav = row.price,
                         value = row.value, sourceRow = lineNumber,
                     )
-                } else {
-                    account.equities += row
                 }
-            } else {
-                parseMfHoldingsRow(txt, schemeMeta, inferredIsinNotes, lineNumber)
-                    ?.let { account.mutualFunds += it }
+                "bonds_summary" -> {
+                    parseNsdlBondSummaryRow(rawTxt, lineNumber)?.let { account.bonds += it }
+                }
+                "bonds_detailed" -> {
+                    parseNsdlBondDetailedRow(rawTxt, lineNumber)?.let { account.bonds += it }
+                }
+                "nsdl_mf_holdings" -> {
+                    parseNsdlMfHoldingsRow(rawTxt, lineNumber, wrappedFolioTail, inferredIsinNotes)
+                        ?.let { account.mutualFunds += it }
+                }
+                else -> {
+                    parseMfHoldingsRow(rawTxt, schemeMeta, inferredIsinNotes, lineNumber, wrappedFolioTail)
+                        ?.let { account.mutualFunds += it }
+                }
             }
         }
 
@@ -498,26 +850,180 @@ object CdslCasParser {
         for (ac in orderedAccounts) {
             if (ac.balance.signum() == 0) continue // roster-miss accounts
             val holdingsSum = ac.equities.fold(BigDecimal.ZERO) { a, e -> a + e.value } +
-                ac.mutualFunds.fold(BigDecimal.ZERO) { a, m -> a + m.value }
+                ac.mutualFunds.fold(BigDecimal.ZERO) { a, m -> a + m.value } +
+                ac.bonds.fold(BigDecimal.ZERO) { a, b -> a + b.value }
             if (holdingsSum.subtract(ac.balance).abs() > BigDecimal("0.01")) {
                 parseWarnings += "${ac.type} (${ac.name}): parsed holdings value " +
                     "$holdingsSum does not match statement balance ${ac.balance}"
             }
         }
 
-        val npsSchemeCount = lines.count {
-            it.trim().lowercase().startsWith(NPS_SCHEME_MARKER)
-        }
+        val npsSummary = parseNpsSection(lines)
+        val npsSchemeCount = maxOf(
+            npsSummary?.schemes?.size ?: 0,
+            lines.count { flatText(it).trim().lowercase().startsWith(NPS_SCHEME_MARKER) },
+        )
 
-        return convertDematCas(
+        val result = convertDematCas(
             sourceKind = sourceKind,
             accounts = orderedAccounts,
             periodStart = periodStart,
             periodEnd = periodEnd,
             parseWarnings = parseWarnings,
             npsSchemeCount = npsSchemeCount,
-            firstPanMasked = firstHolderPanMasked(text),
+            firstPanMasked = firstHolderPanMasked(flatText(text)),
         )
+        return if (npsSummary != null &&
+            (npsSummary.schemes.isNotEmpty() || npsSummary.value != null || npsSummary.pranMasked != null)
+        ) {
+            result.copy(warnings = result.warnings + npsSummary.toReadableNote())
+        } else {
+            result
+        }
+    }
+
+    private data class NpsSchemeRow(
+        val scheme: String,
+        val tier: String?,
+        val assetClass: String?,
+        val units: BigDecimal,
+        val nav: BigDecimal,
+        val value: BigDecimal,
+    )
+
+    private data class NpsSummary(
+        val pranMasked: String?,
+        val npsSp: String?,
+        val value: BigDecimal?,
+        val schemes: List<NpsSchemeRow>,
+    ) {
+        fun toReadableNote(): String = buildString {
+            append("NPS summary read")
+            val header = listOfNotNull(
+                npsSp?.let { "CRA $it" },
+                pranMasked?.let { "PRAN $it" },
+                value?.let { "value INR ${it.setScale(2, RoundingMode.HALF_UP)}" },
+            )
+            if (header.isNotEmpty()) append(" (${header.joinToString(", ")})")
+            if (schemes.isNotEmpty()) {
+                append(": ")
+                append(
+                    schemes.joinToString("; ") { sc ->
+                        val meta = listOfNotNull(
+                            sc.tier?.let { "Tier $it" },
+                            sc.assetClass?.let { "Scheme $it" },
+                        ).joinToString(" ")
+                        val label = if (meta.isNotEmpty()) "${sc.scheme} [$meta]" else sc.scheme
+                        "$label ${sc.units.stripTrailingZeros().toPlainString()} units @ " +
+                            "${sc.nav.stripTrailingZeros().toPlainString()} = ${sc.value.setScale(2, RoundingMode.HALF_UP)}"
+                    },
+                )
+            }
+            append(". NPS ledger tracking is not yet supported.")
+        }
+    }
+
+    /** casparser/parsers/cdsl.py:265-402 _parse_nps / _build_nps_scheme. */
+    private fun parseNpsSection(lines: List<String>): NpsSummary? {
+        var npsSp: String? = null
+        var pranMasked: String? = null
+        var reportedValue: BigDecimal? = null
+        val schemes = mutableListOf<NpsSchemeRow>()
+        var mode: String? = null // null | "txn" | "holding"
+        val buf = mutableListOf<String>()
+
+        fun flush() {
+            if (buf.isEmpty()) return
+            val rowCells = buf.flatMap { cellsOf(it) }.filter { it.isNotBlank() }
+            buf.clear()
+            val numCells = rowCells.filter { looksNumeric(it) }
+            val textCells = rowCells.filter { !looksNumeric(it) && it !in DASH_TOKENS }
+            val schemeText = textCells.joinToString(" ").replace(Regex("""\s+"""), " ").trim()
+            if (NPS_SCHEME_MARKER !in schemeText.lowercase() || numCells.size < 2) return
+            val units = toDecimal(numCells[0])
+            val nav = toDecimal(numCells[1])
+            if (units.signum() <= 0 || nav.signum() <= 0) return
+            val tier = NPS_TIER_RE.find(schemeText)?.groupValues?.get(1)?.uppercase()?.let {
+                when (it) { "1" -> "I"; "2" -> "II"; else -> it }
+            }
+            val assetClass = NPS_ASSET_RE.find(schemeText)?.groupValues?.get(1)?.uppercase()
+            val value = units.multiply(nav).setScale(2, RoundingMode.HALF_UP)
+            schemes += NpsSchemeRow(
+                scheme = schemeText.take(120),
+                tier = tier,
+                assetClass = assetClass,
+                units = units,
+                nav = nav,
+                value = value,
+            )
+        }
+
+        for (raw in lines) {
+            val txt = flatText(raw).trim()
+            if (txt.isEmpty()) continue
+            val low = txt.lowercase()
+            if (npsSp == null) NPS_SP_RE.find(txt)?.let { npsSp = it.groupValues[1] }
+            if (pranMasked == null) {
+                NPS_PRAN_RE.find(txt)?.let { pranMasked = maskAccountRef(it.groupValues[1]) }
+            }
+            if ("statement of transactions" in low) {
+                flush(); mode = "txn"; continue
+            }
+            if ("holding statement" in low && "as on" in low) {
+                flush(); mode = "holding"; continue
+            }
+            if ("portfolio value" in low) {
+                if (schemes.isNotEmpty() || buf.isNotEmpty()) {
+                    NPS_VALUE_RE.find(txt)?.let { reportedValue = toDecimal(it.groupValues[1]) }
+                }
+                flush(); mode = null; continue
+            }
+            if ("nps investment summary" in low) {
+                flush(); mode = null; continue
+            }
+            if (mode != "holding") continue
+            val startsScheme = cellsOf(raw).any { it.trim().lowercase().startsWith(NPS_SCHEME_MARKER) }
+            if (startsScheme) {
+                flush()
+                buf += raw
+            } else if (buf.isNotEmpty() &&
+                (cellsOf(raw).any { looksNumeric(it) } || NPS_HOLDING_TEXT_RE.containsMatchIn(txt))
+            ) {
+                buf += raw
+            }
+        }
+        flush()
+        if (schemes.isEmpty() && reportedValue == null && npsSp == null && pranMasked == null) {
+            return null
+        }
+        val total = reportedValue ?: schemes.fold(BigDecimal.ZERO) { acc, s -> acc + s.value }
+            .takeIf { schemes.isNotEmpty() }
+        return NpsSummary(
+            pranMasked = pranMasked,
+            npsSp = npsSp,
+            value = total,
+            schemes = schemes,
+        )
+    }
+
+    /** nsdl.py:482-518 _detect_mode_from_header. */
+    private fun detectNsdlModeFromHeader(txt: String, curSection: String?): String? {
+        if (Regex("""\b(IN[EF9][0-9A-Z]{8}\d)\b""", RegexOption.IGNORE_CASE).containsMatchIn(txt)) {
+            return null
+        }
+        val low = txt.lowercase().replace("\n", " ")
+        if ("folio no" in low && ("average" in low || "total cost" in low)) return "nsdl_mf_holdings"
+        if ("current bal" in low && ("market price" in low || "value in" in low)) {
+            return when (curSection) {
+                "bonds" -> "bonds_detailed"
+                "mfunds" -> "mfunds_detailed"
+                else -> "equities"
+            }
+        }
+        if ("coupon" in low && ("maturity" in low || "frequency" in low)) return "bonds_summary"
+        if ("stock symbol" in low && "company name" in low) return "equities_summary"
+        if ("isin description" in low && ("nav" in low || "value in" in low)) return "mfunds_summary"
+        return null
     }
 
     // --- summary-row recognisers (cdsl.py page-2, line-cell form) ---
@@ -526,22 +1032,32 @@ object CdslCasParser {
         txt: String,
         owners: List<String>,
     ): Pair<DematAccount, Triple<String, String, String>>? {
-        // _is_summary_demat_row + _account_from_summary_row: type cell,
-        // broker + "DP Id:.. Client Id:.." , folios, value (last two
-        // numerics on the line).
+        // _is_summary_demat_row + _account_from_summary_row: accepts both
+        // tab-delimited 4/5-cell forms and flat text lines.
+        val flat = flatText(txt).trim()
         val typeMatch = Regex(
             """^(CDSL|NSDL)\s+Demat\s+Account\b(.*)$""",
             RegexOption.IGNORE_CASE,
-        ).find(txt) ?: return null
-        val dpc = SUMMARY_DPC_RE.find(txt) ?: return null
+        ).find(flat) ?: return null
+        val dpc = SUMMARY_DPC_RE.find(flat) ?: return null
         val typeWord = typeMatch.groupValues[1].uppercase()
-        val numerics = tokens(txt).filter { looksNumeric(it) }
-        val balance = numerics.lastOrNull()?.let(::toDecimal) ?: BigDecimal.ZERO
-        val folios = numerics.getOrNull(numerics.size - 2)
+        val cellTokens = if ('\t' in txt) cellsOf(txt) else tokens(flat)
+        val numericTokens = cellTokens.filter { looksNumeric(it) }
+        val balance = numericTokens.lastOrNull()?.let(::toDecimal) ?: BigDecimal.ZERO
+        val folios = numericTokens.getOrNull(numericTokens.size - 2)
             ?.let { toDecimal(it).toInt() } ?: 0
-        val broker = SUMMARY_DPC_RE.replace(typeMatch.groupValues[2], "")
+        // Build broker name cleanly without trailing folios/balance numbers.
+        var broker = SUMMARY_DPC_RE.replace(typeMatch.groupValues[2], "")
             .replace(Regex("""\s+"""), " ").trim()
-            .removeSuffix(folios.toString()).trim()
+        if (numericTokens.size >= 1) {
+            val balTok = numericTokens.last()
+            if (broker.endsWith(balTok)) broker = broker.removeSuffix(balTok).trim()
+        }
+        if (numericTokens.size >= 2) {
+            val folTok = numericTokens[numericTokens.size - 2]
+            if (broker.endsWith(folTok)) broker = broker.removeSuffix(folTok).trim()
+        }
+        broker = broker.replace(Regex("""\s+"""), " ").trim()
         val ac = DematAccount(
             name = broker,
             type = fullType(typeWord),
@@ -559,11 +1075,12 @@ object CdslCasParser {
         owners: List<String>,
     ): DematAccount? {
         // _is_summary_mf_folios_row + _mf_folios_account_from_summary
+        val flat = flatText(txt).trim()
         if (!Regex("""^Mutual\s+Fund\s+Folios""", RegexOption.IGNORE_CASE)
-                .containsMatchIn(txt)
+                .containsMatchIn(flat)
         ) return null
-        if (SUMMARY_DPC_RE.containsMatchIn(txt)) return null
-        val numerics = tokens(txt).filter { looksNumeric(it) }
+        if (SUMMARY_DPC_RE.containsMatchIn(flat)) return null
+        val numerics = tokens(flat).filter { looksNumeric(it) }
         if (numerics.isEmpty()) return null
         return DematAccount(
             name = "Mutual Fund Folios",
@@ -581,48 +1098,132 @@ object CdslCasParser {
                 .containsMatchIn(txt)
         ) return false
         val ltxt = txt.lowercase().replace("\n", " ").replace("\t\t", " ")
-        if ("isin" in ltxt && ("security" in ltxt || "scheme name" in ltxt)) return true
+        if ("isin" in ltxt && ("security" in ltxt || "scheme name" in ltxt || "description" in ltxt)) return true
         if ("current" in ltxt && "bal" in ltxt && "market" in ltxt) return true
         return false
     }
 
-    private fun isTotalRow(txt: String): Boolean =
-        tokens(txt).firstOrNull()?.lowercase() in
-            setOf("sub", "total", "grand") &&
-            txt.trim().lowercase().let {
-                it.startsWith("sub total") || it.startsWith("total") ||
-                    it.startsWith("grand total")
-            }
+    private fun isTotalRow(txt: String): Boolean {
+        val low = flatText(txt).trim().lowercase()
+        return low.startsWith("sub total") ||
+            low.startsWith("sub-total") ||
+            low.startsWith("subtotal") ||
+            low.startsWith("total") ||
+            low.startsWith("grand total")
+    }
 
-    /** cdsl.py _parse_holdings_row: ISIN | Security | Current Bal | … |
-     *  Market Price | Value. num_shares = first data cell, price =
-     *  second-last, value = last. Position-based, not reconciliation. */
-    private fun parseHoldingsRow(txt: String, lineNumber: Int): EquityRow? {
-        val cells = tokens(txt)
+    /**
+     * cdsl.py _parse_holdings_row / nsdl.py _parse_equity_row:
+     * ISIN | Security | Current Bal | … | Market Price | Value.
+     *
+     * When tab-delimited cells are present, multi-word names like
+     * "ICICI PRUDENTIAL NIFTY 50 ETF", "3M INDIA LTD", "TATA MOTORS - DVR"
+     * and "7.50% GOI 2034" stay inside one cell so dataStart is exact.
+     * In flat-token fallback mode, scan from the RIGHT for the contiguous
+     * trailing data block (numbers/`--`/`NA`) so numbers or hyphens
+     * inside company/bond names never masquerade as column boundaries.
+     */
+    private fun parseHoldingsRow(
+        rawTxt: String,
+        lineNumber: Int,
+        detailed: Boolean = true,
+    ): EquityRow? {
+        val hasTabs = '\t' in rawTxt
+        val cells = cellsOf(rawTxt)
         if (cells.isEmpty()) return null
-        val first = cells[0].trim()
+        val first = cells[0].split('\n', limit = 2)[0].trim().uppercase()
         if (!ISIN_RE.matches(first)) return null
-        var dataStart: Int? = null
-        for (i in 1 until cells.size) {
-            val t = cells[i].trim()
-            if (looksNumeric(t) || t in setOf("--", "-")) {
-                dataStart = i
-                break
+
+        val dataStart: Int
+        if (hasTabs) {
+            var found: Int? = null
+            for (i in 1 until cells.size) {
+                val t = cells[i].trim()
+                if (isDataPlaceholderOrNumber(t)) {
+                    found = i
+                    break
+                }
             }
+            dataStart = found ?: return null
+        } else {
+            // Flat-token mode: walk right-to-left over trailing numeric/dash
+            // tokens (skipping an optional trailing % weight column).
+            var end = cells.size
+            if (end > 2 && PERCENT_TOKEN_RE.matches(cells[end - 1].trim())) end--
+            var start = end
+            while (start > 1 && isDataPlaceholderOrNumber(cells[start - 1])) {
+                start--
+            }
+            // A name ending in a standalone hyphen before a non-number
+            // already stopped the walk; also avoid treating a trailing
+            // 4-digit maturity year (e.g. "GOI 2034 100 0 ... 102.50 10250")
+            // as Current Bal when the next column closes qty*price ~= value.
+            if (end - start >= 4 && MATURITY_YEAR_RE.matches(cells[start].trim())) {
+                val yrQty = toDecimal(cells[start])
+                val nextQty = toDecimal(cells[start + 1])
+                val price = toDecimal(cells[end - 2])
+                val value = toDecimal(cells[end - 1])
+                if (!closesValue(yrQty, price, value) && closesValue(nextQty, price, value)) {
+                    start++
+                }
+            }
+            dataStart = start
+            if (end - dataStart < 3) return null
+            val name = cells.subList(1, dataStart)
+                .filter { it.isNotBlank() && it.trim() != "@" }
+                .joinToString(" ").ifEmpty { null }
+            val price = toDecimal(cells[end - 2])
+            val value = toDecimal(cells[end - 1])
+            val qty = pickHoldingsQty(cells.subList(dataStart, end), price, value, detailed)
+            return EquityRow(
+                isin = first, name = name, numShares = qty,
+                price = price, value = value, sourceRow = lineNumber,
+            )
         }
-        val start = dataStart ?: return null
-        if (cells.size - start < 3) return null
-        val name = cells.subList(1, start)
+
+        val end = if (cells.size - dataStart >= 4 &&
+            PERCENT_TOKEN_RE.matches(cells.last().trim())
+        ) {
+            cells.size - 1
+        } else {
+            cells.size
+        }
+        if (end - dataStart < 3) return null
+        val name = cells.subList(1, dataStart)
             .filter { it.isNotBlank() && it.trim() != "@" }
             .joinToString(" ").ifEmpty { null }
+        val price = toDecimal(cells[end - 2])
+        val value = toDecimal(cells[end - 1])
+        val numShares = pickHoldingsQty(cells.subList(dataStart, end), price, value, detailed)
         return EquityRow(
             isin = first,
             name = name,
-            numShares = toDecimal(cells[start]),
-            price = toDecimal(cells[cells.size - 2]),
-            value = toDecimal(cells[cells.size - 1]),
+            numShares = numShares,
+            price = price,
+            value = value,
             sourceRow = lineNumber,
         )
+    }
+
+    private fun pickHoldingsQty(
+        dataCells: List<String>,
+        price: BigDecimal,
+        value: BigDecimal,
+        detailed: Boolean,
+    ): BigDecimal {
+        val numerics = dataCells.filter { looksNumeric(it) }
+        if (detailed || numerics.size >= 9) {
+            return toDecimal(dataCells.firstOrNull())
+        }
+        // Classic NSDL summary: face_value, num_shares, price, value.
+        if (numerics.size == 4) {
+            return toDecimal(numerics[1])
+        }
+        if (numerics.size >= 3) {
+            val candidates = numerics.dropLast(2).map(::toDecimal)
+            return pickBalanceClosing(candidates, price, value)
+        }
+        return toDecimal(dataCells.firstOrNull())
     }
 
     // --- MF row helpers: cdsl.py, line for line ---
@@ -642,12 +1243,12 @@ object CdslCasParser {
     ): Int? {
         val knownFolios = schemeMeta.values.flatten()
             .mapNotNull { it["folio"] }.toSet()
-        // Name is multi-token in line form; folio is the first token
-        // after the name that matches, bounded like casparser's cells
-        // 1..2 by requiring it before any numeric data run.
-        for (i in 1 until minOf(cells.size, 12)) {
+        // Allow small bare integers in scheme names ("Nifty 50", "Top 100",
+        // "360 ONE", "Midcap 150"); only decimals or comma-grouped figures
+        // indicate the numeric data region has begun.
+        for (i in 1 until minOf(cells.size, 16)) {
             val s = cells[i].trim()
-            if (looksNumeric(s) && !MF_FOLIO_RE.matches(s)) return null
+            if (looksNumeric(s) && ('.' in s || ',' in s)) return null
             if (MF_FOLIO_RE.matches(s) || s in knownFolios) {
                 val prev = cells[i - 1].trim()
                 if (PARTIAL_ISIN_RE.containsMatchIn(prev)) return null
@@ -713,28 +1314,39 @@ object CdslCasParser {
         return null
     }
 
-    /** cdsl.py _parse_mf_holdings_row (13/7/7-cell templates; token form). */
+    /**
+     * cdsl.py _parse_mf_holdings_row (13/7/7-cell templates; supports both
+     * tab-delimited cells and flat whitespace tokens).
+     *
+     * Key fixes over the previous flat-token version:
+     *  - Never break on numbers inside scheme names ("SBI Nifty 50 Index",
+     *    "360 ONE Focused", "HDFC Top 100", "Target Maturity 2030").
+     *  - Handle split distributor tokens ("ARN - 12345", "Direct Plan").
+     *  - Handle wrapped folio tails ("82/0") on the next line too.
+     *  - Avoid reading trailing "--"/"NA" placeholders as invested/value=0.
+     *  - Capture distrib_mode, TER, and commission when present.
+     */
     private fun parseMfHoldingsRow(
-        txt: String,
+        rawTxt: String,
         schemeMeta: Map<String, List<Map<String, String>>>,
         notes: MutableList<String>,
         lineNumber: Int,
+        wrappedFolioTail: String? = null,
     ): MfRow? {
-        val cells = tokens(txt)
+        val cells = cellsOf(rawTxt)
         if (cells.size < 5) return null
         var isinIdx: Int? = null
         var isin: String? = null
+        // Scan all cells for an exact ISIN: an ISIN is unambiguous, and
+        // fund names routinely contain numbers (50, 100, 150, 250, 360).
         for (i in cells.indices) {
-            if (ISIN_RE.matches(cells[i].trim())) {
-                isinIdx = i; isin = cells[i].trim(); break
+            val token = cells[i].trim().uppercase()
+            if (ISIN_RE.matches(token)) {
+                isinIdx = i; isin = token; break
             }
-            // ISIN follows the name; stop scanning once data numerics
-            // start (a numeric token cannot be part of the name cell in
-            // casparser's block form beyond the scheme-code prefix).
-            if (i > 0 && looksNumeric(cells[i])) break
         }
         val nameEnd: Int
-        var folioIdx: Int
+        val folioIdx: Int
         if (isinIdx != null) {
             nameEnd = isinIdx
             folioIdx = isinIdx + 1
@@ -756,14 +1368,48 @@ object CdslCasParser {
                 folioEnd = folioIdx + 1
             }
         }
-        val discIdx = folioEnd + 1
-        val hasDistribCol = discIdx < cells.size && !looksNumeric(cells[discIdx])
-        val dataStart = discIdx + if (hasDistribCol) 1 else 0
-        // Dash/NA placeholders are cells too: dropping them shifts
-        // invested/value/pnl one column left (casparser keeps cells).
-        val numerics = cells.drop(dataStart).filter {
-            looksNumeric(it) || it in setOf("-", "--", "NA", "N.A")
+        if (folio != null && wrappedFolioTail != null && FOLIO_TAIL_RE.matches(wrappedFolioTail)) {
+            folio += wrappedFolioTail
         }
+
+        var dataStart = folioEnd + 1
+        var hasDistribCol = false
+        var distribMode: String? = null
+        if (dataStart < cells.size) {
+            val discTok = cells[dataStart].trim()
+            if (!looksNumeric(discTok) && !isDashOrNa(discTok)) {
+                hasDistribCol = true
+                distribMode = discTok
+                dataStart++
+                // Handle split distributor label ("ARN - 12345", "Direct Plan").
+                if (SPLIT_DISTRIB_PREFIX_RE.matches(discTok) && dataStart < cells.size) {
+                    val nxt = cells[dataStart].trim()
+                    when {
+                        nxt == "-" && dataStart + 1 < cells.size -> {
+                            distribMode = "$discTok-${cells[dataStart + 1].trim()}"
+                            dataStart += 2
+                        }
+                        !looksNumeric(nxt) && !isDashOrNa(nxt) &&
+                            nxt.equals("plan", ignoreCase = true) -> {
+                            distribMode = "$discTok $nxt"
+                            dataStart++
+                        }
+                        discTok.equals("ARN", ignoreCase = true) &&
+                            Regex("""^\d{3,8}$""").matches(nxt) -> {
+                            distribMode = "ARN-$nxt"
+                            dataStart++
+                        }
+                    }
+                }
+            }
+        }
+        // Keep interior dash/NA placeholders so invested/value/pnl stay
+        // aligned, but trim trailing dash/NA placeholders so a reduced
+        // row ("units | nav | value | -- | --") does not read value as 0.
+        val rawTail = cells.drop(dataStart).filter {
+            looksNumeric(it) || it.trim() in DASH_TOKENS || PERCENT_TOKEN_RE.matches(it.trim())
+        }
+        val numerics = rawTail.map { it.trim().removeSuffix("%") }.dropLastWhile { it in DASH_TOKENS }
         if (numerics.size < 3) return null
 
         if (isin == null) {
@@ -785,13 +1431,28 @@ object CdslCasParser {
         val invested: BigDecimal?
         val value: BigDecimal
         if (numerics.size >= 4) {
-            invested = optDecimal(numerics[2])
-            value = toDecimal(numerics[3])
+            val candInvested = optDecimal(numerics[2])
+            val candValue = optDecimal(numerics[3])
+            if (candValue == null && candInvested != null) {
+                // Slot 3 was a dash placeholder (e.g. reduced row); slot 2 is value.
+                invested = null
+                value = candInvested
+            } else {
+                invested = candInvested
+                value = candValue ?: BigDecimal.ZERO
+            }
         } else {
             invested = null
             value = toDecimal(numerics[2])
         }
         val (pnl, ret) = resolveCdslMfPnlReturns(numerics, value, invested, hasDistribCol)
+        // Full 13-cell CDSL layout: ... | invested | value | TER% | [direct] | commission | profit | return%
+        var ter: BigDecimal? = null
+        var commission: BigDecimal? = null
+        if (hasDistribCol && numerics.size >= 7) {
+            ter = optDecimal(numerics[4])
+            commission = optDecimal(numerics[5])
+        }
         var ucc: String? = null
         if (name != null) {
             val (code, schemeName) = splitSchemeCode(name)
@@ -802,7 +1463,249 @@ object CdslCasParser {
         return MfRow(
             isin = isin, name = name, balance = balance, nav = nav,
             value = value, totalCost = invested, ucc = ucc, folio = folio,
-            pnl = pnl, returnPct = ret, sourceRow = lineNumber,
+            pnl = pnl, returnPct = ret, distribMode = distribMode,
+            ter = ter, commission = commission, sourceRow = lineNumber,
+        )
+    }
+
+    /**
+     * nsdl.py:797-1098 _parse_mf_holdings_row for "Mutual Fund Folios (F)":
+     * ISIN [+ UCC] | Name | Folio | [DIRECT/ARN] | Units | Avg Cost |
+     * Total Cost | NAV | Value | [P&L | Return%]. Uses the arithmetic
+     * closing identity (units * nav ~= value) instead of fragile fixed positions.
+     */
+    private fun parseNsdlMfHoldingsRow(
+        rawTxt: String,
+        lineNumber: Int,
+        wrappedFolioTail: String? = null,
+        notes: MutableList<String>,
+    ): MfRow? {
+        val cells = cellsOf(rawTxt)
+        if (cells.size < 4) return null
+        var isinIdx: Int? = null
+        var isin = ""
+        var ucc: String? = null
+        for (i in cells.indices) {
+            val parts = cells[i].split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+            val cand = parts.firstOrNull()?.uppercase().orEmpty()
+            if (INF_ISIN_RE.matches(cand) || ISIN_RE.matches(cand)) {
+                isinIdx = i
+                isin = cand
+                if (parts.size > 1) {
+                    val u = parts[1].uppercase()
+                    if (u !in setOf("NOT AVAILABLE", "NA", "N.A.", "")) ucc = parts[1]
+                }
+                break
+            }
+        }
+        val iIdx = isinIdx ?: return null
+        val nameBefore = if (iIdx > 0) {
+            cells.subList(0, iIdx).joinToString(" ").trim().ifEmpty { null }
+        } else null
+        var idx = iIdx + 1
+        var name = nameBefore
+        if (name == null && idx < cells.size &&
+            !MF_FOLIO_RE.matches(cells[idx].replace(",", "")) &&
+            !looksNumeric(cells[idx])
+        ) {
+            val nameTokens = mutableListOf<String>()
+            while (idx < cells.size &&
+                !MF_FOLIO_RE.matches(cells[idx].replace(",", "")) &&
+                !(looksNumeric(cells[idx]) && ('.' in cells[idx] || ',' in cells[idx]))
+            ) {
+                if (idx > iIdx + 1 && looksNumeric(cells[idx]) && MF_FOLIO_RE.matches(cells[idx])) break
+                nameTokens += cells[idx]
+                idx++
+            }
+            name = nameTokens.joinToString(" ").trim().ifEmpty { null }
+        }
+        var folio: String? = null
+        if (idx < cells.size) {
+            val fTok = cells[idx].trim().replace(",", "")
+            if (MF_FOLIO_RE.matches(fTok) || FOLIO_TAIL_RE.matches(fTok)) {
+                folio = fTok
+                idx++
+                if (idx < cells.size && Regex("""^\d+/\d+$""").matches(cells[idx].trim())) {
+                    folio += cells[idx].trim()
+                    idx++
+                }
+            }
+        }
+        if (folio != null && wrappedFolioTail != null && Regex("""^\d+/\d+$""").matches(wrappedFolioTail)) {
+            folio += wrappedFolioTail
+        }
+        // Skip distributor / label tokens before the units column.
+        var distribMode: String? = null
+        while (idx < cells.size && !looksNumeric(cells[idx]) && !isDashOrNa(cells[idx])) {
+            if (distribMode == null && DISTRIB_TOKEN_RE.matches(cells[idx].trim())) {
+                distribMode = cells[idx].trim()
+            }
+            idx++
+        }
+        val numericValues = cells.drop(idx).mapNotNull { tok ->
+            val cleaned = tok.trim().removeSuffix("%")
+            if (looksNumeric(cleaned)) toDecimal(cleaned) else null
+        }
+        if (numericValues.size < 3) return null
+        val balance = numericValues[0]
+        if (balance.signum() <= 0) return null
+        val tail = numericValues.drop(1)
+        // Find rightmost closing pair (nav, value) or (nav, invested, value).
+        var navIdx: Int? = null
+        var valIdx: Int? = null
+        var nav = BigDecimal.ZERO
+        var value = BigDecimal.ZERO
+        for (i in 0 until tail.size - 1) {
+            if (closesValue(balance, tail[i], tail[i + 1])) {
+                navIdx = i; valIdx = i + 1; nav = tail[i]; value = tail[i + 1]
+            }
+        }
+        for (i in 0 until tail.size - 2) {
+            if (closesValue(balance, tail[i], tail[i + 2])) {
+                if (navIdx == null || i > navIdx) {
+                    navIdx = i; valIdx = i + 2; nav = tail[i]; value = tail[i + 2]
+                }
+            }
+        }
+        if (navIdx == null) {
+            val maxIdx = tail.indices.maxByOrNull { tail[it] } ?: return null
+            valIdx = maxIdx
+            value = tail[maxIdx]
+            nav = value.divide(balance, 10, RoundingMode.HALF_UP)
+            notes += "MF holdings $isin: no closing nav/value pair; inferred from max tail"
+        }
+        val nIdx = navIdx
+        val vIdx = valIdx
+        val costTail = if (nIdx != null) tail.subList(0, nIdx) else tail.subList(0, minOf(2, vIdx ?: 0))
+        var avgCost: BigDecimal? = null
+        var totalCost: BigDecimal? = null
+        if (costTail.size >= 2) {
+            avgCost = costTail[costTail.size - 2]
+            totalCost = costTail.last()
+        } else if (costTail.size == 1) {
+            totalCost = costTail[0]
+        }
+        if (nIdx != null && vIdx != null && vIdx == nIdx + 2 && vIdx < tail.size) {
+            totalCost = tail[nIdx + 1]
+        }
+        val consumed = mutableSetOf<Int>()
+        if (nIdx != null) {
+            consumed.addAll(0..nIdx)
+            if (vIdx != null) {
+                consumed.add(vIdx)
+                if (vIdx == nIdx + 2) consumed.add(nIdx + 1)
+            }
+        } else if (vIdx != null) {
+            consumed.addAll(0 until minOf(2, vIdx))
+            consumed.add(vIdx)
+        }
+        var remaining = tail.indices.filter { it !in consumed }.map { tail[it] }.filter { it.signum() != 0 }
+        remaining = dropValueFragments(remaining, value, totalCost)
+        var pnl: BigDecimal? = null
+        var ret: BigDecimal? = null
+        val expectedPnl = if (totalCost != null && totalCost.signum() > 0) value - totalCost else null
+        if (remaining.size == 1) {
+            val r = remaining[0]
+            when {
+                expectedPnl != null && relClose(r, expectedPnl) -> pnl = r
+                expectedPnl != null && r.abs() < BigDecimal("50") -> ret = r
+                else -> pnl = r
+            }
+        } else if (remaining.size >= 2) {
+            if (expectedPnl != null) {
+                pnl = remaining.firstOrNull { relClose(it, expectedPnl) }
+                    ?: remaining.minByOrNull { (it - expectedPnl).abs() }
+                ret = remaining.lastOrNull { it != pnl }
+            } else {
+                pnl = remaining.first()
+                ret = remaining.last()
+            }
+        }
+        return MfRow(
+            isin = isin, name = name, balance = balance, nav = nav,
+            value = value, totalCost = totalCost, avgCost = avgCost,
+            ucc = ucc, folio = folio, pnl = pnl, returnPct = ret,
+            distribMode = distribMode, sourceRow = lineNumber,
+        )
+    }
+
+    /** nsdl.py:1136-1189 _parse_bond_summary_row. */
+    private fun parseNsdlBondSummaryRow(rawTxt: String, lineNumber: Int): BondRow? {
+        val cells = cellsOf(rawTxt)
+        if (cells.size < 4) return null
+        val first = cells[0].split('\n', limit = 2)[0].trim().uppercase()
+        if (!ISIN_RE.matches(first)) return null
+        var maturityDate: String? = null
+        var couponFrequency: String? = null
+        val nameParts = mutableListOf<String>()
+        val nums = mutableListOf<BigDecimal>()
+        for (i in 1 until cells.size) {
+            val c = cells[i].trim()
+            if (c.isEmpty() || c in DASH_TOKENS) continue
+            when {
+                parseNsdlCouponOrDate(c) && maturityDate == null -> maturityDate = c
+                looksNumeric(c) -> nums += toDecimal(c)
+                nums.isEmpty() -> {
+                    val low = c.lowercase()
+                    if (couponFrequency == null &&
+                        listOf("annual", "semi", "quarter", "month", "maturity", "once", "twice").any { it in low }
+                    ) {
+                        couponFrequency = c
+                    } else {
+                        nameParts += c
+                    }
+                }
+            }
+        }
+        if (nums.size < 2) return null
+        val value = nums.last()
+        val couponRate: BigDecimal?
+        val numBonds: BigDecimal
+        val faceValue: BigDecimal?
+        when {
+            nums.size >= 4 -> {
+                couponRate = nums[0]
+                numBonds = nums[1]
+                faceValue = nums[2]
+            }
+            nums.size == 3 -> {
+                couponRate = null
+                numBonds = nums[0]
+                faceValue = nums[1]
+            }
+            else -> {
+                couponRate = null
+                numBonds = nums[0]
+                faceValue = null
+            }
+        }
+        val marketPrice = if (numBonds.signum() > 0 && value.signum() > 0) {
+            value.divide(numBonds, 6, RoundingMode.HALF_UP)
+        } else null
+        return BondRow(
+            isin = first,
+            name = nameParts.joinToString(" ").trim().ifEmpty { null },
+            numBonds = numBonds,
+            value = value,
+            marketPrice = marketPrice,
+            faceValue = faceValue,
+            couponRate = couponRate,
+            couponFrequency = couponFrequency,
+            maturityDate = maturityDate,
+            sourceRow = lineNumber,
+        )
+    }
+
+    /** nsdl.py:1192-1217 _parse_bond_detailed_row. */
+    private fun parseNsdlBondDetailedRow(rawTxt: String, lineNumber: Int): BondRow? {
+        val row = parseHoldingsRow(rawTxt, lineNumber, detailed = true) ?: return null
+        return BondRow(
+            isin = row.isin,
+            name = row.name,
+            numBonds = row.numShares,
+            value = row.value,
+            marketPrice = row.price.takeIf { it.signum() > 0 },
+            sourceRow = lineNumber,
         )
     }
 
@@ -858,7 +1761,7 @@ object CdslCasParser {
         return merged
     }
 
-    /** _merge_isin_rows for mutual funds (qty/value/nav/total_cost). */
+    /** _merge_isin_rows for mutual funds (qty/value/nav/total_cost), keyed by (ISIN, folio). */
     private fun mergeMfRows(
         rows: List<MfRow>,
         warnings: MutableList<String>,
@@ -868,9 +1771,11 @@ object CdslCasParser {
         for (row in rows) {
             val isin = row.isin.trim().uppercase()
             if (isin.isEmpty()) { merged += row; continue }
-            val at = pos[isin]
+            val folioKey = row.folio?.trim()?.replace(Regex("""\s+"""), "").orEmpty()
+            val key = "$isin|$folioKey"
+            val at = pos[key]
             if (at == null) {
-                pos[isin] = merged.size
+                pos[key] = merged.size
                 merged += row
                 continue
             }
@@ -899,10 +1804,48 @@ object CdslCasParser {
         return merged
     }
 
+    /** _merge_isin_rows for bonds/SGBs. */
+    private fun mergeBondRows(
+        rows: List<BondRow>,
+        warnings: MutableList<String>,
+    ): List<BondRow> {
+        val merged = mutableListOf<BondRow>()
+        val pos = mutableMapOf<String, Int>()
+        for (row in rows) {
+            val isin = row.isin.trim().uppercase()
+            if (isin.isEmpty()) { merged += row; continue }
+            val at = pos[isin]
+            if (at == null) {
+                pos[isin] = merged.size
+                merged += row
+                continue
+            }
+            val prev = merged[at]
+            if (prev.numBonds.compareTo(row.numBonds) == 0 &&
+                prev.value.compareTo(row.value) == 0
+            ) {
+                warnings += "Exact duplicate bond holding row for $isin " +
+                    "(${row.numBonds} units) read once, not summed - " +
+                    "verify it is a page/summary repeat in review"
+                continue
+            }
+            val q = prev.numBonds + row.numBonds
+            val v = prev.value.abs() + row.value.abs()
+            merged[at] = prev.copy(
+                numBonds = q,
+                value = v,
+                marketPrice = if (q.signum() > 0 && v.signum() > 0) {
+                    v.divide(q, 10, RoundingMode.HALF_UP)
+                } else prev.marketPrice,
+            )
+        }
+        return merged
+    }
+
     /**
      * Chavanni `_parse_demat_cas` (cas_pdf.py:277) → ParseResult.
      * Same order: merge, MF-folios pseudo-account first-class, balance
-     * warnings, equities, demat MFs, NPS warning, opening-balance warning.
+     * warnings, equities, demat MFs, bonds/SGBs, NPS warning, opening-balance warning.
      */
     private fun convertDematCas(
         sourceKind: SourceKind,
@@ -922,12 +1865,13 @@ object CdslCasParser {
         for (acc in accounts) {
             val equities = mergeEquityRows(acc.equities, warnings)
             val mutualFunds = mergeMfRows(acc.mutualFunds, warnings)
+            val bonds = mergeBondRows(acc.bonds, warnings)
             val accType = acc.type.uppercase()
             val isMfFoliosPseudo =
                 "MUTUAL FUND FOLIO" in accType ||
                     "MUTUAL FUND FOLIO" in acc.name.uppercase() ||
                     (acc.dpId.isEmpty() && acc.clientId.isEmpty() &&
-                        equities.isEmpty() && mutualFunds.isNotEmpty())
+                        equities.isEmpty() && bonds.isEmpty() && mutualFunds.isNotEmpty())
             val panMasked = acc.ownersPanMasked.firstOrNull() ?: firstPanMasked
 
             if (isMfFoliosPseudo) {
@@ -973,11 +1917,13 @@ object CdslCasParser {
                                     (costGiven != null).toString(),
                                 )
                                 put("acquiredKnown", "false")
+                                costGiven?.let { put("total_cost", it.toPlainString()) }
                                 mf.ucc?.let { put("ucc", it) }
                                 mf.pnl?.let { put("pnl", it.toPlainString()) }
-                                mf.returnPct?.let {
-                                    put("return_pct", it.toPlainString())
-                                }
+                                mf.returnPct?.let { put("return_pct", it.toPlainString()) }
+                                mf.distribMode?.let { put("distrib_mode", it) }
+                                mf.ter?.let { put("ter", it.toPlainString()) }
+                                mf.commission?.let { put("commission", it.toPlainString()) }
                             },
                         ),
                     )
@@ -999,7 +1945,8 @@ object CdslCasParser {
                 acc.name.ifEmpty { "DEMAT" }
             }
             val holdingsSum = equities.fold(BigDecimal.ZERO) { a, e -> a + e.value.abs() } +
-                mutualFunds.fold(BigDecimal.ZERO) { a, m -> a + m.value.abs() }
+                mutualFunds.fold(BigDecimal.ZERO) { a, m -> a + m.value.abs() } +
+                bonds.fold(BigDecimal.ZERO) { a, b -> a + b.value.abs() }
             val reportedBalance = acc.balance.abs()
             if (sourceKind == SourceKind.NSDL_CAS || instLabel == "NSDL") {
                 if (reportedBalance - holdingsSum > BigDecimal("1.00")) {
@@ -1008,7 +1955,7 @@ object CdslCasParser {
                         "statement total is $reportedBalance. A holding row " +
                         "or a whole section may not have been read."
                 }
-            } else if (equities.isEmpty() && mutualFunds.isEmpty() &&
+            } else if (equities.isEmpty() && mutualFunds.isEmpty() && bonds.isEmpty() &&
                 reportedBalance > BigDecimal("1.00")
             ) {
                 warnings += "$instLabel Demat Account (${acc.name.ifEmpty { extId }}): " +
@@ -1052,13 +1999,13 @@ object CdslCasParser {
                     panMasked = panMasked,
                     confidence = 0.9,
                     rawFields = sanitizeRawFields(
-                        mapOf(
-                            "broker_name" to acc.name,
-                            "openingLot" to "true",
-                            "holdingKind" to "closing",
-                            "costKnown" to "false",
-                            "acquiredKnown" to "false",
-                        ),
+                        buildMap {
+                            if (acc.name.isNotBlank()) put("broker_name", acc.name)
+                            put("openingLot", "true")
+                            put("holdingKind", "closing")
+                            put("costKnown", "false")
+                            put("acquiredKnown", "false")
+                        },
                     ),
                 )
             }
@@ -1093,12 +2040,61 @@ object CdslCasParser {
                     confidence = 0.9,
                     rawFields = sanitizeRawFields(
                         buildMap {
-                            put("broker_name", acc.name)
+                            if (acc.name.isNotBlank()) put("broker_name", acc.name)
                             put("openingLot", "true")
                             put("holdingKind", "closing")
                             put("costKnown", (costGiven != null).toString())
                             put("acquiredKnown", "false")
+                            costGiven?.let { put("total_cost", it.toPlainString()) }
                             mf.ucc?.let { put("ucc", it) }
+                            mf.pnl?.let { put("pnl", it.toPlainString()) }
+                            mf.returnPct?.let { put("return_pct", it.toPlainString()) }
+                            mf.distribMode?.let { put("distrib_mode", it) }
+                            mf.ter?.let { put("ter", it.toPlainString()) }
+                            mf.commission?.let { put("commission", it.toPlainString()) }
+                        },
+                    ),
+                )
+            }
+
+            // 3. Demat bonds / SGBs (cas_pdf.py:639-686)
+            for (bnd in bonds) {
+                if (bnd.isin.isBlank()) { noIsinRows++; continue }
+                val qty = bnd.numBonds.abs()
+                if (qty.signum() <= 0) { zeroQtyRows++; continue }
+                val value = bnd.value.abs()
+                val price = bnd.marketPrice?.abs()?.takeIf { it.signum() > 0 }
+                    ?: if (value.signum() > 0) value.divide(qty, 10, RoundingMode.HALF_UP) else null
+                val nameUpper = bnd.name.orEmpty().uppercase()
+                val isSgb = bnd.isin.startsWith("IN0020") ||
+                    "SGB" in nameUpper || "SOVEREIGN GOLD" in nameUpper
+                anyOpening = true
+                holdings += ParsedHolding(
+                    source = sourceKind,
+                    sourceRow = bnd.sourceRow,
+                    instrument = InstrumentRef(
+                        isin = bnd.isin.uppercase(),
+                        name = bnd.name ?: bnd.isin,
+                    ),
+                    quantity = qty,
+                    averageCost = null,
+                    price = price,
+                    currentValue = value.takeIf { it.signum() > 0 },
+                    asOfDate = periodEnd,
+                    accountMasked = accountMasked,
+                    panMasked = panMasked,
+                    confidence = 0.9,
+                    rawFields = sanitizeRawFields(
+                        buildMap {
+                            if (acc.name.isNotBlank()) put("broker_name", acc.name)
+                            put("openingLot", "true")
+                            put("holdingKind", if (isSgb) "sgb" else "bond")
+                            put("costKnown", "false")
+                            put("acquiredKnown", "false")
+                            bnd.faceValue?.let { put("face_value", it.toPlainString()) }
+                            bnd.couponRate?.let { put("coupon_rate", it.toPlainString()) }
+                            bnd.couponFrequency?.let { put("coupon_frequency", it) }
+                            bnd.maturityDate?.let { put("maturity_date", it) }
                         },
                     ),
                 )
@@ -1112,17 +2108,11 @@ object CdslCasParser {
                 "the CAMS/KFintech CAS for those folios."
         }
         if (accounts.isEmpty() || holdings.isEmpty()) {
-            // Chavanni raises IngestionError here; Homefolio surfaces a
-            // stage-named warning and the caller falls back to legacy.
             val issuer = if (sourceKind == SourceKind.CDSL_CAS) {
                 "CDSL"
             } else {
                 "NSDL"
             }
-            // Round 4: cas_pdf.py raises the NPS-only error only
-            // when no accounts were read at all; accounts present
-            // but holdings empty is the generic unreadable case,
-            // and the NPS-skipped warning below must not duplicate.
             warnings += if (npsSchemeCount > 0 && accounts.isEmpty()) {
                 "This $issuer CAS PDF contains only NPS holdings. NPS holdings " +
                     "in a depository CAS are not supported yet (stage: parse)"
