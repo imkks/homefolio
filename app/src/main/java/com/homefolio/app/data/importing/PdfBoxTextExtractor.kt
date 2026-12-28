@@ -527,62 +527,188 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
 
 
 /**
- * Positioned extraction seam (Chavanni casparser equivalent):
- * captures TextPosition cells via writeString, groups by baseline
- * y, orders by x, and joins cells with a tab when the x-gap marks a
- * column boundary — so holdings columns (ISIN | name | qty | value)
- * survive instead of flattening into ambiguous lines.
+ * Pure, JVM-testable positioned text atom (matches casparser
+ * `pageobj.py` / `extract.py` geometry without requiring PdfBox-Android).
  */
-internal class PositionedTextStripper : PDFTextStripper() {
-    private data class Cell(val y: Float, val x: Float, val endX: Float, val text: String)
+internal data class PositionedTextAtom(
+    val y: Float,
+    val x: Float,
+    val endX: Float,
+    val text: String,
+    val fontName: String = "",
+    val isVertical: Boolean = false,
+)
 
-    private val cells = mutableListOf<Cell>()
+internal object PositionedLineBuilder {
+    // casparser extract.py:88: Mangal is the Devanagari overlay font
+    // NSDL/CDSL CAS PDFs draw on top of English text.
+    private val NON_LATIN_FONT_KEYWORDS = listOf("Mangal", "Nirmala", "KohinoorDevanagari", "Devanagari")
 
-    fun resetCells() = cells.clear()
+    // casparser pageobj.py:52: sub-pixel baseline jitter tolerance.
+    const val Y_LINE_TOL = 2.0f
 
-    override fun writeString(
-        text: String,
-        textPositions: MutableList<com.tom_roush.pdfbox.text.TextPosition>,
-    ) {
-        if (text.isNotBlank() && textPositions.isNotEmpty()) {
-            val first = textPositions.first()
-            val last = textPositions.last()
-            cells += Cell(
-                y = first.yDirAdj,
-                x = first.xDirAdj,
-                endX = last.xDirAdj + last.widthDirAdj,
-                text = text.trim(),
-            )
-        }
-        super.writeString(text, textPositions)
+    // casparser extract.py:131: gap > 1.5pt separates words.
+    const val WORD_GAP_PT = 1.5f
+
+    // casparser pageobj.py:410: folio and units can sit only 5.3pt apart;
+    // the previous 14pt threshold collapsed adjacent table columns.
+    const val COLUMN_GAP_PT = 5.0f
+
+    fun isNonLatinFont(fontName: String): Boolean {
+        val base = fontName.substringAfter('+', fontName)
+        return NON_LATIN_FONT_KEYWORDS.any { base.contains(it, ignoreCase = true) }
     }
 
-    fun renderLines(): String {
-        if (cells.isEmpty()) return ""
-        val lines = mutableListOf<MutableList<Cell>>()
-        for (cell in cells.sortedWith(compareBy({ it.y }, { it.x }))) {
+    /**
+     * Drop non-Latin overlay fonts, rotated vertical watermarks
+     * (`CAMSCASWS...` / `NSDLCASWS...`), and duplicate overlapping
+     * shadow/accessibility text layers (pageobj.py:206-226).
+     */
+    fun filterAndDedupe(atoms: List<PositionedTextAtom>): List<PositionedTextAtom> {
+        val kept = mutableListOf<PositionedTextAtom>()
+        val keptByText = mutableMapOf<String, MutableList<PositionedTextAtom>>()
+        for (a in atoms) {
+            val trimmed = a.text.trim()
+            if (trimmed.isEmpty()) continue
+            if (a.isVertical) continue
+            if (isNonLatinFont(a.fontName)) continue
+            val same = keptByText.getOrPut(trimmed) { mutableListOf() }
+            val isDuplicate = same.any { k ->
+                kotlin.math.abs(a.y - k.y) <= Y_LINE_TOL &&
+                    a.x < k.endX && k.x < a.endX
+            }
+            if (isDuplicate) continue
+            val normalized = a.copy(text = trimmed)
+            same += normalized
+            kept += normalized
+        }
+        return kept
+    }
+
+    /**
+     * Cluster filtered atoms by baseline y, sort left-to-right, and join
+     * with `'\t'` across column boundaries (`gap >= COLUMN_GAP_PT`) or
+     * `' '` between words in the same cell.
+     */
+    fun buildLines(rawAtoms: List<PositionedTextAtom>): String {
+        val atoms = filterAndDedupe(rawAtoms)
+        if (atoms.isEmpty()) return ""
+        val lines = mutableListOf<MutableList<PositionedTextAtom>>()
+        for (atom in atoms.sortedWith(compareBy({ it.y }, { it.x }))) {
             val line = lines.lastOrNull()
-            if (line != null && kotlin.math.abs(line.first().y - cell.y) <= 2.5f) {
-                line += cell
+            if (line != null && kotlin.math.abs(line.first().y - atom.y) <= Y_LINE_TOL) {
+                line += atom
             } else {
-                lines += mutableListOf(cell)
+                lines += mutableListOf(atom)
             }
         }
         return lines.joinToString("\n") { line ->
             val sorted = line.sortedBy { it.x }
             buildString {
                 var prevEnd: Float? = null
-                for (cell in sorted) {
-                    val gap = prevEnd?.let { cell.x - it }
+                for (atom in sorted) {
+                    val gap = prevEnd?.let { atom.x - it }
                     when {
                         prevEnd == null -> Unit
-                        gap != null && gap > 14f -> append('\t')
+                        gap != null && gap >= COLUMN_GAP_PT -> append('\t')
+                        gap != null && gap >= WORD_GAP_PT -> append(' ')
+                        gap != null && gap < -1.0f -> append(' ')
                         else -> append(' ')
                     }
-                    append(cell.text)
-                    prevEnd = cell.endX
+                    append(atom.text)
+                    prevEnd = maxOf(prevEnd ?: atom.endX, atom.endX)
                 }
             }
         }
     }
 }
+
+/**
+ * Positioned extraction seam (Chavanni casparser equivalent):
+ * walks individual TextPositions inside each writeString call so a
+ * whole table row passed in one call still splits cleanly on column
+ * x-gaps instead of flattening into a single cell.
+ */
+internal class PositionedTextStripper : PDFTextStripper() {
+    private val atoms = mutableListOf<PositionedTextAtom>()
+
+    fun resetCells() = atoms.clear()
+
+    override fun writeString(
+        text: String,
+        textPositions: MutableList<com.tom_roush.pdfbox.text.TextPosition>,
+    ) {
+        if (text.isNotBlank() && textPositions.isNotEmpty()) {
+            var runText = StringBuilder()
+            var runY = 0f
+            var runX = 0f
+            var runEndX = 0f
+            var runFont = ""
+            var runVertical = false
+            var hasRun = false
+
+            fun flush() {
+                if (!hasRun) return
+                val s = runText.toString().trim()
+                if (s.isNotEmpty()) {
+                    atoms += PositionedTextAtom(
+                        y = runY,
+                        x = runX,
+                        endX = runEndX,
+                        text = s,
+                        fontName = runFont,
+                        isVertical = runVertical,
+                    )
+                }
+                runText = StringBuilder()
+                hasRun = false
+            }
+
+            for (pos in textPositions) {
+                val unicode = pos.unicode ?: continue
+                if (unicode.isEmpty()) continue
+                val fontName = runCatching { pos.font?.name.orEmpty() }.getOrDefault("")
+                if (PositionedLineBuilder.isNonLatinFont(fontName)) continue
+                val matrix = runCatching { pos.textMatrix }.getOrNull()
+                val vertical = if (matrix != null) {
+                    kotlin.math.abs(matrix.shearY) > kotlin.math.abs(matrix.scaleX)
+                } else {
+                    false
+                }
+                if (vertical) continue
+
+                val px = pos.xDirAdj
+                val py = pos.yDirAdj
+                val pEndX = px + pos.widthDirAdj
+                val gap = if (hasRun) px - runEndX else 0f
+                val newRun = hasRun && (
+                    kotlin.math.abs(py - runY) > PositionedLineBuilder.Y_LINE_TOL ||
+                        gap >= PositionedLineBuilder.COLUMN_GAP_PT
+                    )
+                if (newRun) flush()
+                if (!hasRun) {
+                    runY = py
+                    runX = px
+                    runEndX = pEndX
+                    runFont = fontName
+                    runVertical = false
+                    hasRun = true
+                } else {
+                    if (gap >= PositionedLineBuilder.WORD_GAP_PT &&
+                        runText.isNotEmpty() && !runText.last().isWhitespace() &&
+                        !unicode.first().isWhitespace()
+                    ) {
+                        runText.append(' ')
+                    }
+                    runEndX = maxOf(runEndX, pEndX)
+                }
+                runText.append(unicode)
+            }
+            flush()
+        }
+        super.writeString(text, textPositions)
+    }
+
+    fun renderLines(): String = PositionedLineBuilder.buildLines(atoms)
+}
+

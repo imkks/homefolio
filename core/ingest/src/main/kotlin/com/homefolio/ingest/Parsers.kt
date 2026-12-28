@@ -186,6 +186,7 @@ object TabularParsers {
         GrowwParser,
         KuveraParser,
         UpstoxParser,
+        KotakNeoParser,
         DepositoryTabularParser,
         GenericCsvParser,
     )

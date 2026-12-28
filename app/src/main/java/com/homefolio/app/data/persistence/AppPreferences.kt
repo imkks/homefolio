@@ -35,6 +35,8 @@ data class AppPrefs(
     /** Alert dedupKey -> snooze-until ISO date. */
     val snoozedAlerts: Map<String, String> = emptyMap(),
     val concentrationLimitPct: Int = 25,
+    /** Column-mapping signature -> ColumnMapper.encode() string (headings/rules only, no PANs/amounts). */
+    val savedColumnMappings: Map<String, String> = emptyMap(),
 )
 
 class AppPreferences(
@@ -59,6 +61,12 @@ class AppPreferences(
                         entry.substring(idx + 1)
                 }.toMap(),
             concentrationLimitPct = p[CONCENTRATION_PCT]?.toIntOrNull() ?: 25,
+            savedColumnMappings = (p[SAVED_COLUMN_MAPPINGS] ?: emptySet())
+                .mapNotNull { entry ->
+                    val idx = entry.indexOf('|')
+                    if (idx <= 0) null else entry.substring(0, idx) to
+                        entry.substring(idx + 1)
+                }.toMap(),
         )
     }
 
@@ -96,6 +104,16 @@ class AppPreferences(
         store.edit { it[CONCENTRATION_PCT] = pct.toString() }
     }
 
+    suspend fun saveColumnMapping(signature: String, encoded: String) {
+        store.edit { prefs ->
+            val current = (prefs[SAVED_COLUMN_MAPPINGS] ?: emptySet())
+                .filterNot { it.startsWith("$signature|") }
+                .toMutableSet()
+            current += "$signature|$encoded"
+            prefs[SAVED_COLUMN_MAPPINGS] = current
+        }
+    }
+
     /**
      * Backup-restore display prefs in ONE edit, so a crash cannot
      * leave onboarded=true with a stale scope/hide-amounts mix.
@@ -128,6 +146,7 @@ class AppPreferences(
         val DISMISSED_ALERTS = stringSetPreferencesKey("dismissed_alert_keys")
         val SNOOZED_ALERTS = stringSetPreferencesKey("snoozed_alerts")
         val CONCENTRATION_PCT = stringPreferencesKey("concentration_limit_pct")
+        val SAVED_COLUMN_MAPPINGS = stringSetPreferencesKey("saved_column_mappings")
     }
 }
 

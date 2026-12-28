@@ -22,6 +22,7 @@ enum class SourceKind {
     GROWW,
     KUVERA,
     UPSTOX,
+    KOTAK_NEO,
     GENERIC_CSV,
     CAMS_CAS,
     KFINTECH_CAS,

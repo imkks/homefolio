@@ -4,22 +4,29 @@ import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.MappingContext
 import com.homefolio.app.data.model.PortfolioData
 import com.homefolio.ingest.CasTextParsers
+import com.homefolio.ingest.ColumnMapper
 import com.homefolio.ingest.CsvException
+import com.homefolio.ingest.CsvParser
 import com.homefolio.ingest.ExistingTransaction
 import com.homefolio.ingest.ExtractedText
 import com.homefolio.ingest.InstrumentRef
+import com.homefolio.ingest.KnownHeaders
 import com.homefolio.ingest.ParseResult
 import com.homefolio.ingest.ParsedHolding
 import com.homefolio.ingest.ParsedTransaction
 import com.homefolio.ingest.PdfTextExtractor
+import com.homefolio.ingest.SheetChoiceRequiredException
 import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.StatementV1Parser
 import com.homefolio.ingest.StatementValidationException
+import com.homefolio.ingest.TabularData
 import com.homefolio.ingest.TabularParsers
+import com.homefolio.ingest.TabularRow
 import com.homefolio.ingest.TxType
 import com.homefolio.ingest.WrongPdfPasswordException
 import com.homefolio.ingest.XlsxException
 import com.homefolio.ingest.XlsxImport
+import com.homefolio.ingest.ZipXmlXlsxReader
 import com.homefolio.ingest.canonicalDepositoryMask
 import com.homefolio.ingest.maskPansInText
 import com.homefolio.ingest.isPasswordProtectedPdf
@@ -395,8 +402,9 @@ internal fun normalizeExtractedCasText(text: String): String {
                 '\u00A0', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004',
                 '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200A',
                 '\u202F', '\u205F', '\u3000' -> append(' ')
-                // Zero-width / BOM / soft hyphen: drop.
-                '\u200B', '\u200C', '\u200D', '\uFEFF', '\u00AD' -> Unit
+                // Zero-width / BOM: drop (soft hyphen \u00AD and line-end
+                // markers \u0002/\uFFFE are spliced across line breaks below).
+                '\u200B', '\u200C', '\u200D', '\uFEFF' -> Unit
                 '\u2212' -> append('-') // minus sign
                 '\uFB00' -> append("ff")
                 '\uFB01' -> append("fi")
@@ -408,6 +416,12 @@ internal fun normalizeExtractedCasText(text: String): String {
             }
         }
     }
+    // Splice soft-hyphen / PDF line-end hyphen wrapped tokens before
+    // stripping remaining invisible markers (e.g. "INF179K01\u00AD\nWN9").
+    out = out.replace(Regex("""[\u00AD\u0002\uFFFE]\r?\n"""), "")
+        .replace("\u00AD", "")
+        .replace("\u0002", "")
+        .replace("\uFFFE", "")
     // Scheme name glued to its ISIN ("FundINF204K01UN5"): the core
     // ISIN pattern requires a non-alphanumeric boundary.
     out = out.replace(Regex("""(?<=[A-Za-z])(?=IN[A-Z0-9]{10}(?![A-Z0-9]))"""), " ")
@@ -419,16 +433,16 @@ internal fun normalizeExtractedCasText(text: String): String {
         ),
         "$1 $2",
     )
-    // Amount (2dp) glued to units (3dp), units glued to NAV (4dp):
-    // "50,000.00125.000" / "125.000400.0000". A single long decimal
-    // has no second dot, so it is never split by these rules. These
-    // run before the description rule below, whose lookahead would
-    // otherwise refuse "Purchase50,000.00125.000" entirely.
-    // Two passes: splitting units|NAV can expose amount|units, whose
-    // lookahead refused while NAV was still glued to the units.
+    // Amount (2dp) glued to units (3dp), units glued to NAV (4dp), plus
+    // CDSL MF glued pairs: NAV(4dp)|Invested(2dp), Invested(2dp)|Value(2dp),
+    // and Units(3dp)|NAV(2dp). A single long decimal has no second dot, so
+    // it is never split. Two passes expose cascading glued columns.
     repeat(2) {
         out = out.replace(Regex("""(\.\d{2})(\d[\d,]*\.\d{3}(?![\d.]))"""), "$1 $2")
         out = out.replace(Regex("""(\.\d{3})(\d[\d,]*\.\d{4}(?![\d.]))"""), "$1 $2")
+        out = out.replace(Regex("""(\.\d{4})(\d[\d,]*\.\d{2}(?![\d.]))"""), "$1 $2")
+        out = out.replace(Regex("""(\.\d{3})(\d[\d,]*\.\d{2}(?![\d.]))"""), "$1 $2")
+        out = out.replace(Regex("""(\.\d{2})(\d[\d,]*\.\d{2}(?![\d.]))"""), "$1 $2")
         // Description glued to the amount ("Purchase50,000.00").
         out = out.replace(Regex("""([A-Za-z])(\(?-?[\d,]+\.\d{2}\)?(?![\d.]))"""), "$1 $2")
     }
@@ -453,8 +467,10 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         fileName: String?,
         mimeType: String?,
         password: CharArray? = null,
+        selectedSheet: String? = null,
     ): ParseResult = parseInternal(
         bytes, fileName, mimeType, password,
+        selectedSheet = selectedSheet,
         budget = ZipDecompressionBudget(),
         depth = 0,
     )
@@ -480,10 +496,11 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         fileName: String?,
         mimeType: String?,
         password: CharArray? = null,
+        selectedSheet: String? = null,
         savedPasswords: () -> List<CharArray>,
     ): ParseResult {
         try {
-            return parse(bytes, fileName, mimeType, password)
+            return parse(bytes, fileName, mimeType, password, selectedSheet)
         } catch (first: WrongPdfPasswordException) {
             val supplied = password != null &&
                 password.any { !it.isWhitespace() }
@@ -499,7 +516,7 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                 for (candidate in candidates) {
                     if (candidate.all { it.isWhitespace() }) continue
                     try {
-                        val result = parse(bytes, fileName, mimeType, candidate)
+                        val result = parse(bytes, fileName, mimeType, candidate, selectedSheet)
                         return result.copy(
                             warnings = listOf(
                                 "Unlocked using your saved CAS password.",
@@ -516,11 +533,63 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         }
     }
 
+    /**
+     * Extract tabular headers/rows for the interactive Column Mapper UI
+     * when a CSV or XLSX does not match any built-in broker format.
+     */
+    fun extractTabularForMapping(
+        bytes: ByteArray,
+        fileName: String?,
+        mimeType: String?,
+        selectedSheet: String? = null,
+    ): Triple<TabularData, String, String?>? {
+        return when (StatementFormatDetector.detect(bytes, fileName, mimeType)) {
+            StatementFormat.CSV -> {
+                val doc = runCatching { CsvParser.parse(bytes) }.getOrNull() ?: return null
+                val known = TabularParsers.all
+                    .flatMap { (it as? KnownHeaders)?.knownHeaders ?: emptySet() }.toSet()
+                val data = TabularData.withDetectedHeader(doc, known)
+                if (data.headers.isEmpty()) null else Triple(data, "csv", null)
+            }
+            StatementFormat.XLSX -> {
+                val book = runCatching { ZipXmlXlsxReader.read(bytes) }.getOrNull() ?: return null
+                val sheet = if (selectedSheet != null) {
+                    book.sheets.firstOrNull { it.name == selectedSheet }
+                } else {
+                    book.sheets.firstOrNull { !it.hidden && it.rows.any { r -> r.any { c -> c.isNotBlank() } } }
+                        ?: book.sheets.firstOrNull { it.rows.any { r -> r.any { c -> c.isNotBlank() } } }
+                } ?: return null
+                val nonBlank = sheet.rows.withIndex().filter { (_, r) -> r.any { it.isNotBlank() } }
+                val bestConfidence = nonBlank.take(15).maxByOrNull { (_, row) ->
+                    TabularParsers.detect(row).headerConfidence(row)
+                }
+                val headerEntry = if (bestConfidence != null &&
+                    TabularParsers.detect(bestConfidence.value).headerConfidence(bestConfidence.value) > 0.0
+                ) {
+                    bestConfidence
+                } else {
+                    nonBlank.take(15).firstOrNull { (_, row) -> row.count { it.isNotBlank() } >= 2 }
+                        ?: nonBlank.firstOrNull()
+                        ?: return null
+                }
+                val data = TabularData(
+                    headers = headerEntry.value.map { it.trim() }.dropLastWhile { it.isEmpty() },
+                    rows = nonBlank.dropWhile { it.index <= headerEntry.index }
+                        .map { (idx, r) -> TabularRow(idx + 1, r) },
+                    warnings = book.warnings,
+                )
+                if (data.headers.isEmpty()) null else Triple(data, "excel", sheet.name)
+            }
+            else -> null
+        }
+    }
+
     private fun parseInternal(
         bytes: ByteArray,
         fileName: String?,
         mimeType: String?,
         password: CharArray?,
+        selectedSheet: String? = null,
         budget: ZipDecompressionBudget,
         depth: Int,
     ): ParseResult {
@@ -545,7 +614,10 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
             StatementFormat.PDF -> parsePdf(bytes, password)
             StatementFormat.ZIP -> parseZip(bytes, password, budget, depth)
             StatementFormat.XLSX -> try {
-                XlsxImport.parse(bytes, fileName = fileName)
+                XlsxImport.parse(bytes, fileName = fileName, selectedSheet = selectedSheet)
+            } catch (e: SheetChoiceRequiredException) {
+                // Propagate unwrapped so the UI opens the sheet picker.
+                throw e
             } catch (e: CsvException) {
                 // Broker parsers refuse a sheet missing required
                 // headers with CsvException (shared tabular code);
@@ -683,19 +755,32 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
     private fun ParseResult.rowCount(): Int =
         transactions.size + holdings.size
 
-    /** Alternate-layout score: identity-bearing rows and low skipped
-     * count beat raw row count (a garbled layout can invent rows). */
+    /** Alternate-layout score: identity-bearing rows, complete holding
+     * fields (price/value/cost/folio/PAN), and low skipped/mismatch
+     * counts beat raw row count (a garbled layout can invent rows). */
     private fun parseScore(result: ParseResult): Int {
         val identified = result.transactions.count {
             it.instrument.identityKey() != null
         } + result.holdings.count { it.instrument.identityKey() != null }
         val withQty = result.holdings.count { it.quantity != null }
-        return identified * 2 + withQty - result.skippedRows * 2 +
-            result.rowCount()
+        val withPrice = result.holdings.count { it.price != null }
+        val withValue = result.holdings.count { it.currentValue != null }
+        val withCost = result.holdings.count { it.averageCost != null }
+        val withFolio = result.holdings.count { it.instrument.folioMasked != null }
+        val balanceMismatchPenalty = result.warnings.count {
+            "does not match statement balance" in it ||
+                "add up to" in it && "statement total is" in it
+        } * 3
+        return identified * 2 + withQty + withPrice + withValue +
+            withCost + withFolio - result.skippedRows * 2 -
+            balanceMismatchPenalty + result.rowCount()
     }
 
     private fun parseExtracted(extracted: ExtractedText): ParseResult {
-        val normalized = extracted.pages.joinToString("\n") {
+        // Preserve page boundaries with form-feed (\u000C) so
+        // CasTextParsers / CdslCasParser can scope roster (page 2) vs
+        // holdings (page >= 3) instead of scanning flat text.
+        val normalized = extracted.pages.joinToString("\u000C") {
             normalizeExtractedCasText(it)
         }
         val result = CasTextParsers.parseText(normalized)
@@ -1390,7 +1475,7 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
             SourceKind.MFCENTRAL_CAS, SourceKind.NSDL_CAS,
             SourceKind.CDSL_CAS -> 70
             SourceKind.ZERODHA_TRADEBOOK, SourceKind.GROWW,
-            SourceKind.KUVERA, SourceKind.UPSTOX -> 45
+            SourceKind.KUVERA, SourceKind.UPSTOX, SourceKind.KOTAK_NEO -> 45
             SourceKind.XLSX, SourceKind.GENERIC_CSV,
             SourceKind.COLUMN_MAPPING, SourceKind.CHAVANNI_CSV,
             SourceKind.STATEMENT_V1 -> 15
@@ -1774,7 +1859,8 @@ class StatementIdentityResolver(
             SourceKind.CAMS_CAS, SourceKind.KFINTECH_CAS,
             SourceKind.MFCENTRAL_CAS, SourceKind.KUVERA -> AccountType.MF_FOLIO
             SourceKind.NSDL_CAS, SourceKind.CDSL_CAS,
-            SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX -> AccountType.DEMAT
+            SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX,
+            SourceKind.KOTAK_NEO -> AccountType.DEMAT
             SourceKind.GROWW -> if (assetClass == AssetClass.MUTUAL_FUND) {
                 AccountType.MF_FOLIO
             } else {
@@ -1876,7 +1962,8 @@ class StatementIdentityResolver(
         )
         private val EQUITY_SOURCES = setOf(
             SourceKind.NSDL_CAS, SourceKind.CDSL_CAS,
-            SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX, SourceKind.GROWW,
+            SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX,
+            SourceKind.KOTAK_NEO, SourceKind.GROWW,
         )
 
         fun deterministicId(key: String): UUID =
@@ -1892,6 +1979,7 @@ class StatementIdentityResolver(
             SourceKind.GROWW -> "Groww"
             SourceKind.KUVERA -> "Kuvera"
             SourceKind.UPSTOX -> "Upstox"
+            SourceKind.KOTAK_NEO -> "Kotak Neo"
             SourceKind.GENERIC_CSV -> "Imported CSV"
             SourceKind.COLUMN_MAPPING -> "Matched columns"
             SourceKind.CHAVANNI_CSV -> "Chavanni CSV"

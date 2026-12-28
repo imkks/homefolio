@@ -61,9 +61,21 @@ import com.homefolio.app.data.sample.SampleData
 import com.homefolio.app.ui.components.ScopeOption
 import com.homefolio.feeds.ConsentState
 import com.homefolio.feeds.FeedSource
+import com.homefolio.ingest.AmountBasis
 import com.homefolio.ingest.Classification
+import com.homefolio.ingest.ColumnMapper
+import com.homefolio.ingest.ColumnMapping
+import com.homefolio.ingest.DateOrder
 import com.homefolio.ingest.ExistingTransaction
 import com.homefolio.ingest.ImportPreview
+import com.homefolio.ingest.MappedField
+import com.homefolio.ingest.ParseResult
+import com.homefolio.ingest.SavedColumnMapping
+import com.homefolio.ingest.SheetChoiceRequiredException
+import com.homefolio.ingest.SourceKind
+import com.homefolio.ingest.SpreadsheetSheetInfo
+import com.homefolio.ingest.TabularData
+import com.homefolio.ingest.TypeSource
 import com.homefolio.ingest.buildPreview
 import com.homefolio.ledger.ClosedPosition
 import com.homefolio.ledger.HoldingsProjector
@@ -1816,6 +1828,15 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     private val _passwordPrompt = MutableStateFlow<PasswordPromptState?>(null)
     val passwordPrompt: StateFlow<PasswordPromptState?> = _passwordPrompt.asStateFlow()
 
+    private val _sheetChoicePrompt = MutableStateFlow<SheetChoicePromptState?>(null)
+    val sheetChoicePrompt: StateFlow<SheetChoicePromptState?> = _sheetChoicePrompt.asStateFlow()
+
+    private val _columnMappingPrompt = MutableStateFlow<ColumnMappingPromptState?>(null)
+    val columnMappingPrompt: StateFlow<ColumnMappingPromptState?> = _columnMappingPrompt.asStateFlow()
+
+    private var pendingMappingData: TabularData? = null
+    private var pendingSelectedSheet: String? = null
+
     private val _hasSavedCasPassword = MutableStateFlow(casPasswordStore.hasSavedPassword())
     val hasSavedCasPassword: StateFlow<Boolean> = _hasSavedCasPassword.asStateFlow()
 
@@ -1917,8 +1938,232 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     fun cancelPasswordPrompt() {
         pendingFile = null
+        pendingSelectedSheet = null
         _passwordPrompt.value = null
         _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+    }
+
+    fun submitSelectedSheet(sheetName: String) {
+        val picked = pendingFile ?: run { _sheetChoicePrompt.value = null; return }
+        pendingSelectedSheet = sheetName
+        _sheetChoicePrompt.value = null
+        _importState.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            pendingFile = picked
+            tryParsePending(password = null, useSavedPassword = true)
+        }
+    }
+
+    fun cancelSheetChoice() {
+        pendingFile = null
+        pendingSelectedSheet = null
+        _sheetChoicePrompt.value = null
+        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+    }
+
+    fun updateColumnMappingField(index: Int, field: MappedField) {
+        _columnMappingPrompt.update { prompt ->
+            if (prompt == null || index !in prompt.fields.indices) return@update prompt
+            val next = prompt.fields.toMutableList()
+            next[index] = field
+            prompt.copy(fields = next, error = null)
+        }
+    }
+
+    fun updateColumnMappingTypeSource(typeSource: TypeSource) {
+        _columnMappingPrompt.update { it?.copy(typeSource = typeSource, error = null) }
+    }
+
+    fun updateColumnMappingDateOrder(dateOrder: DateOrder) {
+        _columnMappingPrompt.update { it?.copy(dateOrder = dateOrder, error = null) }
+    }
+
+    fun updateColumnMappingAmountBasis(amountBasis: AmountBasis) {
+        _columnMappingPrompt.update { it?.copy(amountBasis = amountBasis, error = null) }
+    }
+
+    fun updateColumnMappingAccountName(accountName: String) {
+        _columnMappingPrompt.update { it?.copy(accountName = accountName, error = null) }
+    }
+
+    fun submitColumnMapping(remember: Boolean) {
+        val prompt = _columnMappingPrompt.value ?: return
+        val picked = pendingFile ?: run { _columnMappingPrompt.value = null; return }
+        val data = pendingMappingData ?: run { _columnMappingPrompt.value = null; return }
+        val mapping = ColumnMapping(
+            fields = prompt.fields,
+            typeSource = prompt.typeSource,
+            dateOrder = prompt.dateOrder,
+            amountBasis = prompt.amountBasis,
+            columns = data.headers,
+            sourceFileKind = prompt.sourceFileKind,
+            sheet = prompt.sheetName,
+            accountName = prompt.accountName.trim(),
+        )
+        _columnMappingPrompt.value = prompt.copy(busy = true, error = null)
+        viewModelScope.launch {
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    ColumnMapper.parse(data, mapping)
+                }
+                if (parsed.transactions.isEmpty() && parsed.holdings.isEmpty()) {
+                    _columnMappingPrompt.value = prompt.copy(
+                        busy = false,
+                        error = parsed.warnings.firstOrNull()
+                            ?: "No rows matched with those columns. Check Date, Name/ISIN/Symbol, Quantity, and Price/Amount.",
+                    )
+                    return@launch
+                }
+                if (remember) {
+                    val signature = ColumnMapper.signature(prompt.sourceFileKind, data.headers)
+                    val encoded = ColumnMapper.encode(mapping)
+                    runCatching { preferences.saveColumnMapping(signature, encoded) }
+                }
+                val fileHash = StatementFormatDetector.sha256Hex(picked.bytes)
+                val alreadyImported = importBatches.value.any {
+                    it.fileHash == fileHash && it.status == ImportBatchStatus.COMMITTED
+                }
+                pendingMappingData = null
+                _columnMappingPrompt.value = null
+                stageParsedPreview(parsed, picked, fileHash, alreadyImported)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _columnMappingPrompt.value = prompt.copy(
+                    busy = false,
+                    error = e.message ?: "Could not parse with those column choices.",
+                )
+            }
+        }
+    }
+
+    fun cancelColumnMapping() {
+        pendingFile = null
+        pendingSelectedSheet = null
+        pendingMappingData = null
+        _columnMappingPrompt.value = null
+        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+    }
+
+    private suspend fun tryAutoMapOrPrompt(
+        picked: PendingStatementFile,
+        fileHash: String,
+        alreadyImported: Boolean,
+    ): Boolean {
+        val extracted = withContext(Dispatchers.IO) {
+            statementParser.extractTabularForMapping(
+                picked.bytes, picked.fileName, picked.mimeType, pendingSelectedSheet,
+            )
+        } ?: return false
+        val (data, sourceFileKind, sheetName) = extracted
+        val signature = ColumnMapper.signature(sourceFileKind, data.headers)
+        val savedEncoded = preferences.prefs.first().savedColumnMappings[signature]
+        if (savedEncoded != null) {
+            val savedMapping = ColumnMapper.decode(savedEncoded, data.headers.size)
+            if (savedMapping != null) {
+                val savedParsed = withContext(Dispatchers.IO) {
+                    runCatching {
+                        ColumnMapper.parseWithSavedMapping(
+                            data = data,
+                            saved = listOf(
+                                SavedColumnMapping(
+                                    id = 1L,
+                                    importFileId = null,
+                                    fileKind = sourceFileKind,
+                                    columns = data.headers,
+                                    signature = signature,
+                                    mapping = savedMapping,
+                                    createdAt = "",
+                                    committed = true,
+                                ),
+                            ),
+                            sourceFileKind = sourceFileKind,
+                        )
+                    }.getOrNull()
+                }
+                if (savedParsed != null && (savedParsed.transactions.isNotEmpty() || savedParsed.holdings.isNotEmpty())) {
+                    stageParsedPreview(
+                        savedParsed.copy(
+                            warnings = listOf("Used your saved column mapping for this format.") +
+                                savedParsed.warnings,
+                        ),
+                        picked, fileHash, alreadyImported,
+                    )
+                    return true
+                }
+            }
+        }
+        val default = ColumnMapper.defaultMapping(data).copy(
+            sourceFileKind = sourceFileKind,
+            sheet = sheetName,
+        )
+        val analysis = ColumnMapper.analyze(data, default)
+        val sampleRow = data.rows.firstOrNull()?.fields.orEmpty()
+        pendingMappingData = data
+        _importState.update { it.copy(busy = false) }
+        _columnMappingPrompt.value = ColumnMappingPromptState(
+            fileName = sanitizeFileName(picked.fileName) ?: "Statement file",
+            sourceFileKind = sourceFileKind,
+            sheetName = sheetName,
+            headers = data.headers,
+            sampleValues = data.headers.indices.map { idx -> sampleRow.getOrNull(idx).orEmpty().take(32) },
+            fields = analysis.mapping.fields,
+            typeSource = analysis.mapping.typeSource ?: TypeSource.COLUMN,
+            dateOrder = analysis.mapping.dateOrder ?: DateOrder.DMY,
+            amountBasis = analysis.mapping.amountBasis ?: AmountBasis.BEFORE_CHARGES,
+            accountName = analysis.mapping.accountName,
+            questions = analysis.questions.map { it.message },
+        )
+        return true
+    }
+
+    private suspend fun stageParsedPreview(
+        result: ParseResult,
+        picked: PendingStatementFile,
+        fileHash: String,
+        alreadyImported: Boolean,
+    ): Boolean {
+        val current = awaitCurrent()
+        val existing = existingTransactions(current)
+        val preview = buildPreview(
+            result = result,
+            fileName = picked.fileName,
+            existing = existing,
+        )
+        val resolver = StatementIdentityResolver(current, preview.source)
+        preview.transactions.forEach { resolver.resolve(it.transaction) }
+        preview.holdings.forEach { resolver.resolve(it) }
+        pendingFile = null
+        pendingSelectedSheet = null
+        pendingMappingData = null
+        _passwordPrompt.value = null
+        _sheetChoicePrompt.value = null
+        _columnMappingPrompt.value = null
+        val reviewRows = needsReviewRows(preview, resolver)
+        val existingById = existing.associateBy { it.id }
+        _importState.value = ImportUiState(
+            preview = preview,
+            phase = ImportPhase.PREVIEW,
+            resolver = resolver,
+            fileHash = fileHash,
+            needsReview = reviewRows,
+            reviewEdits = reviewRows.associate {
+                it.index to NeedsReviewEdit.from(it.transaction)
+            },
+            conflictExisting = preview.transactions.mapNotNull { row ->
+                val conflict = row.classification
+                    as? Classification.Conflict ?: return@mapNotNull null
+                existingById[conflict.existingId]
+                    ?.let { row.index to it }
+            }.toMap(),
+            message = if (alreadyImported) {
+                "You have imported this exact file before. " +
+                    "Rows already in your ledger are marked Duplicate."
+            } else {
+                null
+            },
+        )
+        return true
     }
 
     fun deleteSavedCasPassword() {
@@ -2054,6 +2299,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 statementParser.parseWithSavedPasswords(
                     picked.bytes, picked.fileName, picked.mimeType,
                     password,
+                    selectedSheet = pendingSelectedSheet,
                 ) {
                     if (!useSavedPassword) {
                         emptyList()
@@ -2065,7 +2311,15 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 }
             }
             if (result.transactions.isEmpty() && result.holdings.isEmpty()) {
+                // Before giving up on an unrecognised CSV/XLSX, check saved
+                // column mappings or offer the interactive Column Mapper UI.
+                if (result.source == SourceKind.UNKNOWN &&
+                    tryAutoMapOrPrompt(picked, fileHash, alreadyImported)
+                ) {
+                    return true
+                }
                 pendingFile = null
+                pendingSelectedSheet = null
                 _passwordPrompt.value = null
                 _importState.value = ImportUiState(
                     message = result.warnings.firstOrNull()
@@ -2074,47 +2328,17 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 )
                 return true
             }
-            val current = awaitCurrent()
-            val existing = existingTransactions(current)
-            val preview = buildPreview(
-                result = result,
-                fileName = picked.fileName,
-                existing = existing,
-            )
-            val resolver = StatementIdentityResolver(current, preview.source)
-            // Resolve every row now so planned people/accounts/instruments
-            // are collected for the commit transaction.
-            preview.transactions.forEach { resolver.resolve(it.transaction) }
-            preview.holdings.forEach { resolver.resolve(it) }
-            pendingFile = null
-            _passwordPrompt.value = null
-            val reviewRows = needsReviewRows(preview, resolver)
-            val existingById = existing.associateBy { it.id }
-            _importState.value = ImportUiState(
-                preview = preview,
-                phase = ImportPhase.PREVIEW,
-                resolver = resolver,
-                fileHash = fileHash,
-                needsReview = reviewRows,
-                reviewEdits = reviewRows.associate {
-                    it.index to NeedsReviewEdit.from(it.transaction)
-                },
-                conflictExisting = preview.transactions.mapNotNull { row ->
-                    val conflict = row.classification
-                        as? Classification.Conflict ?: return@mapNotNull null
-                    existingById[conflict.existingId]
-                        ?.let { row.index to it }
-                }.toMap(),
-                message = if (alreadyImported) {
-                    "You have imported this exact file before. " +
-                        "Rows already in your ledger are marked Duplicate."
-                } else {
-                    null
-                },
-            )
-            return true
+            return stageParsedPreview(result, picked, fileHash, alreadyImported)
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
+        } catch (error: SheetChoiceRequiredException) {
+            _importState.update { it.copy(busy = false) }
+            _sheetChoicePrompt.value = SheetChoicePromptState(
+                fileName = sanitizeFileName(picked.fileName) ?: "Statement workbook",
+                sheets = error.sheets,
+                message = error.message ?: "Choose which sheet to read from this workbook.",
+            )
+            return false
         } catch (error: WrongPdfPasswordException) {
             _importState.update { it.copy(busy = false) }
             _passwordPrompt.value = PasswordPromptState(
@@ -2135,6 +2359,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             // Surface it verbatim; a generic line would throw away
             // the one clue the user can act on.
             pendingFile = null
+            pendingSelectedSheet = null
             _passwordPrompt.value = null
             _importState.value = ImportUiState(
                 message = error.message?.takeIf { it.isNotBlank() }
@@ -2546,6 +2771,28 @@ enum class ImportPhase { IDLE, PREVIEW, COMMITTED, UNDONE }
 
 data class PasswordPromptState(
     val fileName: String,
+    val error: String? = null,
+    val busy: Boolean = false,
+)
+
+data class SheetChoicePromptState(
+    val fileName: String,
+    val sheets: List<SpreadsheetSheetInfo>,
+    val message: String,
+)
+
+data class ColumnMappingPromptState(
+    val fileName: String,
+    val sourceFileKind: String,
+    val sheetName: String? = null,
+    val headers: List<String>,
+    val sampleValues: List<String>,
+    val fields: List<MappedField>,
+    val typeSource: TypeSource = TypeSource.COLUMN,
+    val dateOrder: DateOrder = DateOrder.DMY,
+    val amountBasis: AmountBasis = AmountBasis.BEFORE_CHARGES,
+    val accountName: String = "",
+    val questions: List<String> = emptyList(),
     val error: String? = null,
     val busy: Boolean = false,
 )
