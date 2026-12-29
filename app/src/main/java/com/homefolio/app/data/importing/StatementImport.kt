@@ -4,6 +4,7 @@ import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.MappingContext
 import com.homefolio.app.data.model.PortfolioData
 import com.homefolio.ingest.CasTextParsers
+import com.homefolio.ingest.CasparserJsonParser
 import com.homefolio.ingest.ColumnMapper
 import com.homefolio.ingest.CsvException
 import com.homefolio.ingest.CsvParser
@@ -813,11 +814,15 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                 )
             }
             StatementFormat.JSON -> try {
-                StatementV1Parser.parse(bytes)
+                if (CasparserJsonParser.looksLikeCasparserJson(bytes)) {
+                    CasparserJsonParser.parse(bytes)
+                } else {
+                    StatementV1Parser.parse(bytes)
+                }
             } catch (e: StatementValidationException) {
                 throw StatementImportException(
                     ImportStage.PARSE,
-                    "That statement-v1 JSON could not be read " +
+                    "That statement JSON could not be read " +
                         "(stage: parse). ${e.message} Nothing was added.",
                     e,
                 )

@@ -636,7 +636,7 @@ object MutualFundCasParser : CasTextParser {
     }
 
     private enum class Col { AMOUNT, UNITS, NAV, BALANCE, CHARGES }
-    private enum class SummaryCol { UNITS, NAV, VALUE, COST }
+    private enum class SummaryCol { UNITS, NAV, VALUE, COST, DATE }
 
     // A structural figure, including space-grouped Indian grouping
     // ("1 000.000", "1 00 000.00") as a single capture.
@@ -758,21 +758,38 @@ object MutualFundCasParser : CasTextParser {
             line.split(Regex("""\s+""")).none { numericToken.matches(it) }
     }
 
-    /** Summary-table header (no date/transaction/amount): units/NAV/value/cost. */
+    /** Summary-table header (no date/transaction/amount): units/NAV/value/cost, plus optional NAV Date. */
     private fun parseSummaryHeader(line: String): List<SummaryCol>? {
         val lower = line.lowercase()
             .replace(Regex("""\(\s*(?:inr|rs\.?|₹)\s*\)"""), " ")
+        val navDateMatch = Regex(
+            """\b(?:nav|valuation|as\s+on)\s+date\b|\bdate\s+of\s+nav\b""",
+        ).find(lower)
+        val masked = if (navDateMatch != null) {
+            lower.replaceRange(navDateMatch.range, " ".repeat(navDateMatch.value.length))
+        } else {
+            lower
+        }
         if (Regex("""\b(?:date|transaction|description|narration|amount)\b""")
-                .containsMatchIn(lower)
+                .containsMatchIn(masked)
         ) return null
         val found = mutableListOf<Pair<Int, SummaryCol>>()
         fun add(pattern: String, col: SummaryCol) {
-            Regex(pattern).find(lower)?.let { found += it.range.first to col }
+            Regex(pattern).find(masked)?.let { found += it.range.first to col }
         }
         add("""\b(?:closing\s+)?(?:units?|balance)\b""", SummaryCol.UNITS)
         add("""\b(?:nav|price)\b""", SummaryCol.NAV)
-        add("""\b(?:valuation|market\s+value|current\s+value|value)\b""", SummaryCol.VALUE)
-        add("""\b(?:total\s+cost|cost\s+value|cost)\b""", SummaryCol.COST)
+        val costMatch = Regex("""\b(?:total\s+cost(?:\s+value)?|cost\s+value|cost)\b""").find(masked)
+        val maskedNoCost = if (costMatch != null) {
+            found += costMatch.range.first to SummaryCol.COST
+            masked.replaceRange(costMatch.range, " ".repeat(costMatch.value.length))
+        } else {
+            masked
+        }
+        Regex("""\b(?:valuation|market\s+value|current\s+value|value)\b""").find(maskedNoCost)?.let {
+            found += it.range.first to SummaryCol.VALUE
+        }
+        navDateMatch?.let { found += it.range.first to SummaryCol.DATE }
         val cols = found.sortedBy { it.first }.map { it.second }.distinct()
         return if (SummaryCol.UNITS in cols && SummaryCol.VALUE in cols) cols else null
     }
@@ -3216,6 +3233,7 @@ object MutualFundCasParser : CasTextParser {
                         }
                         closingUnits = summary.units
                         nav = summary.nav ?: nav
+                        navDate = summary.navDate ?: navDate
                         valuation = summary.value ?: valuation
                         costValue = summary.cost ?: costValue
                     }
@@ -3243,6 +3261,7 @@ object MutualFundCasParser : CasTextParser {
                             dateStartPattern.containsMatchIn(nextLine))
                     if (detailedFollows) {
                         nav = summary.nav
+                        navDate = summary.navDate
                         blockWarnings += "Scheme header carried trailing " +
                             "units/NAV/value figures; treated as a detailed " +
                             "scheme header, not a summary holding - verify " +
@@ -3251,6 +3270,7 @@ object MutualFundCasParser : CasTextParser {
                         blockSummaryRow = true
                         closingUnits = summary.units
                         nav = summary.nav
+                        navDate = summary.navDate
                         valuation = summary.value
                         costValue = summary.cost
                     }
@@ -3615,6 +3635,10 @@ object MutualFundCasParser : CasTextParser {
         )
     }
 
+    private val summaryDateToken = Regex(
+        """^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/][A-Za-z]{3,9}[-/]\d{2,4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$""",
+    )
+
     private data class SummaryRow(
         val name: String?,
         val units: BigDecimal?,
@@ -3622,14 +3646,16 @@ object MutualFundCasParser : CasTextParser {
         val value: BigDecimal?,
         val cost: BigDecimal?,
         val folioToken: String? = null,
+        val navDate: LocalDate? = null,
     )
 
     /**
      * Summary-CAS scheme row: `ISIN  Scheme Name  Units  NAV  Value`
-     * (optionally with a cost column or a leading folio number). Only
-     * accepted when units x NAV reconciles with the value (or a printed
-     * summary header fixes the order), so a scheme header that merely
-     * ends in numbers is never misread as a holding.
+     * (optionally with a cost column, a NAV Date column, or a leading
+     * folio number). Only accepted when units x NAV reconciles with
+     * the value (or a printed summary header fixes the order), so a
+     * scheme header that merely ends in numbers is never misread as a
+     * holding.
      */
     private fun parseSummaryRow(line: String, order: List<SummaryCol>?): SummaryRow? {
         if (openingPattern.containsMatchIn(line) ||
@@ -3652,18 +3678,29 @@ object MutualFundCasParser : CasTextParser {
         tokens: List<String>,
         order: List<SummaryCol>?,
     ): SummaryRow? {
+        val headerHasDate = order != null && SummaryCol.DATE in order
+        val maxTrailing = if (headerHasDate) maxOf(order!!.size, 5) else 5
         var split = tokens.size
         val trailing = mutableListOf<String>()
-        while (split > 0 && trailing.size < 4) {
+        while (split > 0 && trailing.size < maxTrailing) {
             val token = tokens[split - 1]
-            if (numericToken.matches(token) || dashToken.matches(token)) {
+            if (numericToken.matches(token) || dashToken.matches(token) ||
+                (summaryDateToken.matches(token) && (trailing.isNotEmpty() || headerHasDate))
+            ) {
                 trailing.add(0, token)
                 split--
             } else {
                 break
             }
         }
-        if (trailing.size < 3) return null
+        // Without a printed DATE column, a date sitting before all
+        // numbers belongs to the scheme name, not the valuation columns.
+        if (!headerHasDate && trailing.isNotEmpty() && summaryDateToken.matches(trailing.first())) {
+            trailing.removeAt(0)
+            split++
+        }
+        val minTrailing = if (headerHasDate) order!!.size else 3
+        if (trailing.size < minTrailing) return null
         // Leading folio token (before the scheme name, or right after
         // the ISIN) is folio identity, not part of the scheme name.
         val nameTokens = tokens.take(split).toMutableList()
@@ -3692,37 +3729,52 @@ object MutualFundCasParser : CasTextParser {
             val units = value(byCol[SummaryCol.UNITS])
             val nav = value(byCol[SummaryCol.NAV])
             val total = value(byCol[SummaryCol.VALUE])
+            val rowNavDate = byCol[SummaryCol.DATE]?.let { parseCasDate(it, null) }
             if (units != null && (total == null || reconciles(units, nav, total))) {
                 return SummaryRow(
                     name, units, nav, total, value(byCol[SummaryCol.COST]),
-                    leadingFolio,
+                    leadingFolio, rowNavDate,
                 )
             }
             return null
         }
-        if (trailing.size == 3) {
-            val units = value(trailing[0])
-            val nav = value(trailing[1])
-            val total = value(trailing[2])
+        // Headerless fallback: strip at most one embedded NAV Date
+        // token inside the trailing run (e.g. Units Date NAV Value or
+        // Cost Units Date NAV Value).
+        val dateIndexes = trailing.indices.filter { summaryDateToken.matches(trailing[it]) }
+        if (dateIndexes.size > 1) return null
+        val rowNavDate = dateIndexes.singleOrNull()?.let { parseCasDate(trailing[it], null) }
+        val nums = if (dateIndexes.isEmpty()) trailing else trailing.filterIndexed { i, _ -> i != dateIndexes[0] }
+        if (nums.size < 3 || nums.size > 4) return null
+        if (nums.size == 3) {
+            val units = value(nums[0])
+            val nav = value(nums[1])
+            val total = value(nums[2])
             return if (reconciles(units, nav, total)) {
-                SummaryRow(name, units, nav, total, null, leadingFolio)
+                SummaryRow(name, units, nav, total, null, leadingFolio, rowNavDate)
             } else {
                 null
             }
         }
-        // Four trailing numbers: Units NAV Cost Value, or
+        // Four trailing numbers: Units NAV Cost Value,
+        // Cost Units NAV Value (CAMS summary layout), or
         // Folio Units NAV Value (folio is a bare integer).
-        val units = value(trailing[0])
-        val nav = value(trailing[1])
-        val cost = value(trailing[2])
-        val total = value(trailing[3])
+        val units = value(nums[0])
+        val nav = value(nums[1])
+        val cost = value(nums[2])
+        val total = value(nums[3])
         if (reconciles(units, nav, total)) {
-            return SummaryRow(name, units, nav, total, cost, leadingFolio)
+            return SummaryRow(name, units, nav, total, cost, leadingFolio, rowNavDate)
         }
-        val folioUnits = value(trailing[1])
-        val folioNav = value(trailing[2])
-        if (!trailing[0].contains('.') && reconciles(folioUnits, folioNav, total)) {
-            return SummaryRow(name, folioUnits, folioNav, total, null, trailing[0])
+        val altUnits = value(nums[1])
+        val altNav = value(nums[2])
+        if (reconciles(altUnits, altNav, total)) {
+            if ('.' in nums[0] || ',' in nums[0]) {
+                return SummaryRow(name, altUnits, altNav, total, value(nums[0]), leadingFolio, rowNavDate)
+            }
+            if (!nums[0].contains('.')) {
+                return SummaryRow(name, altUnits, altNav, total, null, nums[0], rowNavDate)
+            }
         }
         return null
     }

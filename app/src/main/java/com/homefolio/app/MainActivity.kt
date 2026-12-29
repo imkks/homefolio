@@ -1,11 +1,15 @@
 package com.homefolio.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import com.homefolio.app.data.importing.IncomingStatementIntent
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
@@ -169,8 +173,13 @@ private val HomefolioTypography = Typography(
 )
 
 class MainActivity : FragmentActivity() {
+    private val pendingSharedUri = MutableStateFlow<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            pendingSharedUri.value = IncomingStatementIntent.extractUri(intent)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -193,6 +202,7 @@ class MainActivity : FragmentActivity() {
             var startupError by remember { mutableStateOf<Throwable?>(null) }
             var retryKey by remember { mutableStateOf(0) }
             val liveCheckpoint by StartupCheckpoint.current.collectAsState()
+            val sharedUri by pendingSharedUri.collectAsState()
             LaunchedEffect(gateDismissed, retryKey) {
                 if (!gateDismissed || state != null || startupError != null) {
                     return@LaunchedEffect
@@ -231,11 +241,23 @@ class MainActivity : FragmentActivity() {
                 error != null -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
                     StartupErrorScreen(error, liveCheckpoint, onRetry = { startupError = null; retryKey++ })
                 }
-                readyState != null -> HomefolioApp(readyState)
+                readyState != null -> HomefolioApp(
+                    state = readyState,
+                    sharedUri = sharedUri,
+                    onConsumeSharedUri = { pendingSharedUri.value = null },
+                )
                 else -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
                     LoadingScreen()
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        IncomingStatementIntent.extractUri(intent)?.let {
+            pendingSharedUri.value = it
         }
     }
 }
@@ -260,7 +282,11 @@ private sealed interface Route {
 }
 
 @Composable
-fun HomefolioApp(state: HomefolioStateHolder) {
+fun HomefolioApp(
+    state: HomefolioStateHolder,
+    sharedUri: Uri? = null,
+    onConsumeSharedUri: () -> Unit = {},
+) {
     val appContext = LocalContext.current
     // Async startup failures (Room/SQLCipher/DataStore collectors)
     // land here; show the error screen instead of crashing or
@@ -333,6 +359,20 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                 policyEnabled = policy.isEnabled,
             ) ?: return@LaunchedEffect
             if (locked == null || !decision) locked = decision
+        }
+        // Handle Share / "Open with Homefolio" from email or file apps
+        // only after App Lock unlocks and onboarding state is known.
+        LaunchedEffect(sharedUri, locked, onboarded) {
+            val uri = sharedUri ?: return@LaunchedEffect
+            if (locked != false || onboarded == null) return@LaunchedEffect
+            onConsumeSharedUri()
+            if (onboarded == true) {
+                route = Route.Main(Tab.Inbox)
+                routed = true
+            } else {
+                state.startImport()
+            }
+            state.importPickedFile(uri)
         }
         val lifecycleOwner = LocalLifecycleOwner.current
         // Keyed ONLY on the lifecycle owner: re-registering the

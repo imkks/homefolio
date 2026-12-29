@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -66,6 +67,8 @@ import com.homefolio.app.data.repository.ImportBatch
 import com.homefolio.app.data.repository.ImportBatchStatus
 import com.homefolio.app.ui.components.DoubleArchMark
 import com.homefolio.app.ui.components.HfHaptics
+import com.homefolio.app.ui.components.HfIcon
+import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
@@ -938,9 +941,10 @@ fun InboxScreen(
                         text = "CAMS, KFintech or MFCentral CAS, NSDL/CDSL CAS, " +
                             "a Zerodha, Groww, Kuvera or Upstox export, " +
                             "any broker CSV/XLSX (columns matched for " +
-                            "you), or a statement-v1 JSON. Read on " +
-                            "this phone; you " +
-                            "review every row before anything is added.",
+                            "you), or statement-v1 / casparser JSON. " +
+                            "You can also share a PDF straight from Gmail. " +
+                            "Read on this phone; you review every row " +
+                            "before anything is added.",
                         color = HfColors.Secondary,
                         style = HfTextStyles.BodySmall,
                     )
@@ -971,6 +975,8 @@ fun InboxScreen(
                         )
                     }
                 }
+
+                EmailCasGuideSection()
 
                 if (savedMappings.isNotEmpty()) {
                     SectionBlock("Saved column mappings") {
@@ -1262,4 +1268,148 @@ private fun ImportHistoryRow(
         }
     }
 }
+
+private data class CasPortal(
+    val name: String,
+    val subtitle: String,
+    val url: String,
+)
+
+private val CAS_PORTALS = listOf(
+    CasPortal(
+        name = "CAMS Mailback",
+        subtitle = "CAMS + KFintech combined mutual fund CAS",
+        url = "https://www.camsonline.com/Investors/Statements/Consolidated-Account-Statement",
+    ),
+    CasPortal(
+        name = "MFCentral",
+        subtitle = "Combined mutual fund CAS (OTP login)",
+        url = "https://www.mfcentral.com/",
+    ),
+    CasPortal(
+        name = "KFintech",
+        subtitle = "KFintech mutual fund CAS by email",
+        url = "https://mfs.kfintech.com/investor/General/ConsolidatedAccountStatement",
+    ),
+)
+
+@Composable
+private fun EmailCasGuideSection() {
+    val uriHandler = LocalUriHandler.current
+    var expanded by remember { mutableStateOf(false) }
+    SectionBlock("Get your CAS by email") {
+        SectionCard(
+            contentPadding = PaddingValues(
+                horizontal = HfSpace.Xl,
+                vertical = HfSpace.Sm,
+            ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = HfShape.MinTouchTarget)
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .padding(vertical = HfSpace.Sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(HfSpace.Md),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Request a mailback CAS & share it here",
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.CardTitle,
+                    )
+                    Text(
+                        text = "CAMS, MFCentral or KFintech — no mailbox access needed",
+                        color = HfColors.Secondary,
+                        style = HfTextStyles.Caption,
+                    )
+                }
+                HfIcon(
+                    icon = if (expanded) HfIcons.chevronDown else HfIcons.chevronRight,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = HfColors.Secondary,
+                )
+            }
+            if (expanded) {
+                Hairline()
+                Column(
+                    modifier = Modifier.padding(vertical = HfSpace.Md),
+                    verticalArrangement = Arrangement.spacedBy(HfSpace.Xs),
+                ) {
+                    Text(
+                        text = "1. Choose Detailed CAS from your first investment date " +
+                            "and set a password you remember.",
+                        color = HfColors.Secondary,
+                        style = HfTextStyles.BodySmall,
+                    )
+                    Text(
+                        text = "2. When the email arrives, tap the PDF attachment " +
+                            "and choose Share or Open with Homefolio.",
+                        color = HfColors.Secondary,
+                        style = HfTextStyles.BodySmall,
+                    )
+                    Text(
+                        text = "3. Enter the password once (optionally saved in " +
+                            "Android Keystore) and review every row before importing.",
+                        color = HfColors.Secondary,
+                        style = HfTextStyles.BodySmall,
+                    )
+                }
+                CAS_PORTALS.forEach { portal ->
+                    Hairline()
+                    CasPortalRow(
+                        portal = portal,
+                        onOpen = {
+                            runCatching { uriHandler.openUri(portal.url) }
+                        },
+                    )
+                }
+                Hairline()
+                Text(
+                    text = "Opens in your browser. Homefolio never asks for your " +
+                        "email, PAN, or mailbox password.",
+                    color = HfColors.MutedSlate,
+                    style = HfTextStyles.Caption,
+                    modifier = Modifier.padding(vertical = HfSpace.Sm),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CasPortalRow(
+    portal: CasPortal,
+    onOpen: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = HfShape.MinTouchTarget)
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(vertical = HfSpace.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(HfSpace.Md),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = portal.name,
+                color = HfColors.Champagne,
+                style = HfTextStyles.Label,
+            )
+            Text(
+                text = portal.subtitle,
+                color = HfColors.MutedSlate,
+                style = HfTextStyles.Caption,
+            )
+        }
+        HfIcon(
+            icon = HfIcons.chevronRight,
+            contentDescription = "Open ${portal.name}",
+            tint = HfColors.Secondary,
+        )
+    }
+}
+
 
