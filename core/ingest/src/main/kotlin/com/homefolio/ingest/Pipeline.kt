@@ -1014,6 +1014,129 @@ fun commitBlockers(
     preview, existing, options,
 ) { "blockers-probe" }.blockers
 
+
+/** Chavanni ledger/listing.py:40-45 `_normalize_ticker`. */
+private fun normalizeTickerForIsinCheck(raw: String?): String {
+    var text = raw?.trim()?.uppercase().orEmpty()
+    for (suffix in listOf("-EQ", "-BE", ".NS", ".BO")) {
+        if (text.endsWith(suffix)) text = text.dropLast(suffix.length)
+    }
+    return text
+}
+
+/**
+ * Chavanni pipeline/preview.py `_refuse_blank_isin_beside_isin`
+ * (cc0c2e1), as a commit blocker: rows without an ISIN whose symbol
+ * also appears on rows with one would save as a second share, so
+ * the commit is refused naming the symbol and ISINs. The ISIN is
+ * not filled in (one match in a file is no proof; a split changes
+ * it). Only rows that would actually insert are refused - excluded,
+ * duplicate, settled, needs-review and conflict-skip rows add
+ * nothing. Rows that go to a saved share without an ISIN are
+ * allowed when every ISIN beside them already has a share in the
+ * ledger rows supplied. Holdings count on both sides (Chavanni's
+ * instruments map covers snapshots too). Classified divergences:
+ * core ingest has no instrument-question / different-share answer
+ * state, no instrument kind or AMFI code on [InstrumentRef], so
+ * Chavanni's different-share, kind-keyed and AMFI-code exemptions
+ * cannot be honoured here; excluding the row in review is the
+ * answer that settles it.
+ */
+private fun blankIsinBesideIsinBlocker(
+    preview: ImportPreview,
+    existing: List<ExistingTransaction>,
+    options: CommitOptions,
+): String? {
+    fun shareKey(symbol: String?, currency: String?): Pair<String, String>? {
+        val normalized = normalizeTickerForIsinCheck(symbol)
+        if (normalized.isEmpty()) return null
+        return normalized to (currency?.trim()?.uppercase()
+            ?.ifEmpty { null } ?: "INR")
+    }
+    // Chavanni's instruments map covers snapshots as well as
+    // events, so ISINs beside a blank row can come from a holding
+    // and a committable blank-ISIN holding is itself refused.
+    val isinsByShare = mutableMapOf<Pair<String, String>, MutableSet<String>>()
+    fun noteIsin(symbol: String?, currency: String?, isin: String?) {
+        val clean = isin?.trim()?.uppercase()?.ifEmpty { null } ?: return
+        val key = shareKey(symbol, currency) ?: return
+        isinsByShare.getOrPut(key) { mutableSetOf() } += clean
+    }
+    for (row in preview.transactions) {
+        noteIsin(
+            row.transaction.instrument.symbol,
+            row.transaction.currency,
+            row.transaction.instrument.isin,
+        )
+    }
+    for (holding in preview.holdings) {
+        noteIsin(holding.instrument.symbol, null, holding.instrument.isin)
+    }
+    if (isinsByShare.isEmpty()) return null
+    fun wouldInsert(row: ClassifiedTransaction): Boolean {
+        if (row.index in options.excludedIndexes) return false
+        val tx = row.transaction
+        if (tx.instrument.identityKey() == null) return false
+        if (!options.includeNeedsReview &&
+            (tx.type == null || tx.tradeDate == null || tx.confidence <= 0.0)
+        ) {
+            return false
+        }
+        return when (val classification = row.classification) {
+            Classification.New -> true
+            is Classification.Duplicate -> options.includeDuplicates
+            is Classification.Settled ->
+                !classification.fullySettled && options.includeSettledRemainder
+            is Classification.Conflict ->
+                (options.conflictResolutions[row.index]
+                    ?: ConflictResolution.SKIP) != ConflictResolution.SKIP
+        }
+    }
+    val refused = mutableMapOf<String, MutableSet<String>>()
+    fun refuseBlank(symbol: String?, currency: String?) {
+        val key = shareKey(symbol, currency) ?: return
+        val beside = isinsByShare[key] ?: return
+        val savedWithoutIsin = existing.any { candidate ->
+            candidate.instrument.isin.isNullOrBlank() &&
+                shareKey(candidate.instrument.symbol, candidate.currency) == key
+        }
+        val everyBesideSaved = beside.all { isin ->
+            existing.any {
+                it.instrument.isin?.trim()?.uppercase() == isin
+            }
+        }
+        if (savedWithoutIsin && everyBesideSaved) return
+        refused.getOrPut(key.first) { mutableSetOf() } += beside
+    }
+    for (row in preview.transactions) {
+        val tx = row.transaction
+        if (!tx.instrument.isin.isNullOrBlank()) continue
+        if (!wouldInsert(row)) continue
+        refuseBlank(tx.instrument.symbol, tx.currency)
+    }
+    for (holding in preview.holdings) {
+        if (!holding.instrument.isin.isNullOrBlank()) continue
+        // Only holdings the commit would actually add (same gate
+        // as buildCommitPlan's committable partition).
+        if (holding.quantity == null || holding.quantity.signum() <= 0 ||
+            holding.instrument.identityKey() == null
+        ) {
+            continue
+        }
+        refuseBlank(holding.instrument.symbol, null)
+    }
+    if (refused.isEmpty()) return null
+    val named = refused.entries.sortedBy { it.key }.joinToString("; ") {
+        "${it.key} (${it.value.sorted().joinToString()})"
+    }
+    return "Rows without an ISIN have the same symbol as rows with " +
+        "one: $named. Nothing was saved. Fill in the ISIN on those " +
+        "rows (the one that applied on the trade date) and import " +
+        "the file again, or exclude those rows in review. If you " +
+        "already imported these trades, undo that import first, or " +
+        "they will be counted twice."
+}
+
 fun buildCommitPlan(
     preview: ImportPreview,
     existing: List<ExistingTransaction> = emptyList(),
@@ -1060,6 +1183,9 @@ fun buildCommitPlan(
                     "not a conflict in this preview. Preview the file again."
         }
     }
+
+    blankIsinBesideIsinBlocker(preview, existing, options)
+        ?.let { blockers += it }
 
     fun batchTargetIndex(existingId: String): Int? =
         existingId.removePrefix("batch:").takeIf {

@@ -405,4 +405,47 @@ class BrokerParsersTest {
         assertEquals(TxType.BUY, result.transactions[0].type)
         assertEquals(TxType.SELL, result.transactions[1].type)
     }
+
+    @Test
+    fun `kotak neo recipe matches exact ordered headings and sums total charges with stt`() {
+        val csv = """
+            Trade Date,Trade Time,Order Time,Security Name,ISIN,Exchange,Order Source,Transaction Type,Quantity,Market Rate,Total,GST,Brokerage,Misc.,Total Charges,STT/CTT
+            15-04-2025,10:15:00,10:14:58,Sample Alpha Ltd,INE000A01018,NSE,NEO,BUY,10,1250.50,12505.00,3.60,20.00,1.40,25.00,12.50
+            20-05-2025,14:30:00,14:29:55,Sample Beta Ltd,INE000A01026,NSE,NEO,SELL,5,800.00,4000.00,1.80,10.00,0.20,15.00,4.00
+        """.trimIndent()
+        val result = TabularParsers.parseCsv(csv.toByteArray())
+        assertEquals(SourceKind.KOTAK_NEO, result.source)
+        assertEquals(2, result.transactions.size)
+        assertTrue(result.warnings.any { "kotak_neo_transaction_statement" in it })
+        val first = result.transactions[0]
+        assertEquals(TxType.BUY, first.type)
+        assertEquals("INE000A01018", first.instrument.isin)
+        assertEquals(0, BigDecimal("10").compareTo(first.quantity))
+        assertEquals(0, BigDecimal("1250.50").compareTo(first.price))
+        assertEquals(0, BigDecimal("12505.00").compareTo(first.amount))
+        assertEquals(0, BigDecimal("37.50").compareTo(first.charges))
+        assertTrue(first.warnings.none { "Total Charges" in it })
+        // Second row: GST+Brokerage+Misc (12.00) and that plus
+        // STT/CTT (16.00) both differ from Total Charges (15.00),
+        // so charges are unknown with a question, never guessed.
+        val second = result.transactions[1]
+        assertEquals(TxType.SELL, second.type)
+        assertNull(second.charges)
+        assertTrue(second.warnings.any { "Charges question" in it })
+    }
+
+    @Test
+    fun `kotak neo non-recipe headers skip non-delivery segments and cancelled orders`() {
+        val csv = """
+            Trade Date,Security Name,ISIN,Exchange,Order Source,Transaction Type,Quantity,Market Rate,Total,Total Charges,STT/CTT,Segment,Status
+            15-04-2025,Sample Alpha Ltd,INE000A01018,NSE,NEO,BUY,10,100.00,1000.00,5.00,1.00,EQ,Executed
+            16-04-2025,Nifty Fut,,NFO,NEO,BUY,50,200.00,10000.00,20.00,2.00,NFO,Executed
+            17-04-2025,Sample Beta Ltd,INE000A01026,NSE,NEO,BUY,2,500.00,1000.00,0.00,0.00,EQ,Cancelled
+        """.trimIndent()
+        val result = TabularParsers.parseCsv(csv.toByteArray(), forced = KotakNeoParser)
+        assertEquals(SourceKind.KOTAK_NEO, result.source)
+        assertEquals(1, result.transactions.size)
+        assertEquals(2, result.skippedRows)
+        assertEquals("INE000A01018", result.transactions.single().instrument.isin)
+    }
 }

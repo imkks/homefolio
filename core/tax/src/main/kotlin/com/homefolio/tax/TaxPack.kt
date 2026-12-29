@@ -97,6 +97,14 @@ object TaxPack {
         append(row(listOf("exempt_gain", num(estimate.exemptGain))))
         append(row(listOf("carry_forward_short_term_loss", num(estimate.carryForwardShortTermLoss))))
         append(row(listOf("carry_forward_long_term_loss", num(estimate.carryForwardLongTermLoss))))
+        append(row(listOf(
+            "carry_forward_speculative_loss",
+            estimate.carryForwardSpeculativeLoss?.let { num(it) } ?: "unknown",
+        )))
+        append(row(listOf(
+            "carry_forward_unknown",
+            estimate.carryForwardUnknown.toString(),
+        )))
         append(row(listOf("base_tax_special_rates", num(estimate.baseTaxKnown))))
         append(row(listOf("surcharge", num(estimate.surcharge))))
         append(row(listOf("cess", num(estimate.cess))))

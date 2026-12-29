@@ -396,15 +396,64 @@ private fun parseDpc9PositionalFields(
     )
 }
 
+private data class Dpc9Pending(
+    val lineNo: Int,
+    val boid: String,
+    val txn: Dpc9Txn,
+    val after: BigDecimal,
+)
+
 /**
- * cdsl_dpc9.py:272-560 parse_cdsl_dpc9, transliterated. Per-BO maps
- * (pan/stmt-date/coverage-start, cdsl_dpc9.py:280-283) key every row;
- * snapshots aggregate per (BO, ISIN, date) (cdsl_dpc9.py:525-545);
- * events keep per-account occurrence indices (cdsl_dpc9.py:491-523).
+ * cdsl_dpc9.py:297-322 `_rows_moving_no_units` (fcfc036 + 7f4f6f4),
+ * transliterated: line numbers of one share's rows that leave its
+ * balance unchanged (early pay-in mark/release). Trust the balance
+ * column only when the opening balance is given, every other row
+ * moves it by exactly its units in its direction, and the closing
+ * balance agrees; with no closing balance at least one row must
+ * move units. Otherwise keep every row.
+ */
+private fun rowsMovingNoUnits(
+    rows: List<Dpc9Pending>,
+    opening: BigDecimal?,
+    closing: BigDecimal?,
+): Set<Int> {
+    if (opening == null) return emptySet()
+    var balance: BigDecimal = opening
+    val unchanged = mutableSetOf<Int>()
+    var moved = false
+    for (row in rows) {
+        if (row.after.compareTo(balance) == 0) {
+            unchanged += row.lineNo
+            continue
+        }
+        val expected = if (row.txn.evType == TxType.TRANSFER_IN) {
+            balance.add(row.txn.qty)
+        } else {
+            balance.subtract(row.txn.qty)
+        }
+        if (row.after.compareTo(expected) != 0) return emptySet()
+        moved = true
+        balance = row.after
+    }
+    if ((closing == null && !moved) ||
+        (closing != null && closing.compareTo(balance) != 0)
+    ) {
+        return emptySet()
+    }
+    return unchanged
+}
+
+/**
+ * cdsl_dpc9.py:325-640 parse_cdsl_dpc9, transliterated. Per-BO maps
+ * (pan/stmt-date/coverage-start) key every row; snapshots aggregate
+ * per (BO, ISIN, date); events keep per-account occurrence indices.
+ * Positional rows wait in a per-share pending buffer so the
+ * unchanged-balance skip above can check the running balance.
  */
 internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
-    // cdsl_dpc9.py:274 decode utf-8-sig, errors=replace
-    val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+    // csv_guard.py decode_statement_text: marked UTF-8 refused
+    // when damaged; unmarked strict UTF-8 / Windows-1252.
+    val text = decodeStatementText(bytes, "CDSL DPC9 statement")
     var curBoId = normalizeDematAccount("CDSL-DEMAT")
     var curStmtDate: LocalDate = LocalDate.now(ZoneId.of("Asia/Kolkata")) // today_ist()
     var curIsin: String? = null
@@ -436,6 +485,29 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
         rawEvents += boid to txn
     }
 
+    // cdsl_dpc9.py:378-396 pending/opening/balances_ok/_flush_share.
+    val pending = mutableListOf<Dpc9Pending>()
+    var opening: BigDecimal? = null
+    var balancesOk = true
+    var unchangedRows = 0
+    fun flushShare(closing: BigDecimal? = null) {
+        val rows = pending.toList()
+        val skip = if (balancesOk &&
+            rows.map { it.boid }.distinct().size <= 1
+        ) {
+            rowsMovingNoUnits(rows, opening, closing)
+        } else {
+            emptySet()
+        }
+        pending.clear()
+        opening = null
+        balancesOk = true
+        unchangedRows += skip.size
+        for (row in rows) {
+            if (row.lineNo !in skip) recordTxn(row.boid, row.txn)
+        }
+    }
+
     val lines = text.split(Regex("""\r\n|\r|\n"""))
     // Python splitlines() drops the trailing empty piece; match it so
     // line_no == len(lines) is the real last line (cdsl_dpc9.py:315).
@@ -452,6 +524,31 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
         val valueOpen = lineNo == effectiveLines.size && endsOpen(text)
         if (line.isEmpty()) continue
         val parts = line.split("~").map { it.trim() }
+        // cdsl_dpc9.py:404-424 share-boundary handling, before the
+        // record dispatch below.
+        val rec = parts[0]
+        if (rec == "03") {
+            flushShare()
+            if (parts.size >= 6 && parts[2].lowercase() == "opening balance") {
+                opening = dpc9Dec(parts[5])
+            }
+        } else if (rec == "05" && parts.size >= 3 &&
+            parts[2].lowercase() == "closing balance"
+        ) {
+            val closing = if (parts.size >= 6) dpc9Dec(parts[5]) else null
+            // A closing balance cut off by a missing final newline
+            // is still safe: it is used only when it equals the
+            // running balance (7f4f6f4).
+            if (closing == null) balancesOk = false
+            flushShare(closing)
+            registerBo(curBoId)
+            continue
+        } else if (rec != "04") {
+            // Only a new account or share ends the rows cleanly;
+            // any other row may move units.
+            if (rec !in setOf("01", "02")) balancesOk = false
+            flushShare()
+        }
         when (parts[0]) {
             "01" -> if (parts.size >= 2) {
                 curIsin = null
@@ -530,11 +627,14 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
             }
             "04" -> {
                 if (parts.size < 4) {
+                    balancesOk = false
                     warnings += "Line $lineNo: skipped incomplete DPC9 04 transaction row."
                     skipped++
                     continue
                 }
                 if (parts.size <= 7 && DPC9_ISIN_RE.matches(parts[1].uppercase())) {
+                    balancesOk = false
+                    flushShare()
                     registerBo(curBoId)
                     val isin = parts[1].uppercase()
                     val name = parts[2].ifEmpty { isin }
@@ -567,25 +667,38 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
                     registerBo(curBoId)
                     val hasIsin = parts.any { DPC9_ISIN_RE.matches(it.uppercase()) }
                     val parsedTxn = when {
-                        hasIsin -> parseDpc9HybridFields(parts, curName)
+                        hasIsin -> {
+                            balancesOk = false
+                            flushShare()
+                            parseDpc9HybridFields(parts, curName)
+                        }
                         curIsin != null && !curShareBad ->
                             parseDpc9PositionalFields(parts, curIsin, curName)
                         else -> null
                     }
-                    when {
-                        parsedTxn != null -> recordTxn(curBoId, parsedTxn)
-                        hasIsin -> {
-                            warnings += "Line $lineNo: skipped unparseable DPC9 04 transaction row."
-                            skipped++
-                        }
-                        curShareBad || curIsin == null -> {
-                            warnings += "Line $lineNo: skipped DPC9 04 transaction row: " +
-                                "its share line (02) can't be read."
-                            skipped++
-                        }
-                        else -> {
-                            warnings += "Line $lineNo: skipped unparseable DPC9 04 transaction row."
-                            skipped++
+                    if (parsedTxn != null && !hasIsin) {
+                        // Positional fields proved parts[5] is the
+                        // balance-after (parseDpc9PositionalFields).
+                        val after = dpc9Dec(parts[5])!!
+                        if (valueOpen && parts.size == 6) balancesOk = false
+                        pending += Dpc9Pending(lineNo, curBoId, parsedTxn, after)
+                    } else {
+                        balancesOk = false
+                        when {
+                            parsedTxn != null -> recordTxn(curBoId, parsedTxn)
+                            hasIsin -> {
+                                warnings += "Line $lineNo: skipped unparseable DPC9 04 transaction row."
+                                skipped++
+                            }
+                            curShareBad || curIsin == null -> {
+                                warnings += "Line $lineNo: skipped DPC9 04 transaction row: " +
+                                    "its share line (02) can't be read."
+                                skipped++
+                            }
+                            else -> {
+                                warnings += "Line $lineNo: skipped unparseable DPC9 04 transaction row."
+                                skipped++
+                            }
                         }
                     }
                 }
@@ -706,6 +819,13 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
                 skipped++
             }
         }
+    }
+    flushShare()
+    if (unchangedRows > 0) {
+        warnings += "Skipped $unchangedRows row(s) that left the share " +
+            "balance unchanged, such as early pay-in marks around a " +
+            "sale. They moved no units."
+        skipped += unchangedRows
     }
     if (boOrder.isEmpty()) boOrder += curBoId
 
@@ -1113,8 +1233,8 @@ private data class CdslCsvEvent(
 
 /** cdsl_dpc9.py:763-1237 parse_cdsl_csv, transliterated. */
 internal fun parseCdslCsvLiteral(bytes: ByteArray): ParseResult {
-    // decode utf-8-sig, errors=replace
-    val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+    // csv_guard.py decode_statement_text (see DPC9 above).
+    val text = decodeStatementText(bytes, "CDSL CSV statement")
     val rows = pythonCsvRows(text)
     val openRow = if (endsOpen(text)) rows.size else null
     val openNumber = openRow != null && !text.endsWith("\"")

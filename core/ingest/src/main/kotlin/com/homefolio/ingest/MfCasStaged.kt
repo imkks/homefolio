@@ -86,13 +86,79 @@ internal object MfCasStaged {
         tx.rawFields["signedAmount"]?.let(::parseDecimal) ?: tx.amount
 
     /**
+     * cas_pdf.py:241-267 `_drop_reprinted_stamp_duty` (c9c4cd2),
+     * KFintech only: a stamp-duty row equal to the row just before
+     * it is a page-break reprint when its day has more duty rows
+     * than rows that added units, so two equal purchases on one day
+     * keep both of theirs. Equality mirrors casparser txn-dict
+     * equality in Chavanni (date, description, signed amount/units,
+     * NAV, printed balance, raw type): the content fingerprint
+     * alone ignores the description and the amount's sign, so two
+     * differently-worded duty rows would wrongly collapse.
+     * sourceRow/warnings differ on a reprint and are not part of it.
+     */
+    private fun dropReprintedStampDuty(
+        txns: List<ParsedTransaction>,
+        warnings: MutableList<String>,
+    ): Pair<List<ParsedTransaction>, Int> {
+        fun isStamp(tx: ParsedTransaction): Boolean =
+            tx.rawFields["mfRawType"] == "STAMP_DUTY_TAX"
+        val surplus = mutableMapOf<LocalDate?, Int>()
+        for (txn in txns) {
+            if (isStamp(txn)) {
+                surplus[txn.tradeDate] = (surplus[txn.tradeDate] ?: 0) + 1
+            } else if ((signedUnits(txn)?.signum() ?: 0) > 0) {
+                surplus[txn.tradeDate] = (surplus[txn.tradeDate] ?: 0) - 1
+            }
+        }
+        fun samePrintedRow(a: ParsedTransaction, b: ParsedTransaction): Boolean =
+            a.fingerprint() == b.fingerprint() &&
+                a.rawType == b.rawType &&
+                a.rawFields["mfRawType"] == b.rawFields["mfRawType"] &&
+                a.rawFields["signedAmount"] == b.rawFields["signedAmount"] &&
+                a.rawFields["signedUnits"] == b.rawFields["signedUnits"] &&
+                a.rawFields["balance"] == b.rawFields["balance"]
+        val kept = mutableListOf<ParsedTransaction>()
+        var dropped = 0
+        for (txn in txns) {
+            if (isStamp(txn) && kept.isNotEmpty() &&
+                samePrintedRow(kept.last(), txn) &&
+                (surplus[txn.tradeDate] ?: 0) > 0
+            ) {
+                surplus[txn.tradeDate] = (surplus[txn.tradeDate] ?: 0) - 1
+                dropped++
+                continue
+            }
+            kept += txn
+        }
+        if (dropped > 0) {
+            warnings += "$dropped reprinted KFintech stamp duty row(s) " +
+                "counted once (page-break reprint); fees were not doubled"
+        }
+        return kept to dropped
+    }
+
+    /**
      * Reversal matching (cas_pdf.py:1018-1068) then stamp/STT
      * allocation (cas_pdf.py:1072-1101) then emit
      * (cas_pdf.py:1103-1155) for one scheme block's buffer.
+     * [dropReprintedStampDuty] is the KFintech-only reprint dedup
+     * cas_pdf.py:1056-1057 applies before allocation.
      */
-    fun emit(buffer: List<ParsedTransaction>): EmitResult {
+    fun emit(
+        inputBuffer: List<ParsedTransaction>,
+        dropReprintedStampDuty: Boolean = false,
+    ): EmitResult {
         val warnings = mutableListOf<String>()
         var skipped = 0
+        val buffer = if (dropReprintedStampDuty) {
+            val (kept, dropped) =
+                dropReprintedStampDuty(inputBuffer, warnings)
+            skipped += dropped
+            kept
+        } else {
+            inputBuffer
+        }
         val cancelled = mutableSetOf<Int>()
         val allocatedTax = mutableSetOf<Int>()
         // cas_pdf.py:993-995 stamp_by_date / stt_by_date accumulators.

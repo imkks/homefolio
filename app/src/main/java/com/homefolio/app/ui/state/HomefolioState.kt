@@ -36,7 +36,14 @@ import com.homefolio.app.data.importing.PdfBoxTextExtractor
 import com.homefolio.app.data.importing.StatementFormatDetector
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.importing.StatementParser
+import com.homefolio.app.data.importing.CommittedColumnMappingSave
+import com.homefolio.app.data.importing.MapperLifecycle
 import com.homefolio.app.data.importing.NeedsReviewEdit
+import com.homefolio.app.data.importing.PendingColumnMappingSave
+import com.homefolio.app.data.importing.SavedColumnMappingSummary
+import com.homefolio.app.data.importing.SavedMappingVerdict
+import com.homefolio.app.data.importing.blockingAnswerable
+import com.homefolio.app.data.importing.blockingNeedsAcknowledgement
 import com.homefolio.app.data.importing.NeedsReviewRow
 import com.homefolio.app.data.importing.RowConflictChoice
 import com.homefolio.app.data.importing.existingTransactions
@@ -61,9 +68,24 @@ import com.homefolio.app.data.sample.SampleData
 import com.homefolio.app.ui.components.ScopeOption
 import com.homefolio.feeds.ConsentState
 import com.homefolio.feeds.FeedSource
+import com.homefolio.ingest.AmountBasis
 import com.homefolio.ingest.Classification
+import com.homefolio.ingest.ColumnMapper
+import com.homefolio.ingest.ColumnMapping
+import com.homefolio.ingest.DateOrder
 import com.homefolio.ingest.ExistingTransaction
 import com.homefolio.ingest.ImportPreview
+import com.homefolio.ingest.MappedField
+import com.homefolio.ingest.MappedFileKind
+import com.homefolio.ingest.MappingQuestion
+import com.homefolio.ingest.MappingQuestionKind
+import com.homefolio.ingest.ParseResult
+import com.homefolio.ingest.SavedColumnMapping
+import com.homefolio.ingest.SheetChoiceRequiredException
+import com.homefolio.ingest.SourceKind
+import com.homefolio.ingest.SpreadsheetSheetInfo
+import com.homefolio.ingest.TabularData
+import com.homefolio.ingest.TypeSource
 import com.homefolio.ingest.buildPreview
 import com.homefolio.ledger.ClosedPosition
 import com.homefolio.ledger.HoldingsProjector
@@ -1347,7 +1369,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 }
             }
             val mapped = LedgerTaxMapper.mapRealizedGains(projection.realizedGains, info)
-            val estimate = TaxEstimator.estimate(mapped.lots, fy)
+            val estimate = TaxEstimator.estimate(
+                mapped.lots, fy,
+                excludedSaleCount = mapped.excluded.size,
+            )
             val harvesting = if (fy == currentFy) {
                 val (openLots, _) = LedgerTaxMapper.mapOpenLots(
                     projection.holdings,
@@ -1816,11 +1841,127 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     private val _passwordPrompt = MutableStateFlow<PasswordPromptState?>(null)
     val passwordPrompt: StateFlow<PasswordPromptState?> = _passwordPrompt.asStateFlow()
 
+    private val _sheetChoicePrompt = MutableStateFlow<SheetChoicePromptState?>(null)
+    val sheetChoicePrompt: StateFlow<SheetChoicePromptState?> = _sheetChoicePrompt.asStateFlow()
+
+    private val _columnMappingPrompt = MutableStateFlow<ColumnMappingPromptState?>(null)
+    val columnMappingPrompt: StateFlow<ColumnMappingPromptState?> = _columnMappingPrompt.asStateFlow()
+
+    /**
+     * Single holder for everything an in-flight import is waiting
+     * on (picked file, chosen sheet, mapper table, stashed
+     * remember-this-mapping, saved mapping in use). One holder =
+     * one clear: cancel/reset/new-pick/discard can never leave a
+     * stale sheet choice or prompt state behind for the next file.
+     */
+    private class PendingImport {
+        var file: PendingStatementFile? = null
+        var selectedSheet: String? = null
+        var mappingData: TabularData? = null
+        var mappingSourceFileKind: String? = null
+        var mappingSheetName: String? = null
+        /** Remember-this-mapping, persisted only after commit. */
+        var pendingSave: PendingColumnMappingSave? = null
+        /** Signature of the saved mapping this preview used. */
+        var usedSavedSignature: String? = null
+        /** Mapping behind the current preview (for edit). */
+        var previewMapping: ColumnMapping? = null
+        /** Mapper dialog is editing the staged preview. */
+        var editingFromPreview: Boolean = false
+
+        fun clear() {
+            file = null
+            selectedSheet = null
+            mappingData = null
+            mappingSourceFileKind = null
+            mappingSheetName = null
+            pendingSave = null
+            usedSavedSignature = null
+            previewMapping = null
+            editingFromPreview = false
+        }
+    }
+
+    private val pending = PendingImport()
+
+    /** Mapping saved by the last commit; undoing it deletes it. */
+    private var committedMappingSave: CommittedColumnMappingSave? = null
+
+    /** Saved + quarantined column mappings, newest first. */
+    val savedColumnMappings: StateFlow<List<SavedColumnMappingSummary>> =
+        preferences.prefs
+            .map { prefs ->
+                prefs.savedColumnMappings.entries
+                    .sortedByDescending {
+                        prefs.savedColumnMappingSavedAt[it.key] ?: 0L
+                    }
+                    .map { MapperLifecycle.summarize(it.key, it.value) } +
+                    prefs.quarantinedColumnMappings.entries
+                        .map {
+                            MapperLifecycle.summarize(
+                                it.key, it.value, quarantined = true,
+                            )
+                        }
+            }
+            .catchStartupError(::reportStartupError)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Forget a saved/quarantined mapping (Settings/Inbox/preview). */
+    fun forgetSavedColumnMapping(signature: String) {
+        if (pending.usedSavedSignature == signature) {
+            pending.usedSavedSignature = null
+        }
+        if (pending.pendingSave?.signature == signature) {
+            pending.pendingSave = null
+        }
+        if (committedMappingSave?.signature == signature) {
+            committedMappingSave = null
+        }
+        _importState.update { state ->
+            state.copy(
+                usedSavedMappingSignature =
+                    state.usedSavedMappingSignature
+                        ?.takeIf { it != signature },
+                pendingMappingRemember =
+                    state.pendingMappingRemember &&
+                        pending.pendingSave != null,
+            )
+        }
+        safeLaunch { preferences.deleteColumnMapping(signature) }
+    }
+
+    /**
+     * Rename the account label of a saved mapping (Settings list
+     * edit). The mapping answers are untouched; the label is
+     * PAN-stripped before it is stored again.
+     */
+    fun renameSavedColumnMapping(signature: String, accountName: String) {
+        safeLaunch {
+            val encoded = preferences.prefs.first()
+                .savedColumnMappings[signature] ?: return@safeLaunch
+            val summary = MapperLifecycle.summarize(signature, encoded)
+            val mapping = summary.mapping ?: return@safeLaunch
+            preferences.saveColumnMapping(
+                signature,
+                MapperLifecycle.encodeForSave(
+                    mapping.copy(accountName = accountName.trim()),
+                ),
+            )
+        }
+    }
+
+    /** Clear every prompt and all pending import state at once. */
+    private fun clearPendingImport() {
+        pending.clear()
+        _passwordPrompt.value = null
+        _sheetChoicePrompt.value = null
+        _columnMappingPrompt.value = null
+    }
+
     private val _hasSavedCasPassword = MutableStateFlow(casPasswordStore.hasSavedPassword())
     val hasSavedCasPassword: StateFlow<Boolean> = _hasSavedCasPassword.asStateFlow()
 
     /** Picked file awaiting a password; bytes live only in memory. */
-    private var pendingFile: PendingStatementFile? = null
 
     private data class PendingStatementFile(
         val bytes: ByteArray,
@@ -1836,16 +1977,30 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
      * nothing and surfaces a plain-language message.
      */
     fun importPickedFile(uri: android.net.Uri) {
+        // Double-pick guard: a second pick while reading (or while
+        // a prompt from the previous file is still being answered
+        // through a busy submit) must not race the first.
         if (_importState.value.busy) return
-        _importState.update { it.copy(busy = true, message = null) }
+        if (_passwordPrompt.value?.busy == true ||
+            _sheetChoicePrompt.value?.busy == true ||
+            _columnMappingPrompt.value?.busy == true
+        ) {
+            return
+        }
+        // New pick: clear every stale prompt/pending state from
+        // the previous file (sheet choice, mapper table, stashed
+        // remember-this-mapping) before reading the new one.
+        clearPendingImport()
+        _importState.value = ImportUiState(busy = true)
         viewModelScope.launch {
             try {
                 val picked = withContext(Dispatchers.IO) { readPickedFile(uri) }
-                pendingFile = picked
+                pending.file = picked
                 tryParsePending(password = null, useSavedPassword = true)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: StatementImportException) {
+                clearPendingImport()
                 // Staged, plain-language read failure (too large,
                 // permission lost, unreadable stream) — show it as
                 // written instead of flattening it to a generic line.
@@ -1856,6 +2011,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         "Nothing was added.",
                 )
             } catch (error: SecurityException) {
+                clearPendingImport()
                 _importState.value = ImportUiState(
                     message = "Homefolio no longer has permission to " +
                         "read that file (stage: read). Pick the " +
@@ -1863,6 +2019,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         "Nothing was added.",
                 )
             } catch (error: Exception) {
+                clearPendingImport()
                 _importState.value = ImportUiState(
                     message = "That file could not be read (stage: read). " +
                         "Pick the original statement file and try again. " +
@@ -1875,6 +2032,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     /** Password dialog submitted; wrong password re-prompts, writes nothing. */
     fun submitImportPassword(password: CharArray, remember: Boolean) {
         val prompt = _passwordPrompt.value ?: run { password.fill('\u0000'); return }
+        if (prompt.busy) {
+            // Double-submit guard.
+            password.fill('\u0000')
+            return
+        }
         _passwordPrompt.value = prompt.copy(busy = true, error = null)
         viewModelScope.launch {
             try {
@@ -1916,9 +2078,509 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     fun cancelPasswordPrompt() {
-        pendingFile = null
-        _passwordPrompt.value = null
+        clearPendingImport()
         _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+    }
+
+    fun submitSelectedSheet(sheetName: String) {
+        val prompt = _sheetChoicePrompt.value ?: return
+        if (prompt.busy) return // double-submit guard
+        val picked = pending.file ?: run { clearPendingImport(); return }
+        // Sheet validation: only a sheet the picker actually
+        // listed, with content, may be chosen. An empty sheet is
+        // refused in place instead of failing the parse later.
+        val chosen = prompt.sheets.firstOrNull { it.name == sheetName }
+        if (chosen == null) {
+            _sheetChoicePrompt.value = prompt.copy(
+                error = "That sheet is not in this workbook. Choose one of the sheets listed.",
+            )
+            return
+        }
+        if (!chosen.hasContent) {
+            _sheetChoicePrompt.value = prompt.copy(
+                error = "That sheet is empty. Choose a sheet with statement rows.",
+            )
+            return
+        }
+        pending.selectedSheet = sheetName
+        _sheetChoicePrompt.value = prompt.copy(busy = true, error = null)
+        _importState.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            pending.file = picked
+            val done = tryParsePending(password = null, useSavedPassword = true)
+            if (done) _sheetChoicePrompt.value = null
+        }
+    }
+
+    fun cancelSheetChoice() {
+        clearPendingImport()
+        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+    }
+
+    fun updateColumnMappingField(index: Int, field: MappedField) {
+        _columnMappingPrompt.update { prompt ->
+            if (prompt == null || prompt.busy ||
+                index !in prompt.fields.indices
+            ) {
+                return@update prompt
+            }
+            val next = prompt.fields.toMutableList()
+            next[index] = field
+            prompt.copy(fields = next, error = null)
+        }
+    }
+
+    fun updateColumnMappingFileKind(fileKind: MappedFileKind) {
+        _columnMappingPrompt.update {
+            if (it == null || it.busy) it
+            else it.copy(fileKind = fileKind, error = null)
+        }
+    }
+
+    fun updateColumnMappingTypeSource(typeSource: TypeSource) {
+        _columnMappingPrompt.update {
+            if (it == null || it.busy) it
+            else it.copy(typeSource = typeSource, error = null)
+        }
+    }
+
+    fun updateColumnMappingDateOrder(dateOrder: DateOrder) {
+        _columnMappingPrompt.update {
+            if (it == null || it.busy) it
+            else it.copy(dateOrder = dateOrder, error = null)
+        }
+    }
+
+    fun updateColumnMappingAmountBasis(amountBasis: AmountBasis) {
+        _columnMappingPrompt.update {
+            if (it == null || it.busy) it
+            else it.copy(amountBasis = amountBasis, error = null)
+        }
+    }
+
+    fun updateColumnMappingAccountName(accountName: String) {
+        _columnMappingPrompt.update {
+            if (it == null || it.busy) it
+            else it.copy(accountName = accountName, error = null)
+        }
+    }
+
+    /**
+     * Mapper submitted. [remember] is opt-in (dialog default off)
+     * and only stashes the mapping: it is persisted after the
+     * reviewed import commits, dropped if the preview is
+     * discarded, and deleted again if that commit is undone.
+     * [acknowledgedNeedsReview] is the user's explicit answer to
+     * blocking questions the dialog cannot answer directly (type
+     * words, instruments, charges) — those are never silently
+     * defaulted; without acknowledgement the dialog stays open
+     * listing them.
+     */
+    fun submitColumnMapping(
+        remember: Boolean,
+        acknowledgedNeedsReview: Boolean = false,
+    ) {
+        val prompt = _columnMappingPrompt.value ?: return
+        if (prompt.busy) return // double-submit guard
+        val picked = pending.file ?: run { clearPendingImport(); return }
+        val data = pending.mappingData ?: run { clearPendingImport(); return }
+        if (!prompt.canSubmit) {
+            _columnMappingPrompt.value = prompt.copy(
+                error = prompt.missingAnswerMessage(),
+            )
+            return
+        }
+        val mapping = (prompt.baseMapping ?: ColumnMapping(
+            fields = prompt.fields,
+        )).copy(
+            fields = prompt.fields,
+            fileKind = prompt.fileKind,
+            typeSource = prompt.typeSource,
+            dateOrder = prompt.dateOrder,
+            amountBasis = prompt.amountBasis,
+            columns = data.headers,
+            sourceFileKind = prompt.sourceFileKind,
+            sheet = prompt.sheetName,
+            accountName = prompt.accountName.trim(),
+            usedSavedMapping = false,
+            dateOrderFromSaved = false,
+        )
+        _columnMappingPrompt.value = prompt.copy(busy = true, error = null)
+        viewModelScope.launch {
+            try {
+                val analysis = withContext(Dispatchers.IO) {
+                    ColumnMapper.analyze(data, mapping)
+                }
+                if (analysis.errors.isNotEmpty()) {
+                    _columnMappingPrompt.value = prompt.copy(
+                        busy = false,
+                        questions = analysis.questions,
+                        error = analysis.errors.joinToString(" "),
+                    )
+                    return@launch
+                }
+                val answerable = analysis.questions.blockingAnswerable()
+                if (answerable.isNotEmpty()) {
+                    _columnMappingPrompt.value = prompt.copy(
+                        busy = false,
+                        questions = analysis.questions,
+                        requiresDateOrder = prompt.requiresDateOrder ||
+                            answerable.any {
+                                it.kind == MappingQuestionKind.DATE_ORDER
+                            },
+                        requiresAmountBasis = prompt.requiresAmountBasis ||
+                            answerable.any {
+                                it.kind == MappingQuestionKind.AMOUNT_BASIS
+                            },
+                        requiresAccountName = prompt.requiresAccountName ||
+                            answerable.any {
+                                it.kind == MappingQuestionKind.ACCOUNT_NAME
+                            },
+                        error = answerable.joinToString(" ") { it.message },
+                    )
+                    return@launch
+                }
+                val needsAck =
+                    analysis.questions.blockingNeedsAcknowledgement()
+                if (needsAck.isNotEmpty() && !acknowledgedNeedsReview) {
+                    _columnMappingPrompt.value = prompt.copy(
+                        busy = false,
+                        questions = analysis.questions,
+                        needsAcknowledgement = true,
+                        error = "Some rows need your review before they " +
+                            "can be added. Tick the acknowledgement " +
+                            "below to see them in the preview, or " +
+                            "cancel and add those rows manually.",
+                    )
+                    return@launch
+                }
+                val parsed = withContext(Dispatchers.IO) {
+                    ColumnMapper.parse(data, mapping)
+                }
+                if (parsed.transactions.isEmpty() && parsed.holdings.isEmpty()) {
+                    _columnMappingPrompt.value = prompt.copy(
+                        busy = false,
+                        questions = analysis.questions,
+                        error = parsed.warnings.firstOrNull()
+                            ?: "No rows matched with those columns. Check Date, Name/ISIN/Symbol, Quantity, and Price/Amount.",
+                    )
+                    return@launch
+                }
+                // Stash, do not save: persistence waits for commit.
+                val signature = ColumnMapper.signature(
+                    prompt.sourceFileKind, data.headers,
+                )
+                pending.pendingSave = if (remember) {
+                    PendingColumnMappingSave(
+                        signature = signature,
+                        encoded = MapperLifecycle.encodeForSave(mapping),
+                    )
+                } else {
+                    null
+                }
+                pending.usedSavedSignature =
+                    if (prompt.editingSaved) signature else null
+                pending.previewMapping = mapping
+                pending.editingFromPreview = false
+                val fileHash = StatementFormatDetector.sha256Hex(picked.bytes)
+                val alreadyImported = importBatches.value.any {
+                    it.fileHash == fileHash &&
+                        it.status == ImportBatchStatus.COMMITTED
+                }
+                val warnings = buildList {
+                    if (needsAck.isNotEmpty()) {
+                        add(
+                            "Rows needing review: " +
+                                needsAck.joinToString(" ") { it.message },
+                        )
+                    }
+                    addAll(parsed.warnings)
+                }
+                stageParsedPreview(
+                    parsed.copy(warnings = warnings),
+                    picked, fileHash, alreadyImported,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _columnMappingPrompt.value = prompt.copy(
+                    busy = false,
+                    error = com.homefolio.ingest.maskPansInText(
+                        e.message ?: "Could not parse with those column choices.",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun cancelColumnMapping() {
+        if (pending.editingFromPreview) {
+            // Editing the staged preview: cancelling returns to
+            // the preview untouched, it does not discard it.
+            pending.editingFromPreview = false
+            _columnMappingPrompt.value = null
+            return
+        }
+        clearPendingImport()
+        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+    }
+
+    /**
+     * Manual-entry escape from the mapper/sheet dialogs: abandon
+     * the file import (nothing saved, nothing added) so the user
+     * can add the holding by hand instead.
+     */
+    fun abandonImportForManualEntry() {
+        clearPendingImport()
+        _importState.value = ImportUiState(
+            message = "Import cancelled. Nothing was added. " +
+                "Add the holding manually from Holdings.",
+        )
+    }
+
+    /**
+     * Edit the column mapping behind the staged preview (preview
+     * banner). Reopens the mapper pre-filled; submitting restages
+     * the preview, cancelling returns to it.
+     */
+    fun editPreviewColumnMapping() {
+        val state = _importState.value
+        if (state.phase != ImportPhase.PREVIEW || state.busy) return
+        val data = pending.mappingData ?: return
+        val picked = pending.file ?: return
+        val mapping = pending.previewMapping ?: return
+        val analysis = ColumnMapper.analyze(data, mapping)
+        pending.editingFromPreview = true
+        _columnMappingPrompt.value = mappingPromptState(
+            picked = picked,
+            data = data,
+            sourceFileKind = pending.mappingSourceFileKind
+                ?: mapping.sourceFileKind ?: "csv",
+            sheetName = pending.mappingSheetName ?: mapping.sheet,
+            mapping = mapping,
+            analysisQuestions = analysis.questions,
+            notice = "Editing the column mapping for this preview. " +
+                "Submitting restages the preview; cancelling keeps it.",
+            editingSaved = pending.usedSavedSignature != null ||
+                pending.pendingSave != null,
+        )
+    }
+
+    private fun mappingPromptState(
+        picked: PendingStatementFile,
+        data: TabularData,
+        sourceFileKind: String,
+        sheetName: String?,
+        mapping: ColumnMapping,
+        analysisQuestions: List<MappingQuestion>,
+        notice: String? = null,
+        editingSaved: Boolean = false,
+    ): ColumnMappingPromptState {
+        val sampleRow = data.rows.firstOrNull()?.fields.orEmpty()
+        fun blocking(kind: MappingQuestionKind) =
+            analysisQuestions.any { it.blocking && it.kind == kind }
+        return ColumnMappingPromptState(
+            fileName = sanitizeFileName(picked.fileName) ?: "Statement file",
+            sourceFileKind = sourceFileKind,
+            sheetName = sheetName,
+            headers = data.headers,
+            sampleValues = data.headers.indices.map { idx ->
+                sampleRow.getOrNull(idx).orEmpty().take(64)
+            },
+            fields = mapping.fields,
+            // Required answers are never silently defaulted: a
+            // value is pre-filled only when analysis proved it or
+            // a saved/edited mapping answered it; otherwise the
+            // chip starts unselected and blocks submit.
+            fileKind = mapping.fileKind,
+            typeSource = mapping.typeSource,
+            dateOrder = mapping.dateOrder,
+            amountBasis = mapping.amountBasis,
+            accountName = mapping.accountName,
+            questions = analysisQuestions,
+            notice = notice,
+            requiresDateOrder = blocking(MappingQuestionKind.DATE_ORDER),
+            requiresAmountBasis = blocking(MappingQuestionKind.AMOUNT_BASIS),
+            requiresAccountName = blocking(MappingQuestionKind.ACCOUNT_NAME),
+            editingSaved = editingSaved,
+            baseMapping = mapping,
+        )
+    }
+
+    private suspend fun tryAutoMapOrPrompt(
+        picked: PendingStatementFile,
+        fileHash: String,
+        alreadyImported: Boolean,
+    ): Boolean {
+        val extracted = withContext(Dispatchers.IO) {
+            statementParser.extractTabularForMapping(
+                picked.bytes, picked.fileName, picked.mimeType, pending.selectedSheet,
+            )
+        } ?: return false
+        val (data, sourceFileKind, sheetName) = extracted
+        pending.mappingData = data
+        pending.mappingSourceFileKind = sourceFileKind
+        pending.mappingSheetName = sheetName
+        val signature = ColumnMapper.signature(sourceFileKind, data.headers)
+        val savedEncoded = preferences.prefs.first().savedColumnMappings[signature]
+        var notice: String? = null
+        var prefill: ColumnMapping? = null
+        if (savedEncoded != null) {
+            when (
+                val verdict = MapperLifecycle.validateSavedMapping(
+                    savedEncoded, data.headers, sourceFileKind,
+                )
+            ) {
+                is SavedMappingVerdict.Valid -> {
+                    val savedParsed = withContext(Dispatchers.IO) {
+                        runCatching {
+                            ColumnMapper.parseWithSavedMapping(
+                                data = data,
+                                saved = listOf(
+                                    SavedColumnMapping(
+                                        id = 1L,
+                                        importFileId = null,
+                                        fileKind = sourceFileKind,
+                                        columns = data.headers,
+                                        signature = signature,
+                                        mapping = verdict.mapping,
+                                        createdAt = "",
+                                        committed = true,
+                                    ),
+                                ),
+                                sourceFileKind = sourceFileKind,
+                            )
+                        }.getOrNull()
+                    }
+                    if (savedParsed != null &&
+                        (savedParsed.transactions.isNotEmpty() ||
+                            savedParsed.holdings.isNotEmpty())
+                    ) {
+                        pending.usedSavedSignature = signature
+                        pending.previewMapping = verdict.mapping.copy(
+                            columns = data.headers,
+                            sourceFileKind = sourceFileKind,
+                            sheet = sheetName,
+                        )
+                        stageParsedPreview(
+                            savedParsed.copy(
+                                warnings = listOf(
+                                    "Used your saved column mapping for this format.",
+                                ) + savedParsed.warnings,
+                            ),
+                            picked, fileHash, alreadyImported,
+                        )
+                        return true
+                    }
+                    // Valid mapping, but it reads no rows from this
+                    // file: offer the mapper pre-filled rather than
+                    // failing silently.
+                    prefill = verdict.mapping
+                    notice = "Your saved mapping for this format read " +
+                        "no rows from this file. Check the columns below."
+                }
+                is SavedMappingVerdict.Incomplete -> {
+                    prefill = verdict.mapping
+                    notice = verdict.reason
+                }
+                is SavedMappingVerdict.Malformed -> {
+                    // Quarantine the unreadable entry (visible in
+                    // Settings/Inbox, never applied again) and
+                    // offer the mapper for this file.
+                    runCatching {
+                        preferences.quarantineColumnMapping(signature)
+                    }
+                    notice = "Your saved mapping for this format was " +
+                        "unreadable (${verdict.reason}), so it has " +
+                        "been quarantined and will not be used again. " +
+                        "Match the columns below; you can forget the " +
+                        "quarantined entry in Settings."
+                }
+            }
+        }
+        val base = prefill?.copy(
+            columns = data.headers,
+            sourceFileKind = sourceFileKind,
+            sheet = sheetName,
+        ) ?: ColumnMapper.defaultMapping(data).copy(
+            sourceFileKind = sourceFileKind,
+            sheet = sheetName,
+        )
+        val analysis = ColumnMapper.analyze(data, base)
+        _importState.update { it.copy(busy = false) }
+        _passwordPrompt.value = null
+        _sheetChoicePrompt.value = null
+        _columnMappingPrompt.value = mappingPromptState(
+            picked = picked,
+            data = data,
+            sourceFileKind = sourceFileKind,
+            sheetName = sheetName,
+            mapping = analysis.mapping,
+            analysisQuestions = analysis.questions,
+            notice = notice,
+            editingSaved = prefill != null,
+        )
+        return true
+    }
+
+    private suspend fun stageParsedPreview(
+        result: ParseResult,
+        picked: PendingStatementFile,
+        fileHash: String,
+        alreadyImported: Boolean,
+    ): Boolean {
+        val current = awaitCurrent()
+        val existing = existingTransactions(current)
+        val preview = buildPreview(
+            result = result,
+            fileName = picked.fileName,
+            existing = existing,
+        )
+        val resolver = StatementIdentityResolver(current, preview.source)
+        preview.transactions.forEach { resolver.resolve(it.transaction) }
+        preview.holdings.forEach { resolver.resolve(it) }
+        // Prompts close, but the pending file/table/mapping are
+        // retained while the preview is staged so the banner can
+        // edit or forget the mapping; commit/discard/reset clear
+        // the whole holder. A non-mapper preview retains nothing.
+        if (pending.previewMapping == null) {
+            pending.clear()
+        } else {
+            pending.selectedSheet = null
+            pending.editingFromPreview = false
+        }
+        _passwordPrompt.value = null
+        _sheetChoicePrompt.value = null
+        _columnMappingPrompt.value = null
+        val reviewRows = needsReviewRows(preview, resolver)
+        val existingById = existing.associateBy { it.id }
+        _importState.value = ImportUiState(
+            preview = preview,
+            phase = ImportPhase.PREVIEW,
+            resolver = resolver,
+            fileHash = fileHash,
+            needsReview = reviewRows,
+            reviewEdits = reviewRows.associate {
+                it.index to NeedsReviewEdit.from(it.transaction)
+            },
+            conflictExisting = preview.transactions.mapNotNull { row ->
+                val conflict = row.classification
+                    as? Classification.Conflict ?: return@mapNotNull null
+                existingById[conflict.existingId]
+                    ?.let { row.index to it }
+            }.toMap(),
+            message = if (alreadyImported) {
+                "You have imported this exact file before. " +
+                    "Rows already in your ledger are marked Duplicate."
+            } else {
+                null
+            },
+            usedSavedMappingSignature = pending.usedSavedSignature,
+            pendingMappingRemember = pending.pendingSave != null,
+            canEditMapping = pending.previewMapping != null &&
+                pending.mappingData != null && pending.file != null,
+        )
+        return true
     }
 
     fun deleteSavedCasPassword() {
@@ -2027,14 +2689,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * Parse [pendingFile]; returns true when a preview (or a definitive
+     * Parse [pending.file]; returns true when a preview (or a definitive
      * parse error) was produced, false when a password is still needed.
      */
     private suspend fun tryParsePending(
         password: CharArray?,
         useSavedPassword: Boolean,
     ): Boolean {
-        val picked = pendingFile ?: return false
+        val picked = pending.file ?: return false
         val fileHash = StatementFormatDetector.sha256Hex(picked.bytes)
         val alreadyImported = importBatches.value.any {
             it.fileHash == fileHash && it.status == ImportBatchStatus.COMMITTED
@@ -2054,6 +2716,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 statementParser.parseWithSavedPasswords(
                     picked.bytes, picked.fileName, picked.mimeType,
                     password,
+                    selectedSheet = pending.selectedSheet,
                 ) {
                     if (!useSavedPassword) {
                         emptyList()
@@ -2065,8 +2728,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 }
             }
             if (result.transactions.isEmpty() && result.holdings.isEmpty()) {
-                pendingFile = null
-                _passwordPrompt.value = null
+                // Before giving up on an unrecognised CSV/XLSX, check saved
+                // column mappings or offer the interactive Column Mapper UI.
+                if (result.source == SourceKind.UNKNOWN &&
+                    tryAutoMapOrPrompt(picked, fileHash, alreadyImported)
+                ) {
+                    return true
+                }
+                clearPendingImport()
                 _importState.value = ImportUiState(
                     message = result.warnings.firstOrNull()
                         ?: "No transactions or holdings were recognised in that file. " +
@@ -2074,49 +2743,23 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 )
                 return true
             }
-            val current = awaitCurrent()
-            val existing = existingTransactions(current)
-            val preview = buildPreview(
-                result = result,
-                fileName = picked.fileName,
-                existing = existing,
-            )
-            val resolver = StatementIdentityResolver(current, preview.source)
-            // Resolve every row now so planned people/accounts/instruments
-            // are collected for the commit transaction.
-            preview.transactions.forEach { resolver.resolve(it.transaction) }
-            preview.holdings.forEach { resolver.resolve(it) }
-            pendingFile = null
-            _passwordPrompt.value = null
-            val reviewRows = needsReviewRows(preview, resolver)
-            val existingById = existing.associateBy { it.id }
-            _importState.value = ImportUiState(
-                preview = preview,
-                phase = ImportPhase.PREVIEW,
-                resolver = resolver,
-                fileHash = fileHash,
-                needsReview = reviewRows,
-                reviewEdits = reviewRows.associate {
-                    it.index to NeedsReviewEdit.from(it.transaction)
-                },
-                conflictExisting = preview.transactions.mapNotNull { row ->
-                    val conflict = row.classification
-                        as? Classification.Conflict ?: return@mapNotNull null
-                    existingById[conflict.existingId]
-                        ?.let { row.index to it }
-                }.toMap(),
-                message = if (alreadyImported) {
-                    "You have imported this exact file before. " +
-                        "Rows already in your ledger are marked Duplicate."
-                } else {
-                    null
-                },
-            )
-            return true
+            return stageParsedPreview(result, picked, fileHash, alreadyImported)
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
+        } catch (error: SheetChoiceRequiredException) {
+            _importState.update { it.copy(busy = false) }
+            _passwordPrompt.value = null
+            _columnMappingPrompt.value = null
+            _sheetChoicePrompt.value = SheetChoicePromptState(
+                fileName = sanitizeFileName(picked.fileName) ?: "Statement workbook",
+                sheets = error.sheets,
+                message = error.message ?: "Choose which sheet to read from this workbook.",
+            )
+            return false
         } catch (error: WrongPdfPasswordException) {
             _importState.update { it.copy(busy = false) }
+            _sheetChoicePrompt.value = null
+            _columnMappingPrompt.value = null
             _passwordPrompt.value = PasswordPromptState(
                 fileName = sanitizeFileName(picked.fileName) ?: "Statement PDF",
                 error = if (password != null || savedPasswordTried) {
@@ -2134,8 +2777,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             // password-protected ZIP, unreadable spreadsheet...).
             // Surface it verbatim; a generic line would throw away
             // the one clue the user can act on.
-            pendingFile = null
-            _passwordPrompt.value = null
+            clearPendingImport()
             _importState.value = ImportUiState(
                 message = error.message?.takeIf { it.isNotBlank() }
                     ?: "That statement could not be read " +
@@ -2150,8 +2792,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             // extraction/decrypt failure (unsupported encryption,
             // corrupt PDF, permissions block, reader failed to
             // start), whose message names its stage already.
-            pendingFile = null
-            _passwordPrompt.value = null
+            clearPendingImport()
             _importState.value = ImportUiState(
                 message = error.message?.takeIf { it.isNotBlank() }
                     ?: "That PDF could not be read (stage: extract). " +
@@ -2160,8 +2801,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             )
             return true
         } catch (error: Exception) {
-            pendingFile = null
-            _passwordPrompt.value = null
+            clearPendingImport()
             _importState.value = ImportUiState(
                 message = "That statement could not be read " +
                     "(stage: parse). Check it is a supported CAMS, " +
@@ -2328,6 +2968,35 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 )
                 if (data.value.isSample) preferences.setIsSample(false)
                 preferences.setOnboarded(onboarded = true, isSample = false)
+                // Save-after-commit: the stashed remember-this-
+                // mapping is persisted only now that the import
+                // has committed. Undoing this batch deletes it.
+                var mappingSaveNote: String? = null
+                val pendingSave = pending.pendingSave
+                val encodedToSave =
+                    pendingSave?.encodedToPersistOnCommit(true)
+                if (pendingSave != null && encodedToSave != null) {
+                    val savedOk = runCatching {
+                        preferences.saveColumnMapping(
+                            pendingSave.signature, encodedToSave,
+                            savedByBatchId = result.batch.id.toString(),
+                        )
+                    }.isSuccess
+                    if (savedOk) {
+                        committedMappingSave = CommittedColumnMappingSave(
+                            signature = pendingSave.signature,
+                            batchId = result.batch.id,
+                        )
+                        mappingSaveNote =
+                            "Column mapping remembered for this format. " +
+                            "Forget it any time in Settings."
+                    } else {
+                        mappingSaveNote =
+                            "The import was added, but the column " +
+                            "mapping could not be remembered on this phone."
+                    }
+                }
+                clearPendingImport()
                 _importState.value = state.copy(
                     phase = ImportPhase.COMMITTED,
                     batch = result.batch,
@@ -2338,6 +3007,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     // the reverse), or the committed counts cannot
                     // be checked against the approved preview.
                     message = listOfNotNull(
+                        mappingSaveNote,
                         result.needsReviewSkipped.takeIf { it > 0 }?.let {
                             "$it " + if (it == 1) {
                                 "row needs review and was not added."
@@ -2403,6 +3073,25 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             try {
                 val undone = importRepository.undo(batchId)
+                // Undo deletes the mapping this batch saved. The
+                // signature->batch link is persisted, so this works
+                // after a restart and for older batches, not just
+                // the most recent commit in this session.
+                val savedByBatch = committedMappingSave
+                if (savedByBatch != null &&
+                    savedByBatch.shouldDeleteOnUndo(batchId)
+                ) {
+                    committedMappingSave = null
+                }
+                runCatching {
+                    val linked = preferences.prefs.first()
+                        .columnMappingSavedByBatch
+                        .filterValues { it == batchId.toString() }
+                        .keys
+                    for (signature in linked) {
+                        preferences.deleteColumnMapping(signature)
+                    }
+                }
                 _importState.update { state ->
                     if (state.batch?.id == batchId) {
                         state.copy(
@@ -2429,14 +3118,13 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     fun resetImport() {
-        pendingFile = null
-        _passwordPrompt.value = null
+        clearPendingImport()
         _importState.value = ImportUiState()
     }
 
+    /** Discard the preview: a stashed mapping is dropped unsaved. */
     fun cancelImport() {
-        pendingFile = null
-        _passwordPrompt.value = null
+        clearPendingImport()
         _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
     }
 
@@ -2530,6 +3218,21 @@ data class TaxUiState(
         get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardShortTermLoss }
     val carryForwardLongTermLoss: BigDecimal
         get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardLongTermLoss }
+    /** Null when any person's speculative result was not computed. */
+    val carryForwardSpeculativeLoss: BigDecimal?
+        get() = if (people.any {
+                it.estimate.carryForwardSpeculativeLoss == null
+            }
+        ) {
+            null
+        } else {
+            people.fold(BigDecimal.ZERO) { acc, p ->
+                acc + (p.estimate.carryForwardSpeculativeLoss
+                    ?: BigDecimal.ZERO)
+            }
+        }
+    val carryForwardUnknown: Boolean
+        get() = people.any { it.estimate.carryForwardUnknown }
     val unknownGainCount: Int get() = people.sumOf { it.unknownGainCount }
     /** Equity dividends summed over people, by Schedule OS period. */
     val dividendPeriodTotals: List<Pair<String, BigDecimal>>
@@ -2549,6 +3252,71 @@ data class PasswordPromptState(
     val error: String? = null,
     val busy: Boolean = false,
 )
+
+data class SheetChoicePromptState(
+    val fileName: String,
+    val sheets: List<SpreadsheetSheetInfo>,
+    val message: String,
+    val error: String? = null,
+    val busy: Boolean = false,
+)
+
+data class ColumnMappingPromptState(
+    val fileName: String,
+    val sourceFileKind: String,
+    val sheetName: String? = null,
+    val headers: List<String>,
+    val sampleValues: List<String>,
+    val fields: List<MappedField>,
+    /** Required holdings-kind answer; null until the user picks. */
+    val fileKind: MappedFileKind? = null,
+    /** Null until proven by a Type column or picked by the user. */
+    val typeSource: TypeSource? = null,
+    /** Null until proven from the dates or picked by the user. */
+    val dateOrder: DateOrder? = null,
+    /** Null until proven from quantity x price or picked. */
+    val amountBasis: AmountBasis? = null,
+    val accountName: String = "",
+    val questions: List<MappingQuestion> = emptyList(),
+    /** Quarantine / incomplete-saved / editing notice. */
+    val notice: String? = null,
+    val requiresDateOrder: Boolean = false,
+    val requiresAmountBasis: Boolean = false,
+    val requiresAccountName: Boolean = false,
+    /** Blocking questions the dialog cannot answer directly. */
+    val needsAcknowledgement: Boolean = false,
+    /** Editing a saved/stashed mapping rather than a fresh one. */
+    val editingSaved: Boolean = false,
+    /** Answers carried over from a saved mapping (words etc.). */
+    val baseMapping: ColumnMapping? = null,
+    val error: String? = null,
+    val busy: Boolean = false,
+) {
+    /** Every required answer present; nothing silently defaulted. */
+    val canSubmit: Boolean
+        get() = !busy && fileKind != null && typeSource != null &&
+            (!requiresDateOrder || dateOrder != null) &&
+            (!requiresAmountBasis || amountBasis != null) &&
+            (!requiresAccountName || accountName.isNotBlank())
+
+    fun missingAnswerMessage(): String = buildList {
+        if (fileKind == null) {
+            add("Choose whether this file holds shares/ETFs or mutual funds.")
+        }
+        if (typeSource == null) {
+            add("Choose how to tell a buy from a sell.")
+        }
+        if (requiresDateOrder && dateOrder == null) {
+            add("Choose the date order.")
+        }
+        if (requiresAmountBasis && amountBasis == null) {
+            add("Choose whether the Amount column is before or after charges.")
+        }
+        if (requiresAccountName && accountName.isBlank()) {
+            add("Enter an account name.")
+        }
+    }.joinToString(" ").ifEmpty { "Answer the questions above first." }
+}
 
 data class ImportUiState(
     val preview: ImportPreview? = null,
@@ -2575,6 +3343,12 @@ data class ImportUiState(
     val fileHash: String? = null,
     val busy: Boolean = false,
     val message: String? = null,
+    /** Saved mapping this preview used (banner Forget/Edit). */
+    val usedSavedMappingSignature: String? = null,
+    /** Mapping will be remembered only if this preview commits. */
+    val pendingMappingRemember: Boolean = false,
+    /** Mapper behind this preview can be reopened for editing. */
+    val canEditMapping: Boolean = false,
 ) {
     /**
      * Every preview index excluded in review: rejected normal rows

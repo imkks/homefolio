@@ -2,6 +2,8 @@ package com.homefolio.app.data.importing
 
 import com.homefolio.ingest.ExtractedText
 import com.homefolio.ingest.PdfTextExtractor
+import com.homefolio.ingest.SheetChoiceRequiredException
+import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.WrongPdfPasswordException
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
@@ -403,6 +405,157 @@ class PdfLoadPathTest {
         org.junit.jupiter.api.Assertions.assertFalse(
             positionedPrimaryForHead("ZERODHA CONTRACT NOTE\nTRADE DATE"),
         )
+    }
+
+    @Test
+    fun `positioned line builder drops mangal vertical watermarks shadow duplicates and splits tight columns`() {
+        val output = PositionedLineBuilder.buildLines(
+            listOf(
+                // Real cell + duplicate shadow copy shifted 0.8pt
+                PositionedTextAtom(y = 100f, x = 20f, endX = 80f, text = "INF204K01UN5", fontName = "ABCDEF+Helvetica"),
+                PositionedTextAtom(y = 100.8f, x = 20.5f, endX = 80.5f, text = "INF204K01UN5", fontName = "ABCDEF+Helvetica"),
+                // Hindi Mangal overlay on top of English line
+                PositionedTextAtom(y = 100f, x = 30f, endX = 70f, text = "हिंदी", fontName = "XYZ+Mangal"),
+                // Rotated vertical watermark
+                PositionedTextAtom(y = 100f, x = 580f, endX = 590f, text = "CAMSCASWS", fontName = "Helvetica", isVertical = true),
+                // Two words inside one cell (gap 2.5pt -> space)
+                PositionedTextAtom(y = 100f, x = 90f, endX = 120f, text = "NIFTY", fontName = "Helvetica"),
+                PositionedTextAtom(y = 100f, x = 122.5f, endX = 135f, text = "50", fontName = "Helvetica"),
+                // Adjacent folio and units columns only 5.3pt apart (pageobj.py:410 -> tab)
+                PositionedTextAtom(y = 100f, x = 140.3f, endX = 190f, text = "9013692", fontName = "Helvetica"),
+                PositionedTextAtom(y = 100f, x = 195.6f, endX = 250f, text = "1,11,359.0", fontName = "Helvetica"),
+            ),
+        )
+        assertEquals("INF204K01UN5\tNIFTY 50\t9013692\t1,11,359.0", output)
+    }
+
+    @Test
+    fun `normalization splices wrapped soft hyphens and splits cdsl glued decimals`() {
+        val wrapped = "INF179K01\u00AD\nWN9\n39.903743,388.0050,000.00"
+        val fixed = normalizeExtractedCasText(wrapped)
+        assertTrue(fixed.startsWith("INF179K01WN9\n"), fixed)
+        assertTrue(fixed.contains("39.9037 43,388.00 50,000.00"), fixed)
+    }
+
+    @Test
+    fun `normalization segments glued decimal runs by column shape`() {
+        // Invested|value, units|NAV(2dp), amount|units|NAV cascades:
+        // pairwise regex splits misread every one of these.
+        assertEquals(
+            "43,388.00 50,000.00",
+            normalizeExtractedCasText("43,388.0050,000.00"),
+        )
+        assertEquals(
+            "100.000 500.00",
+            normalizeExtractedCasText("100.000500.00"),
+        )
+        assertEquals(
+            "50,000.00 100.000 39.9037",
+            normalizeExtractedCasText("50,000.00100.00039.9037"),
+        )
+        // A single long decimal, a dotted date and an ambiguous
+        // run are never split into invented columns.
+        assertEquals(
+            "NAV 123.456789",
+            normalizeExtractedCasText("NAV 123.456789"),
+        )
+        assertEquals(
+            "01.04.2025",
+            normalizeExtractedCasText("01.04.2025"),
+        )
+        assertEquals(
+            "3.14159.26",
+            normalizeExtractedCasText("3.14159.26"),
+        )
+    }
+
+    @Test
+    fun `parseExtracted preserves page boundaries for cdsl parser`() {
+        val page1 = "Central Depository Services (India) Limited\nConsolidated Account Statement for the period from 01-Oct-2026 to 31-Oct-2026"
+        val page2 = "In the single name of\nTEST HOLDER (PAN: ABCDE1234F)\nCDSL Demat Account BROKER DP Id: 12081600 Client Id: 12345678 1 12,288.00"
+        val page3 = "DP Name : BROKER BO ID : 1208160012345678\nHOLDING STATEMENT AS ON 31-Oct-2026\nINE002A01018\tRELIANCE\t10\t0\t0\t0\t10\t1,228.80\t12,288.00"
+        val fake = FakeExtractor(ExtractedText(listOf(page1, page2, page3)))
+        val result = StatementParser(fake).parse(pdfBytes(), "cdsl.pdf", "application/pdf")
+        assertEquals(1, result.holdings.size)
+        assertEquals("INE002A01018", result.holdings.single().instrument.isin)
+    }
+
+    @Test
+    fun `statement parser propagates sheet choice required unwrapped and retries with selected sheet`() {
+        val sheetXml = """
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1">
+                  <c r="A1" t="inlineStr"><is><t>date</t></is></c>
+                  <c r="B1" t="inlineStr"><is><t>type</t></is></c>
+                  <c r="C1" t="inlineStr"><is><t>symbol</t></is></c>
+                  <c r="D1" t="inlineStr"><is><t>quantity</t></is></c>
+                  <c r="E1" t="inlineStr"><is><t>price</t></is></c>
+                </row>
+                <row r="2">
+                  <c r="A2" t="inlineStr"><is><t>2025-04-15</t></is></c>
+                  <c r="B2" t="inlineStr"><is><t>buy</t></is></c>
+                  <c r="C2" t="inlineStr"><is><t>RELIANCE</t></is></c>
+                  <c r="D2"><v>2</v></c>
+                  <c r="E2"><v>1200</v></c>
+                </row>
+              </sheetData>
+            </worksheet>
+        """.trimIndent().toByteArray()
+        val workbookBytes = zipOf(
+            "xl/workbook.xml" to """
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets>
+                    <sheet name="Summary" sheetId="1" r:id="rId1"/>
+                    <sheet name="Trades" sheetId="2" r:id="rId2"/>
+                  </sheets>
+                </workbook>
+            """.trimIndent().toByteArray(),
+            "xl/_rels/workbook.xml.rels" to """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+                  <Relationship Id="rId2" Target="worksheets/sheet2.xml"/>
+                </Relationships>
+            """.trimIndent().toByteArray(),
+            "xl/worksheets/sheet1.xml" to sheetXml,
+            "xl/worksheets/sheet2.xml" to sheetXml,
+        )
+        val parser = StatementParser(FakeExtractor(ExtractedText(emptyList())))
+        val thrown = assertThrows(SheetChoiceRequiredException::class.java) {
+            parser.parse(
+                workbookBytes,
+                "multi.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        }
+        assertEquals(listOf("Summary", "Trades"), thrown.sheets.map { it.name })
+        val retried = parser.parse(
+            workbookBytes,
+            "multi.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            selectedSheet = "Trades",
+        )
+        assertEquals(SourceKind.GENERIC_CSV, retried.source)
+        assertEquals(1, retried.transactions.size)
+        assertEquals("RELIANCE", retried.transactions.single().instrument.symbol)
+    }
+
+    @Test
+    fun `extractTabularForMapping returns unknown csv headers and rows`() {
+        val csv = """
+            ColA,ColB,ColC
+            2025-04-15,ACME,10
+        """.trimIndent().toByteArray()
+        val parser = StatementParser(FakeExtractor(ExtractedText(emptyList())))
+        val extracted = parser.extractTabularForMapping(csv, "custom.csv", "text/csv")
+        assertTrue(extracted != null)
+        val (data, kind, sheet) = extracted!!
+        assertEquals("csv", kind)
+        assertEquals(null, sheet)
+        assertEquals(listOf("ColA", "ColB", "ColC"), data.headers)
+        assertEquals(1, data.rows.size)
+        assertEquals(listOf("2025-04-15", "ACME", "10"), data.rows.single().fields)
     }
 
     private fun zipOf(vararg entries: Pair<String, ByteArray>): ByteArray {

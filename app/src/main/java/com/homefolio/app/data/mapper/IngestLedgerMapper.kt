@@ -97,7 +97,7 @@ object IngestLedgerMapper {
         SourceKind.CAMS_CAS, SourceKind.KFINTECH_CAS, SourceKind.MFCENTRAL_CAS,
         SourceKind.NSDL_CAS, SourceKind.CDSL_CAS -> EventSource.CAS_IMPORT
         SourceKind.ZERODHA_TRADEBOOK, SourceKind.GROWW, SourceKind.KUVERA,
-        SourceKind.UPSTOX, SourceKind.GENERIC_CSV, SourceKind.XLSX,
+        SourceKind.UPSTOX, SourceKind.KOTAK_NEO, SourceKind.GENERIC_CSV, SourceKind.XLSX,
         SourceKind.COLUMN_MAPPING, SourceKind.CHAVANNI_CSV,
         SourceKind.STATEMENT_V1,
         SourceKind.UNKNOWN -> EventSource.BROKER_IMPORT

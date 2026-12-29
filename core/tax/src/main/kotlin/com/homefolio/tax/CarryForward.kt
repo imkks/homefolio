@@ -37,6 +37,22 @@ object CarryForward {
         .filter { it.kind == kind && isLive(it, inFinancialYear) }
         .fold(BigDecimal.ZERO) { acc, v -> acc + v.amount }
 
+    /**
+     * Assessment years still left to use [vintage] as of
+     * [inFinancialYear] (the loss year itself counts the full
+     * window; 0 once expired).
+     */
+    fun yearsLeft(vintage: LossVintage, inFinancialYear: FiscalYear): Int =
+        (maxYears(vintage.kind) -
+            (inFinancialYear.startYear - vintage.lossFinancialYear.startYear))
+            .coerceAtLeast(0)
+
+    /** Last FY in which [vintage] can still be set off. */
+    fun lastUsableFinancialYear(vintage: LossVintage): FiscalYear =
+        FiscalYear(
+            vintage.lossFinancialYear.startYear + maxYears(vintage.kind),
+        )
+
     fun expired(
         vintages: List<LossVintage>,
         inFinancialYear: FiscalYear,

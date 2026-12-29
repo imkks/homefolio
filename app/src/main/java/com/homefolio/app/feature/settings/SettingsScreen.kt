@@ -38,6 +38,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.BuildConfig
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
+import com.homefolio.app.data.importing.SavedColumnMappingSummary
+import com.homefolio.app.feature.inbox.SavedMappingRow
 import com.homefolio.app.feature.manual.AccountFormDialog
 import com.homefolio.app.feature.manual.PersonFormDialog
 import com.homefolio.app.feature.manual.label
@@ -46,6 +52,8 @@ import com.homefolio.app.ui.components.BodyText
 import com.homefolio.app.ui.components.DoubleArchMark
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
+import com.homefolio.app.ui.components.SectionCard
+import com.homefolio.app.ui.components.hfFieldColors
 import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
@@ -83,6 +91,10 @@ fun SettingsScreen(
     val amountsHidden by state.amountsHidden.collectAsState()
     val hideOnOpen by state.hideAmountsOnOpen.collectAsState()
     val privacy by state.privacy.collectAsState()
+    val savedMappings by state.savedColumnMappings.collectAsState()
+    var editingMapping by remember {
+        mutableStateOf<SavedColumnMappingSummary?>(null)
+    }
 
     var personForm by remember { mutableStateOf<PersonFormRequest?>(null) }
     var accountForm by remember { mutableStateOf<AccountFormRequest?>(null) }
@@ -201,6 +213,12 @@ fun SettingsScreen(
                 Hairline()
             }
 
+            SavedColumnMappingsSection(
+                savedMappings = savedMappings,
+                onForget = { state.forgetSavedColumnMapping(it) },
+                onEditLabel = { editingMapping = it },
+            )
+
             Column {
                 SectionTitle("Privacy")
                 Spacer(Modifier.height(HfSpace.Md))
@@ -287,6 +305,16 @@ fun SettingsScreen(
             onSaved = { accountForm = null },
         )
     }
+    editingMapping?.let { mapping ->
+        EditSavedMappingDialog(
+            mapping = mapping,
+            onDismiss = { editingMapping = null },
+            onSaveLabel = { label ->
+                state.renameSavedColumnMapping(mapping.signature, label)
+                editingMapping = null
+            },
+        )
+    }
     if (archiveMessage != null) {
         HfDialog(
             onDismissRequest = { archiveMessage = null },
@@ -296,6 +324,95 @@ fun SettingsScreen(
             dismissText = null,
         ) {
             BodyText(archiveMessage!!)
+        }
+    }
+}
+
+/**
+ * Extracted from SettingsScreen: the saved-mappings section plus the
+ * edit dialog pushed the SettingsScreen method past what the Kotlin
+ * backend could transform in this VM's memory (GC-overhead OOM in
+ * FastAnalyzer). Keeping them as their own composables keeps each
+ * method small.
+ */
+@Composable
+private fun SavedColumnMappingsSection(
+    savedMappings: List<SavedColumnMappingSummary>,
+    onForget: (String) -> Unit,
+    onEditLabel: (SavedColumnMappingSummary) -> Unit,
+) {
+    if (savedMappings.isNotEmpty()) {
+        Column {
+            SectionTitle("Saved column mappings")
+            Spacer(Modifier.height(HfSpace.Md))
+            Hairline()
+            SectionCard(
+                contentPadding = PaddingValues(
+                    horizontal = HfSpace.Xl,
+                    vertical = HfSpace.Sm,
+                ),
+            ) {
+                savedMappings.forEachIndexed { index, mapping ->
+                    if (index > 0) Hairline()
+                    SavedMappingRow(
+                        mapping = mapping,
+                        onForget = { onForget(mapping.signature) },
+                        onEditLabel = { onEditLabel(mapping) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(HfSpace.Sm))
+            BodyText(
+                "Remembered headings only — no balances. " +
+                    "Quarantined mappings are never applied.",
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditSavedMappingDialog(
+    mapping: SavedColumnMappingSummary,
+    onDismiss: () -> Unit,
+    onSaveLabel: (String) -> Unit,
+) {
+    var label by remember(mapping.signature) {
+        mutableStateOf(mapping.mapping?.accountName.orEmpty())
+    }
+    HfDialog(
+        onDismissRequest = onDismiss,
+        title = "Edit saved mapping",
+        confirmText = "Save label",
+        onConfirm = { onSaveLabel(label) },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+            BodyText(
+                "Account label for this format. Column answers " +
+                    "are edited from the import preview banner.",
+            )
+            OutlinedTextField(
+                value = label,
+                onValueChange = { label = it },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = "e.g. Zerodha demat",
+                        color = HfColors.MutedSlate,
+                        style = HfTextStyles.Input,
+                    )
+                },
+                textStyle = HfTextStyles.Input.copy(
+                    color = HfColors.Ivory,
+                ),
+                shape = RoundedCornerShape(HfShape.ControlRadius),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                ),
+                colors = hfFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+            )
         }
     }
 }

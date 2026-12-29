@@ -20,6 +20,19 @@ data class TaxEstimate(
     val exemptGain: BigDecimal,
     val carryForwardShortTermLoss: BigDecimal,
     val carryForwardLongTermLoss: BigDecimal,
+    /**
+     * Speculation loss left to carry forward (s.73, 4 years;
+     * Chavanni gains.py carry_forward_speculative). Null when the
+     * caller did not supply the year's speculative net gain -
+     * unknown, never reported as zero.
+     */
+    val carryForwardSpeculativeLoss: BigDecimal? = null,
+    /**
+     * True when a sale of the year was left out for want of a
+     * known cost/date (Chavanni carry_forward_unknown): such a
+     * sale can change every carry-forward figure above.
+     */
+    val carryForwardUnknown: Boolean = false,
     /** Tax at special rates, before surcharge/cess. */
     val baseTaxKnown: BigDecimal,
     val surcharge: BigDecimal,
@@ -217,6 +230,10 @@ object TaxEstimator {
         fy: FiscalYear,
         broughtForwardShortTermLoss: BigDecimal = BigDecimal.ZERO,
         broughtForwardLongTermLoss: BigDecimal = BigDecimal.ZERO,
+        /** Net speculative (same-day) gain for [fy]; null = not computed. */
+        speculativeNetGain: BigDecimal? = null,
+        /** Sales of [fy] excluded before classification (unknown cost/date). */
+        excludedSaleCount: Int = 0,
         /** Caller's surcharge rate on special-rate tax; capped at 15%. Null = not included. */
         surchargeRateOnSpecialTax: BigDecimal? = null,
     ): TaxEstimate {
@@ -285,6 +302,11 @@ object TaxEstimator {
             exemptGain = exemptGain,
             carryForwardShortTermLoss = result.carryForwardShortTermLoss,
             carryForwardLongTermLoss = result.carryForwardLongTermLoss,
+            carryForwardSpeculativeLoss = speculativeNetGain?.let {
+                maxOf(BigDecimal.ZERO, it.negate())
+            },
+            carryForwardUnknown = unknown.isNotEmpty() ||
+                excludedSaleCount > 0,
             baseTaxKnown = baseTax,
             surcharge = surcharge,
             cess = cess,

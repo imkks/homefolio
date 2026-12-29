@@ -57,7 +57,9 @@ import com.homefolio.app.data.importing.ReconciliationStatus
 import com.homefolio.app.data.importing.ReconciliationSummary
 import com.homefolio.app.data.importing.RowConflictChoice
 import com.homefolio.app.data.importing.StatementIdentityResolver
+import com.homefolio.app.data.importing.maskMapperText
 import com.homefolio.app.data.importing.validateNeedsReviewEdit
+import com.homefolio.app.feature.inbox.ColumnMappingDialog
 import com.homefolio.app.ui.components.DoubleArchMark
 import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.BackHeader
@@ -116,7 +118,32 @@ fun ImportReviewScreen(
 ) {
     val importState by state.importState.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
+    val mappingPrompt by state.columnMappingPrompt.collectAsState()
     val haptics = LocalHapticFeedback.current
+    // Edit-mapping dialog over the preview (banner below).
+    mappingPrompt?.let { current ->
+        ColumnMappingDialog(
+            current = current,
+            amountsHidden = amountsHidden,
+            onFieldChange = { index, field ->
+                state.updateColumnMappingField(index, field)
+            },
+            onFileKindChange = { state.updateColumnMappingFileKind(it) },
+            onTypeSourceChange = { state.updateColumnMappingTypeSource(it) },
+            onDateOrderChange = { state.updateColumnMappingDateOrder(it) },
+            onAmountBasisChange = { state.updateColumnMappingAmountBasis(it) },
+            onAccountNameChange = { state.updateColumnMappingAccountName(it) },
+            onConfirm = { rememberMapping, acknowledged ->
+                HfHaptics.confirm(haptics)
+                state.submitColumnMapping(rememberMapping, acknowledged)
+            },
+            onManualEntry = {
+                state.abandonImportForManualEntry()
+                onBack()
+            },
+            onDismiss = { state.cancelColumnMapping() },
+        )
+    }
     if (importState.preview == null && importState.phase == ImportPhase.IDLE &&
         !importState.busy
     ) {
@@ -415,7 +442,10 @@ fun ImportReviewScreen(
                 )
                 Spacer(Modifier.height(HfSpace.Xs))
                 Text(
-                    text = preview.fileName ?: "statement.pdf",
+                    text = maskMapperText(
+                        preview.fileName ?: "statement.pdf",
+                        amountsHidden,
+                    ),
                     style = HfTextStyles.MonoCaption.copy(
                         color = HfColors.Secondary,
                     ),
@@ -569,6 +599,63 @@ fun ImportReviewScreen(
                             color = HfColors.MutedSlate,
                             style = HfTextStyles.BodySmall,
                         )
+                    }
+                }
+            }
+
+            if (importState.phase == ImportPhase.PREVIEW &&
+                (importState.usedSavedMappingSignature != null ||
+                    importState.pendingMappingRemember ||
+                    importState.canEditMapping)
+            ) {
+                SectionBlock("Column mapping") {
+                    SectionCard {
+                        Text(
+                            text = when {
+                                importState.usedSavedMappingSignature != null ->
+                                    "Used your saved column mapping for " +
+                                        "this format."
+                                importState.pendingMappingRemember ->
+                                    "This mapping will be remembered " +
+                                        "only if you add this import. " +
+                                        "Discarding or undoing removes it."
+                                else ->
+                                    "Columns were matched by you for " +
+                                        "this file. It will not be " +
+                                        "remembered unless you tick " +
+                                        "Remember when editing."
+                            },
+                            color = HfColors.Secondary,
+                            style = HfTextStyles.BodySmall,
+                        )
+                        Spacer(Modifier.height(HfSpace.Md))
+                        Row(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(HfSpace.Md),
+                        ) {
+                            if (importState.canEditMapping) {
+                                SecondaryButton(
+                                    text = "Edit mapping",
+                                    onClick = {
+                                        state.editPreviewColumnMapping()
+                                    },
+                                    enabled = !importState.busy,
+                                )
+                            }
+                            val forgetSignature =
+                                importState.usedSavedMappingSignature
+                            if (forgetSignature != null) {
+                                SecondaryButton(
+                                    text = "Forget saved mapping",
+                                    onClick = {
+                                        state.forgetSavedColumnMapping(
+                                            forgetSignature,
+                                        )
+                                    },
+                                    enabled = !importState.busy,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -761,6 +848,9 @@ fun ImportReviewScreen(
                                         holding.asOfDate?.let {
                                             append(" · ${it.dateText()}")
                                         }
+                                        holding.instrument.isin?.let {
+                                            append(" · $it")
+                                        }
                                         folioOrAccountText(
                                             holding.instrument.folioMasked,
                                             holding.accountMasked,
@@ -805,6 +895,56 @@ fun ImportReviewScreen(
                                         color = HfColors.MutedSlate,
                                     ),
                                 )
+                                val extraDetails = buildList {
+                                    holding.rawFields["broker_name"]?.takeIf { it.isNotBlank() }?.let {
+                                        add(it)
+                                    }
+                                    holding.rawFields["distrib_mode"]?.takeIf { it.isNotBlank() }?.let {
+                                        add(it)
+                                    }
+                                    holding.rawFields["ucc"]?.takeIf { it.isNotBlank() }?.let {
+                                        add("UCC $it")
+                                    }
+                                    val totalCost = holding.rawFields["total_cost"]?.toBigDecimalOrNull()
+                                    if (totalCost != null) {
+                                        add("Invested ${totalCost.moneyText(hidden = amountsHidden)}")
+                                    } else {
+                                        holding.averageCost?.let {
+                                            add("Avg cost ${it.moneyText(hidden = amountsHidden)}")
+                                        }
+                                    }
+                                    holding.rawFields["pnl"]?.toBigDecimalOrNull()?.let {
+                                        add("P&L ${it.signedMoneyText(hidden = amountsHidden)}")
+                                    }
+                                    holding.rawFields["return_pct"]?.toBigDecimalOrNull()?.let {
+                                        val label = if (amountsHidden) "••••" else "${it.stripTrailingZeros().toPlainString()}%"
+                                        add("Return $label")
+                                    }
+                                    holding.rawFields["ter"]?.toBigDecimalOrNull()?.let {
+                                        add("TER ${it.stripTrailingZeros().toPlainString()}%")
+                                    }
+                                    holding.rawFields["coupon_rate"]?.toBigDecimalOrNull()?.let {
+                                        add("Coupon ${it.stripTrailingZeros().toPlainString()}%")
+                                    }
+                                    holding.rawFields["coupon_frequency"]?.takeIf { it.isNotBlank() }?.let {
+                                        add(it)
+                                    }
+                                    holding.rawFields["maturity_date"]?.takeIf { it.isNotBlank() }?.let {
+                                        add("Mat. $it")
+                                    }
+                                    holding.rawFields["face_value"]?.toBigDecimalOrNull()?.let {
+                                        add("FV ${it.moneyText(hidden = amountsHidden)}")
+                                    }
+                                }
+                                if (extraDetails.isNotEmpty()) {
+                                    Spacer(Modifier.height(HfSpace.Xs))
+                                    Text(
+                                        text = extraDetails.joinToString(" · "),
+                                        style = HfTextStyles.Caption.copy(
+                                            color = HfColors.Secondary,
+                                        ),
+                                    )
+                                }
                                 RowFlags(
                                     flags = rowFlags(
                                         confidence = holding.confidence,

@@ -4,22 +4,29 @@ import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.MappingContext
 import com.homefolio.app.data.model.PortfolioData
 import com.homefolio.ingest.CasTextParsers
+import com.homefolio.ingest.ColumnMapper
 import com.homefolio.ingest.CsvException
+import com.homefolio.ingest.CsvParser
 import com.homefolio.ingest.ExistingTransaction
 import com.homefolio.ingest.ExtractedText
 import com.homefolio.ingest.InstrumentRef
+import com.homefolio.ingest.KnownHeaders
 import com.homefolio.ingest.ParseResult
 import com.homefolio.ingest.ParsedHolding
 import com.homefolio.ingest.ParsedTransaction
 import com.homefolio.ingest.PdfTextExtractor
+import com.homefolio.ingest.SheetChoiceRequiredException
 import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.StatementV1Parser
 import com.homefolio.ingest.StatementValidationException
+import com.homefolio.ingest.TabularData
 import com.homefolio.ingest.TabularParsers
+import com.homefolio.ingest.TabularRow
 import com.homefolio.ingest.TxType
 import com.homefolio.ingest.WrongPdfPasswordException
 import com.homefolio.ingest.XlsxException
 import com.homefolio.ingest.XlsxImport
+import com.homefolio.ingest.ZipXmlXlsxReader
 import com.homefolio.ingest.canonicalDepositoryMask
 import com.homefolio.ingest.maskPansInText
 import com.homefolio.ingest.isPasswordProtectedPdf
@@ -395,8 +402,9 @@ internal fun normalizeExtractedCasText(text: String): String {
                 '\u00A0', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004',
                 '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200A',
                 '\u202F', '\u205F', '\u3000' -> append(' ')
-                // Zero-width / BOM / soft hyphen: drop.
-                '\u200B', '\u200C', '\u200D', '\uFEFF', '\u00AD' -> Unit
+                // Zero-width / BOM: drop (soft hyphen \u00AD and line-end
+                // markers \u0002/\uFFFE are spliced across line breaks below).
+                '\u200B', '\u200C', '\u200D', '\uFEFF' -> Unit
                 '\u2212' -> append('-') // minus sign
                 '\uFB00' -> append("ff")
                 '\uFB01' -> append("fi")
@@ -408,6 +416,12 @@ internal fun normalizeExtractedCasText(text: String): String {
             }
         }
     }
+    // Splice soft-hyphen / PDF line-end hyphen wrapped tokens before
+    // stripping remaining invisible markers (e.g. "INF179K01\u00AD\nWN9").
+    out = out.replace(Regex("""[\u00AD\u0002\uFFFE]\r?\n"""), "")
+        .replace("\u00AD", "")
+        .replace("\u0002", "")
+        .replace("\uFFFE", "")
     // Scheme name glued to its ISIN ("FundINF204K01UN5"): the core
     // ISIN pattern requires a non-alphanumeric boundary.
     out = out.replace(Regex("""(?<=[A-Za-z])(?=IN[A-Z0-9]{10}(?![A-Z0-9]))"""), " ")
@@ -419,20 +433,104 @@ internal fun normalizeExtractedCasText(text: String): String {
         ),
         "$1 $2",
     )
-    // Amount (2dp) glued to units (3dp), units glued to NAV (4dp):
-    // "50,000.00125.000" / "125.000400.0000". A single long decimal
-    // has no second dot, so it is never split by these rules. These
-    // run before the description rule below, whose lookahead would
-    // otherwise refuse "Purchase50,000.00125.000" entirely.
-    // Two passes: splitting units|NAV can expose amount|units, whose
-    // lookahead refused while NAV was still glued to the units.
-    repeat(2) {
-        out = out.replace(Regex("""(\.\d{2})(\d[\d,]*\.\d{3}(?![\d.]))"""), "$1 $2")
-        out = out.replace(Regex("""(\.\d{3})(\d[\d,]*\.\d{4}(?![\d.]))"""), "$1 $2")
-        // Description glued to the amount ("Purchase50,000.00").
-        out = out.replace(Regex("""([A-Za-z])(\(?-?[\d,]+\.\d{2}\)?(?![\d.]))"""), "$1 $2")
+    // Glued decimal columns: amount(2dp)|units(3dp)|NAV(4dp) and
+    // CDSL MF NAV(4dp)|invested(2dp)|value(2dp), units(3dp)|NAV(2dp).
+    // Pairwise regex splits misread these: a shorter decimal-place
+    // prefix always matches inside a longer one ("39.9037" read as
+    // 3dp "39.903" + "743,388.00"), so the whole glued run is
+    // segmented at once and scored (see splitGluedDecimalRun).
+    // A single long decimal has no second dot, so it is never
+    // split; an ambiguous run is left alone for the parser to
+    // refuse rather than guessed into wrong amounts.
+    out = GLUED_DECIMAL_RUN.replace(out) { match ->
+        splitGluedDecimalRun(match.value) ?: match.value
     }
+    // Description glued to the amount ("Purchase50,000.00").
+    out = out.replace(
+        Regex("""([A-Za-z])(\(?-?[\d,]+\.\d{2}\)?(?![\d.]))"""),
+        "$1 $2",
+    )
     return out
+}
+
+private val GLUED_DECIMAL_RUN =
+    // Maximal digit/comma/dot run: a structured pattern backtracks
+    // to the shortest match ("39.903743,388.00" of the three-column
+    // run), leaving the last column glued. Segmentation validates
+    // coverage, so single decimals and dates stay untouched.
+    Regex("""(?<![\d.,])\d[\d,]*(?:\.\d[\d,]*)+(?![\d.])""")
+
+/**
+ * Segment one glued run of decimals ("39.903743,388.0050,000.00")
+ * into its printed columns ("39.9037 43,388.00 50,000.00"), or
+ * null when no segmentation is uniquely best. Each piece is an
+ * integer part (Indian-grouped, plain, or penalised otherwise)
+ * plus 2-4 decimal places - the CAS column shapes. Scoring
+ * penalises invalid comma grouping, western-only grouping,
+ * leading zeros, and decimal-place transitions no CAS table
+ * prints (amount->units->NAV, NAV->invested->value). Dates
+ * ("01.04.2025") and versions cannot cover the run and stay put.
+ */
+internal fun splitGluedDecimalRun(run: String): String? {
+    if (run.length > 80) return null
+    val knownTransitions = setOf(2 to 3, 3 to 4, 4 to 2, 3 to 2, 2 to 2)
+    fun groupingPenalty(intPart: String): Int {
+        if (',' !in intPart) {
+            return if (intPart.length > 1 && intPart.startsWith("0")) 50 else 0
+        }
+        val groups = intPart.split(',')
+        if (groups.any { it.isEmpty() }) return 100
+        val indian = groups.last().length == 3 &&
+            groups.dropLast(1).all { it.length in 1..2 } &&
+            groups.first().length in 1..2 &&
+            !groups.first().startsWith("0")
+        if (indian) return 0
+        val western = groups.first().length in 1..3 &&
+            groups.drop(1).all { it.length == 3 } &&
+            !groups.first().startsWith("0")
+        return if (western) 10 else 100
+    }
+    data class Segmentation(val score: Int, val pieces: List<String>)
+    val results = mutableListOf<Segmentation>()
+    var overflow = false
+    fun walk(pos: Int, prevDp: Int?, score: Int, pieces: List<String>) {
+        if (results.size > 64) {
+            overflow = true
+            return
+        }
+        if (pos == run.length) {
+            if (pieces.size >= 2) results += Segmentation(score, pieces)
+            return
+        }
+        var i = pos
+        while (i < run.length && (run[i].isDigit() || run[i] == ',')) i++
+        if (i == pos || i >= run.length || run[i] != '.') return
+        val intPart = run.substring(pos, i)
+        if (!intPart.first().isDigit() || intPart.endsWith(",")) return
+        for (dp in 2..4) {
+            val end = i + 1 + dp
+            if (end > run.length) continue
+            if (!run.substring(i + 1, end).all { it.isDigit() }) continue
+            val transition = if (prevDp == null ||
+                (prevDp to dp) in knownTransitions
+            ) {
+                0
+            } else {
+                5
+            }
+            walk(
+                end, dp,
+                score + groupingPenalty(intPart) + transition + 1,
+                pieces + run.substring(pos, end),
+            )
+        }
+    }
+    walk(0, null, 0, emptyList())
+    if (overflow || results.isEmpty()) return null
+    val best = results.minOf { it.score }
+    val winners = results.filter { it.score == best }
+        .map { it.pieces }.distinct()
+    return winners.singleOrNull()?.joinToString(" ")
 }
 
 class StatementParser(private val pdfExtractor: PdfTextExtractor) {
@@ -453,8 +551,10 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         fileName: String?,
         mimeType: String?,
         password: CharArray? = null,
+        selectedSheet: String? = null,
     ): ParseResult = parseInternal(
         bytes, fileName, mimeType, password,
+        selectedSheet = selectedSheet,
         budget = ZipDecompressionBudget(),
         depth = 0,
     )
@@ -480,10 +580,11 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         fileName: String?,
         mimeType: String?,
         password: CharArray? = null,
+        selectedSheet: String? = null,
         savedPasswords: () -> List<CharArray>,
     ): ParseResult {
         try {
-            return parse(bytes, fileName, mimeType, password)
+            return parse(bytes, fileName, mimeType, password, selectedSheet)
         } catch (first: WrongPdfPasswordException) {
             val supplied = password != null &&
                 password.any { !it.isWhitespace() }
@@ -499,7 +600,7 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                 for (candidate in candidates) {
                     if (candidate.all { it.isWhitespace() }) continue
                     try {
-                        val result = parse(bytes, fileName, mimeType, candidate)
+                        val result = parse(bytes, fileName, mimeType, candidate, selectedSheet)
                         return result.copy(
                             warnings = listOf(
                                 "Unlocked using your saved CAS password.",
@@ -516,11 +617,151 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         }
     }
 
+    /**
+     * Extract tabular headers/rows for the interactive Column Mapper UI
+     * when a CSV or XLSX does not match any built-in broker format.
+     */
+    fun extractTabularForMapping(
+        bytes: ByteArray,
+        fileName: String?,
+        mimeType: String?,
+        selectedSheet: String? = null,
+    ): Triple<TabularData, String, String?>? {
+        return when (StatementFormatDetector.detect(bytes, fileName, mimeType)) {
+            StatementFormat.CSV -> {
+                val doc = runCatching { CsvParser.parse(bytes) }.getOrNull() ?: return null
+                val known = TabularParsers.all
+                    .flatMap { (it as? KnownHeaders)?.knownHeaders ?: emptySet() }.toSet()
+                val data = TabularData.withDetectedHeader(doc, known)
+                if (data.headers.isEmpty()) null else Triple(data, "csv", null)
+            }
+            StatementFormat.XLSX -> {
+                val book = runCatching { ZipXmlXlsxReader.read(bytes) }.getOrNull() ?: return null
+                // Sheet validation: never silently read the first
+                // sheet. An explicit choice must match exactly one
+                // sheet; without a choice, exactly one visible
+                // sheet with content may be read, anything else
+                // (several candidates, or only hidden content)
+                // asks the user via SheetChoiceRequiredException,
+                // which the import flow turns into the sheet picker.
+                fun hasContent(sheet: com.homefolio.ingest.SpreadsheetSheet) =
+                    sheet.rows.any { r -> r.any { c -> c.isNotBlank() } }
+                val sheetInfos = book.sheets.map { sheet ->
+                    com.homefolio.ingest.SpreadsheetSheetInfo(
+                        name = sheet.name,
+                        hidden = sheet.hidden,
+                        hasContent = hasContent(sheet),
+                    )
+                }
+                val sheet = if (selectedSheet != null) {
+                    val matches = book.sheets.filter { it.name == selectedSheet }
+                    when {
+                        matches.size == 1 -> matches.single()
+                        matches.isEmpty() -> throw SheetChoiceRequiredException(
+                            sheetInfos,
+                            "The sheet '${maskPansInText(selectedSheet)}' was not " +
+                                "found in this workbook. Choose which sheet to read.",
+                        )
+                        else -> throw SheetChoiceRequiredException(
+                            sheetInfos,
+                            "This workbook has more than one sheet named " +
+                                "'${maskPansInText(selectedSheet)}'. Choose which sheet to read.",
+                        )
+                    }
+                } else {
+                    val visibleContent = book.sheets.filter {
+                        !it.hidden && hasContent(it)
+                    }
+                    when {
+                        visibleContent.size == 1 -> visibleContent.single()
+                        visibleContent.isEmpty() &&
+                            book.sheets.none { hasContent(it) } -> return null
+                        else -> throw SheetChoiceRequiredException(
+                            sheetInfos,
+                            "Choose which sheet to read from this workbook.",
+                        )
+                    }
+                }
+                val nonBlank = sheet.rows.withIndex().filter { (_, r) -> r.any { it.isNotBlank() } }
+                val bestConfidence = nonBlank.take(15).maxByOrNull { (_, row) ->
+                    TabularParsers.detect(row).headerConfidence(row)
+                }
+                val headerEntry = if (bestConfidence != null &&
+                    TabularParsers.detect(bestConfidence.value).headerConfidence(bestConfidence.value) > 0.0
+                ) {
+                    bestConfidence
+                } else {
+                    nonBlank.take(15).firstOrNull { (_, row) -> row.count { it.isNotBlank() } >= 2 }
+                        ?: nonBlank.firstOrNull()
+                        ?: return null
+                }
+                val data = TabularData(
+                    headers = headerEntry.value.map { it.trim() }.dropLastWhile { it.isEmpty() },
+                    rows = nonBlank.dropWhile { it.index <= headerEntry.index }
+                        .map { (idx, r) -> TabularRow(idx + 1, r) },
+                    warnings = book.warnings,
+                )
+                if (data.headers.isEmpty() || data.headers.all { it.isBlank() }) {
+                    null
+                } else {
+                    Triple(data, "excel", sheet.name)
+                }
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * No silent first-sheet: when two visible sheets match a
+     * statement format equally well, which one is the statement
+     * is the user's question, not a coin flip won by sheet order.
+     * A single clear winner still imports directly (core names
+     * the other sheets in a warning).
+     */
+    private fun throwIfAmbiguousSheet(
+        bytes: ByteArray,
+        selectedSheet: String?,
+    ) {
+        if (selectedSheet != null) return
+        val book = runCatching { ZipXmlXlsxReader.read(bytes) }
+            .getOrNull() ?: return
+        val visible = book.sheets.filter { sheet ->
+            !sheet.hidden &&
+                sheet.rows.any { row -> row.any { it.isNotBlank() } }
+        }
+        if (visible.size < 2) return
+        fun bestConfidence(sheet: com.homefolio.ingest.SpreadsheetSheet) =
+            sheet.rows
+                .filter { row -> row.any { it.isNotBlank() } }
+                .take(15)
+                .maxOfOrNull { header ->
+                    TabularParsers.detect(header).headerConfidence(header)
+                } ?: 0.0
+        val scored = visible.map { it to bestConfidence(it) }
+        val best = scored.maxOf { it.second }
+        if (best > 0.0 && scored.count { it.second == best } > 1) {
+            throw SheetChoiceRequiredException(
+                book.sheets.map { sheet ->
+                    com.homefolio.ingest.SpreadsheetSheetInfo(
+                        name = sheet.name,
+                        hidden = sheet.hidden,
+                        hasContent = sheet.rows.any { row ->
+                            row.any { it.isNotBlank() }
+                        },
+                    )
+                },
+                "More than one sheet in this workbook looks like " +
+                    "the statement. Choose which sheet to read.",
+            )
+        }
+    }
+
     private fun parseInternal(
         bytes: ByteArray,
         fileName: String?,
         mimeType: String?,
         password: CharArray?,
+        selectedSheet: String? = null,
         budget: ZipDecompressionBudget,
         depth: Int,
     ): ParseResult {
@@ -545,7 +786,11 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
             StatementFormat.PDF -> parsePdf(bytes, password)
             StatementFormat.ZIP -> parseZip(bytes, password, budget, depth)
             StatementFormat.XLSX -> try {
-                XlsxImport.parse(bytes, fileName = fileName)
+                throwIfAmbiguousSheet(bytes, selectedSheet)
+                XlsxImport.parse(bytes, fileName = fileName, selectedSheet = selectedSheet)
+            } catch (e: SheetChoiceRequiredException) {
+                // Propagate unwrapped so the UI opens the sheet picker.
+                throw e
             } catch (e: CsvException) {
                 // Broker parsers refuse a sheet missing required
                 // headers with CsvException (shared tabular code);
@@ -683,19 +928,32 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
     private fun ParseResult.rowCount(): Int =
         transactions.size + holdings.size
 
-    /** Alternate-layout score: identity-bearing rows and low skipped
-     * count beat raw row count (a garbled layout can invent rows). */
+    /** Alternate-layout score: identity-bearing rows, complete holding
+     * fields (price/value/cost/folio/PAN), and low skipped/mismatch
+     * counts beat raw row count (a garbled layout can invent rows). */
     private fun parseScore(result: ParseResult): Int {
         val identified = result.transactions.count {
             it.instrument.identityKey() != null
         } + result.holdings.count { it.instrument.identityKey() != null }
         val withQty = result.holdings.count { it.quantity != null }
-        return identified * 2 + withQty - result.skippedRows * 2 +
-            result.rowCount()
+        val withPrice = result.holdings.count { it.price != null }
+        val withValue = result.holdings.count { it.currentValue != null }
+        val withCost = result.holdings.count { it.averageCost != null }
+        val withFolio = result.holdings.count { it.instrument.folioMasked != null }
+        val balanceMismatchPenalty = result.warnings.count {
+            "does not match statement balance" in it ||
+                "add up to" in it && "statement total is" in it
+        } * 3
+        return identified * 2 + withQty + withPrice + withValue +
+            withCost + withFolio - result.skippedRows * 2 -
+            balanceMismatchPenalty + result.rowCount()
     }
 
     private fun parseExtracted(extracted: ExtractedText): ParseResult {
-        val normalized = extracted.pages.joinToString("\n") {
+        // Preserve page boundaries with form-feed (\u000C) so
+        // CasTextParsers / CdslCasParser can scope roster (page 2) vs
+        // holdings (page >= 3) instead of scanning flat text.
+        val normalized = extracted.pages.joinToString("\u000C") {
             normalizeExtractedCasText(it)
         }
         val result = CasTextParsers.parseText(normalized)
@@ -1390,7 +1648,7 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
             SourceKind.MFCENTRAL_CAS, SourceKind.NSDL_CAS,
             SourceKind.CDSL_CAS -> 70
             SourceKind.ZERODHA_TRADEBOOK, SourceKind.GROWW,
-            SourceKind.KUVERA, SourceKind.UPSTOX -> 45
+            SourceKind.KUVERA, SourceKind.UPSTOX, SourceKind.KOTAK_NEO -> 45
             SourceKind.XLSX, SourceKind.GENERIC_CSV,
             SourceKind.COLUMN_MAPPING, SourceKind.CHAVANNI_CSV,
             SourceKind.STATEMENT_V1 -> 15
@@ -1774,7 +2032,8 @@ class StatementIdentityResolver(
             SourceKind.CAMS_CAS, SourceKind.KFINTECH_CAS,
             SourceKind.MFCENTRAL_CAS, SourceKind.KUVERA -> AccountType.MF_FOLIO
             SourceKind.NSDL_CAS, SourceKind.CDSL_CAS,
-            SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX -> AccountType.DEMAT
+            SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX,
+            SourceKind.KOTAK_NEO -> AccountType.DEMAT
             SourceKind.GROWW -> if (assetClass == AssetClass.MUTUAL_FUND) {
                 AccountType.MF_FOLIO
             } else {
@@ -1876,7 +2135,8 @@ class StatementIdentityResolver(
         )
         private val EQUITY_SOURCES = setOf(
             SourceKind.NSDL_CAS, SourceKind.CDSL_CAS,
-            SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX, SourceKind.GROWW,
+            SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX,
+            SourceKind.KOTAK_NEO, SourceKind.GROWW,
         )
 
         fun deterministicId(key: String): UUID =
@@ -1892,6 +2152,7 @@ class StatementIdentityResolver(
             SourceKind.GROWW -> "Groww"
             SourceKind.KUVERA -> "Kuvera"
             SourceKind.UPSTOX -> "Upstox"
+            SourceKind.KOTAK_NEO -> "Kotak Neo"
             SourceKind.GENERIC_CSV -> "Imported CSV"
             SourceKind.COLUMN_MAPPING -> "Matched columns"
             SourceKind.CHAVANNI_CSV -> "Chavanni CSV"

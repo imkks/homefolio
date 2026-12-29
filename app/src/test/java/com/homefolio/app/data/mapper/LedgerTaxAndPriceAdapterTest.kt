@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
-class LedgerTaxMapperTest {
+class LedgerTaxMapperAdapterFileTest {
 
     private val instrumentId = UUID.randomUUID()
     private val sellId = UUID.randomUUID()
@@ -140,112 +140,8 @@ class LedgerTaxMapperTest {
         }
         val lot = result.lots.single()
         assertEquals(TaxAssetClass.EQUITY_MF, lot.assetClass)
-        assertEquals(BigDecimal("72"), lot.fundEquityPct)
+        // Explicit class wins: allocation withheld (see LedgerTaxMapperTest).
+        assertNull(lot.fundEquityPct)
         assertEquals(true, lot.sttPaidOnTransfer)
-    }
-}
-
-class FeedPriceCacheAdapterTest {
-
-    private val today = LocalDate.of(2026, 12, 25)
-    private val fetchedAt = Instant.parse("2026-12-25T12:00:00Z")
-
-    private val fund = Instrument(
-        assetClass = ModelAssetClass.MUTUAL_FUND,
-        name = "Sample Fund",
-        schemeCode = "122639",
-    )
-    private val stock = Instrument(
-        assetClass = ModelAssetClass.EQUITY,
-        name = "Reliance Industries",
-        symbol = "RELIANCE",
-    )
-
-    @Test
-    fun `amfi nav becomes a usable quote keyed by scheme code`() {
-        val adapter = FeedPriceCacheAdapter()
-        adapter.putAmfi(
-            listOf(
-                AmfiNav(
-                    schemeCode = "122639", isinGrowthOrPayout = null,
-                    isinReinvestment = null, schemeName = "Sample Fund",
-                    plan = null, option = null, nav = BigDecimal("420.5"),
-                    date = today.minusDays(1), fundHouse = null, category = null,
-                ),
-            ),
-            fetchedAt,
-        )
-        val quote = adapter.quoteFor(fund, today)!!
-        assertEquals(fund.id, quote.instrumentId)
-        assertEquals(0, BigDecimal("420.5").compareTo(quote.pricePerUnit))
-        assertEquals(today.minusDays(1), quote.asOfDate)
-        assertNull(quote.previousPricePerUnit)
-    }
-
-    @Test
-    fun `expired price is not a quote but observation keeps staleness`() {
-        val adapter = FeedPriceCacheAdapter()
-        adapter.put(
-            PricePoint(
-                instrumentId = "RELIANCE", price = BigDecimal("3000"),
-                asOf = today.minusDays(30), fetchedAt = fetchedAt,
-                source = FeedSource.NSE_BHAVCOPY,
-            ),
-        )
-        assertNull(adapter.quoteFor(stock, today))
-        val observation = adapter.observationFor(stock, today)
-        assertEquals(Staleness.EXPIRED, observation.staleness)
-        assertEquals(false, observation.usable)
-        assertEquals(listOf(stock), adapter.needingRefresh(listOf(stock), today))
-    }
-
-    @Test
-    fun `missing price is null never zero`() {
-        val adapter = FeedPriceCacheAdapter()
-        assertNull(adapter.quoteFor(stock, today))
-        assertTrue(adapter.quotesFor(listOf(stock, fund), today).isEmpty())
-    }
-
-    @Test
-    fun `bhavcopy prev close feeds day change and non-eq rows are dropped`() {
-        val adapter = FeedPriceCacheAdapter()
-        adapter.putBhavcopy(
-            listOf(
-                BhavcopyRow(
-                    symbol = "RELIANCE", series = "EQ", date = today.minusDays(1),
-                    open = null, high = null, low = null,
-                    close = BigDecimal("3000"), prevClose = BigDecimal("2950"),
-                    volume = null, isin = null,
-                ),
-                BhavcopyRow(
-                    symbol = "RELIANCE", series = "BE", date = today.minusDays(1),
-                    open = null, high = null, low = null,
-                    close = BigDecimal("1"), prevClose = null,
-                    volume = null, isin = null,
-                ),
-            ),
-            fetchedAt,
-        )
-        val quote = adapter.quoteFor(stock, today)!!
-        assertEquals(0, BigDecimal("3000").compareTo(quote.pricePerUnit))
-        assertEquals(0, BigDecimal("2950").compareTo(quote.previousPricePerUnit!!))
-    }
-
-    @Test
-    fun `yahoo symbol is normalised to bare exchange symbol`() {
-        val adapter = FeedPriceCacheAdapter()
-        adapter.putYahoo(
-            YahooChart(
-                symbol = "RELIANCE.NS", currency = "INR",
-                exchangeTimezone = "Asia/Kolkata",
-                closes = listOf(NavOnDate(today.minusDays(1), BigDecimal("3010"))),
-                adjustedCloses = emptyList(),
-            ),
-            fetchedAt,
-        )
-        val quote = adapter.quoteFor(stock, today)!!
-        assertEquals(0, BigDecimal("3010").compareTo(quote.pricePerUnit))
-        assertEquals("RELIANCE", FeedPriceCacheAdapter.normaliseSymbol("RELIANCE.NS"))
-        assertEquals("122639", FeedPriceCacheAdapter.normaliseSymbol("122639"))
     }
 }

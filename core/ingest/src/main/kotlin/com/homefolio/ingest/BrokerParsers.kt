@@ -28,6 +28,13 @@ private class RowReader(
             ?: map.value(row.fields, canonical)
     fun has(canonical: String): Boolean = canonical in positional || map.has(canonical)
 
+    /** Index of the first column whose normalised heading is [normalized]. */
+    fun columnIndex(normalized: String): Int? =
+        headers.indices.firstOrNull { normalizeHeader(headers[it]) == normalized }
+
+    fun columnCount(normalized: String): Int =
+        headers.count { normalizeHeader(it) == normalized }
+
     /** Every distinct column whose normalised heading is in [normalized]. */
     fun columnsMatching(normalized: Set<String>): List<Pair<String, String?>> =
         headers.indices
@@ -579,6 +586,27 @@ private val UPSTOX_RECIPE = BrokerRecipe(
     ),
 )
 
+// kotak_neo_transaction_statement.toml:6-19 (status community; exact
+// 16 columns/fields :11-12; date_order dmy :13; amount_basis
+// before_charges :15; words Buy/Sell :17-19). Total Charges maps to
+// fees and STT/CTT to stt, kept separate; GST/Brokerage/Misc. are
+// recipe "ignore" and are read here only to reconcile Total Charges
+// (see kotakCharges) before STT is added.
+private val KOTAK_NEO_RECIPE = BrokerRecipe(
+    id = "kotak_neo_transaction_statement",
+    columns = listOf(
+        "Trade Date", "Trade Time", "Order Time", "Security Name", "ISIN",
+        "Exchange", "Order Source", "Transaction Type", "Quantity",
+        "Market Rate", "Total", "GST", "Brokerage", "Misc.",
+        "Total Charges", "STT/CTT",
+    ),
+    fields = listOf(
+        "date", "ignore", "ignore", "name", "isin", "ignore", "ignore",
+        "type", "quantity", "price", "amount", "ignore", "ignore",
+        "ignore", "fees", "stt",
+    ),
+)
+
 /**
  * Required-header refusal. Chavanni Zerodha raises when the tradebook
  * header is absent (`parsers/zerodha.py:204-209,525-530`); the mapped
@@ -648,7 +676,8 @@ private val CHARGE_COMPONENT_HEADERS = setOf(
     "gst", "cgst", "sgst", "igst", "stamp", "stampduty",
     "stampdutycharges", "sebi", "sebifees", "turnover",
     "turnovercharges", "exchangetransactioncharges", "dp", "dpcharges",
-    "cess", "expense", "expenses", "stt", "securitiestransactiontax",
+    "cess", "expense", "expenses", "stt", "sttctt", "ctt",
+    "securitiestransactiontax",
     "tax", "taxes",
 )
 private val CHARGE_TOTAL_HEADERS = setOf(
@@ -675,6 +704,15 @@ private fun chargesSummed(reader: RowReader, warnings: MutableList<String>): Big
     }
     val chosen = if (totals.isNotEmpty()) totals else components
     if (chosen.isEmpty()) return null
+    // A blank component beside a stated one is a partial sum, not a
+    // total: charges stay unknown. All-blank states no charges.
+    if (chosen.any { it.second == null } && chosen.any { it.second != null }) {
+        warnings += "Charges column(s) " +
+            chosen.filter { it.second == null }.joinToString { it.first } +
+            " are blank beside stated charge column(s); charges are " +
+            "unknown (null), not a partial sum - verify in review"
+        return null
+    }
     var sum: BigDecimal? = null
     for ((heading, raw) in chosen) {
         if (raw == null) continue
@@ -1470,6 +1508,362 @@ object UpstoxParser : TabularParser, KnownHeaders {
             warnings = warnings + listOfNotNull(
                 emptyStatusWarning(data, usable.rows, aliases),
             ), skippedRows = skipped,
+        )
+    }
+}
+
+/**
+ * Kotak Neo exchange gate. The recipe marks Exchange "ignore"
+ * (kotak_neo_transaction_statement.toml:11-12), so Chavanni would
+ * read an NFO row as a share trade; Homefolio never imports F&O as
+ * equity (same guard as the segment allowlist above), so a
+ * derivative/commodity/currency exchange is a counted skip.
+ */
+private val KOTAK_NON_EQUITY_EXCHANGES = setOf(
+    "NFO", "BFO", "MCX", "CDS", "NCDEX", "ICEX", "NSE_FO", "BSE_FO",
+    "NSEFO", "BSEFO", "FO", "FUT", "OPT", "FUTURES", "OPTIONS",
+    "DERIVATIVES", "COMMODITY", "COMMODITIES", "CURRENCY", "FOREX",
+    "FX", "NSE_CD", "BSE_CD", "CD", "MCX_SX", "NSE_COM", "BSE_COM",
+)
+
+private fun kotakNonEquityExchange(raw: String?): String? {
+    val value = raw?.trim()?.uppercase()?.replace("&", "")
+        ?.replace(Regex("""[\s\-]+"""), "_")?.ifEmpty { null } ?: return null
+    return value.takeIf { it in KOTAK_NON_EQUITY_EXCHANGES }
+}
+
+/**
+ * Kotak trade date, recipe date_order = "dmy"
+ * (kotak_neo_transaction_statement.toml:13): numeric dates are
+ * day-first and a month-first-looking value (05/20/2025) is refused
+ * as unparseable, never reinterpreted. ISO and month-name dates are
+ * unambiguous and still read.
+ */
+private fun kotakDateCell(raw: String?): Pair<java.time.LocalDate?, String?> {
+    val value = raw?.trim()?.ifEmpty { null } ?: return null to null
+    fun invalid(): Pair<java.time.LocalDate?, String?> =
+        null to "Trade date '${maskPansInText(value).take(30)}' is not a " +
+            "valid DMY (day/month/year) date; needs review"
+    // mapped_columns.py _classify_date_text: ISO year-first stamps
+    // (either separator) are fixed dates; a timezone converts the
+    // moment to its IST calendar date.
+    val iso = Regex(
+        """^(\d{4})[-/](\d{1,2})[-/](\d{1,2})""" +
+            """(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?""" +
+            """\s*(Z|[+-]\d{2}:?\d{2})?)?$""",
+        RegexOption.IGNORE_CASE,
+    ).matchEntire(value)
+    if (iso != null) {
+        val g = iso.groupValues
+        val date = runCatching {
+            java.time.LocalDate.of(g[1].toInt(), g[2].toInt(), g[3].toInt())
+        }.getOrNull() ?: return invalid()
+        val zone = g[7]
+        if (zone.isEmpty() || g[4].isEmpty()) return date to null
+        val offset = if (zone.equals("Z", ignoreCase = true)) {
+            java.time.ZoneOffset.UTC
+        } else {
+            val digits = zone.drop(1).replace(":", "")
+            val sign = if (zone.startsWith("-")) -1 else 1
+            runCatching {
+                java.time.ZoneOffset.ofHoursMinutes(
+                    sign * digits.take(2).toInt(),
+                    sign * digits.drop(2).toInt(),
+                )
+            }.getOrNull() ?: return invalid()
+        }
+        val moment = runCatching {
+            java.time.LocalDateTime.of(
+                date,
+                java.time.LocalTime.of(
+                    g[4].toInt(), g[5].toInt(),
+                    g[6].ifEmpty { "0" }.toInt(),
+                ),
+            ).atOffset(offset)
+        }.getOrNull() ?: return invalid()
+        return moment.atZoneSameInstant(
+            java.time.ZoneId.of("Asia/Kolkata"),
+        ).toLocalDate() to null
+    }
+    val datePart = value.substringBefore('T').substringBefore(' ').trim()
+    val numeric = Regex("""^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2}|\d{4})$""")
+        .matchEntire(datePart)
+    if (numeric != null) {
+        val (day, month, yearRaw) = numeric.destructured
+        // _expand_two_digit_year: 70-99 are 19xx, 00-69 are 20xx.
+        val year = if (yearRaw.length == 2) {
+            val yy = yearRaw.toInt()
+            if (yy >= 70) 1900 + yy else 2000 + yy
+        } else {
+            yearRaw.toInt()
+        }
+        val parsed = runCatching {
+            java.time.LocalDate.of(year, month.toInt(), day.toInt())
+        }.getOrNull()
+        return if (parsed != null) parsed to null else invalid()
+    }
+    // Month-name forms only ("15-Apr-2025"); a bare numeric string in
+    // any other shape is not guessed at. A two-digit year follows
+    // the same 70 pivot (parseDate alone would read 99 as 2099).
+    if (value.any { it.isLetter() }) {
+        val pivoted = Regex("""(?i)([-/ ])(\d{2})$""").replace(value) { m ->
+            val yy = m.groupValues[2].toInt()
+            if (yy >= 70) "${m.groupValues[1]}${1900 + yy}" else m.value
+        }
+        parseDate(pivoted)?.let { return it to null }
+    }
+    return null to "Trade date '${maskPansInText(value).take(30)}' could not " +
+        "be read as a DMY (day/month/year) date; needs review"
+}
+
+/**
+ * Kotak charges three-way reconciliation. The recipe maps Total
+ * Charges -> fees and STT/CTT -> stt separately
+ * (kotak_neo_transaction_statement.toml:11-12) and ignores
+ * GST/Brokerage/Misc.; those three are read only to prove what
+ * Total Charges contains before STT is added on top:
+ *  - Total ~= GST+Brokerage+Misc.      -> Total + STT
+ *  - Total ~= GST+Brokerage+Misc.+STT  -> Total alone (STT already
+ *    inside it; adding it again would double-count), with a warning
+ *  - anything else                     -> unknown (null) + question
+ * No absolutising and no partial sums: a negative, unparseable or
+ * blank cell in any of the five columns makes charges unknown.
+ * First element is false when the five columns are not all present
+ * exactly once, so the caller falls back to [chargesSummed]; a
+ * reconciled unknown is (true, null) with its warning added.
+ */
+private fun kotakCharges(
+    reader: RowReader,
+    row: TabularRow,
+    warnings: MutableList<String>,
+): Pair<Boolean, BigDecimal?> {
+    val columns = listOf(
+        "GST" to "gst", "Brokerage" to "brokerage", "Misc." to "misc",
+        "Total Charges" to "totalcharges", "STT/CTT" to "sttctt",
+    )
+    if (columns.any { reader.columnCount(it.second) != 1 }) {
+        return false to null
+    }
+    val values = mutableMapOf<String, BigDecimal>()
+    val bad = mutableListOf<String>()
+    for ((label, normalized) in columns) {
+        val raw = reader.columnIndex(normalized)
+            ?.let { row.fields.getOrNull(it)?.trim()?.ifEmpty { null } }
+        if (raw == null) {
+            bad += "$label is blank"
+            continue
+        }
+        val value = decimalCell(raw, warnings)
+        when {
+            value == null -> bad += "$label could not be read"
+            value.signum() < 0 -> bad += "$label is negative"
+            else -> values[label] = value
+        }
+    }
+    if (bad.isNotEmpty()) {
+        warnings += "Charges unknown (null), not a partial sum: " +
+            bad.joinToString("; ") +
+            " - verify the charge columns in review"
+        return true to null
+    }
+    val components = values.getValue("GST")
+        .add(values.getValue("Brokerage")).add(values.getValue("Misc."))
+    val total = values.getValue("Total Charges")
+    val stt = values.getValue("STT/CTT")
+    val tolerance = BigDecimal("0.05")
+    return true to when {
+        total.subtract(components).abs() <= tolerance -> total.add(stt)
+        total.subtract(components.add(stt)).abs() <= tolerance -> {
+            warnings += "Total Charges ($total) already includes " +
+                "STT/CTT ($stt): GST+Brokerage+Misc.+STT/CTT = " +
+                "${components.add(stt)}; kept Total Charges alone so " +
+                "STT is not counted twice - verify in review"
+            total
+        }
+        else -> {
+            warnings += "Charges question: Total Charges ($total) " +
+                "matches neither GST+Brokerage+Misc. ($components) " +
+                "nor that plus STT/CTT (${components.add(stt)}); " +
+                "charges are unknown (null), not guessed - answer " +
+                "in review"
+            null
+        }
+    }
+}
+
+/**
+ * Kotak Neo Transaction Statement (CSV), transliterating Chavanni's
+ * bundled `kotak_neo_transaction_statement.toml` recipe
+ * (status community, exact 16 columns, Total Charges = fees with
+ * STT/CTT separate, DMY dates, Buy/Sell words only). Only the exact
+ * recipe auto-routes here; the tolerant alias path below is for a
+ * parser the user forced, never for detection.
+ */
+object KotakNeoParser : TabularParser, KnownHeaders {
+    override val source = SourceKind.KOTAK_NEO
+
+    private val aliases = mapOf(
+        "symbol" to listOf("symbol", "trading symbol", "scrip"),
+        "name" to listOf("security name", "scrip name", "company name", "name"),
+        "isin" to listOf("isin", "isin code"),
+        "type" to listOf("transaction type", "trade type", "buy/sell", "side", "type"),
+        "quantity" to listOf("quantity", "qty", "traded quantity"),
+        "price" to listOf("market rate", "price", "trade price", "rate", "avg price"),
+        "amount" to listOf("total", "trade value", "amount", "value"),
+        "tradeDate" to listOf("trade date", "date", "order date", "execution date"),
+        "tradeId" to listOf("trade id", "trade num", "trade number", "trade no"),
+        "orderId" to listOf("order id", "order number", "order no"),
+        "exchange" to listOf("exchange"),
+        "segment" to listOf("segment", "market segment", "product", "product type"),
+        "orderSource" to listOf("order source"),
+        "status" to listOf("status", "order status", "order state"),
+        "account" to listOf("account", "account number", "client id", "client_id", "ucc"),
+        "tradeTime" to listOf("trade time", "order time"),
+        "charges" to listOf("charges", "misc.", "misc"),
+    )
+
+    override val knownHeaders: Set<String> =
+        aliases.values.flatten().toSet() + CHARGE_COMPONENT_HEADERS + CHARGE_TOTAL_HEADERS +
+            setOf("stt/ctt", "misc.", "misc", "order source", "order time")
+
+    // Exact recipe only: a renamed/reordered Kotak-like export is
+    // not auto-routed here (it reaches the column mapper, or this
+    // parser when the user forces it and the alias path applies).
+    override fun headerConfidence(headers: List<String>): Double =
+        if (KOTAK_NEO_RECIPE.matches(headers)) 1.0 else 0.0
+
+    override fun parse(data: TabularData): ParseResult {
+        requireBrokerHeaders(
+            "Kotak Neo", data.headers, aliases,
+            listOf(
+                "date" to listOf("tradeDate"),
+                "name/ISIN/ticker" to listOf("name", "isin", "symbol"),
+                "quantity" to listOf("quantity"),
+                "price or amount" to listOf("price", "amount"),
+                "type" to listOf("type"),
+            ),
+        )
+        val recipe = KOTAK_NEO_RECIPE.takeIf { it.matches(data.headers) }
+        val usable = usableRows(data, knownHeaders)
+        val extraStatus = ExtraStatusColumns(data, usable.rows, knownHeaders)
+        var skipped = usable.skipped
+        val warnings = (data.warnings + usable.warnings +
+            listOfNotNull(recipe?.let {
+                "Matched exact ordered-heading recipe ${it.id}; " +
+                    "columns read positionally (amount before charges)"
+            })).toMutableList()
+        val transactions = mutableListOf<ParsedTransaction>()
+        for (row in usable.rows) {
+            val rowRecipe = recipe?.takeIf { row.headers == null }
+            val r = RowReader(
+                row.headers ?: data.headers, row, aliases,
+                rowRecipe?.positional() ?: emptyMap(),
+            )
+            if (isNonExecuted(r.get("status")) || extraStatus.leaveOut(row)) {
+                skipped++
+                warnings += "Line ${row.lineNumber}: skipped non-executed order (status: ${maskPansInText(r.get("status").orEmpty())})"
+                continue
+            }
+            if (!isAllowedSegment(r.get("segment"))) {
+                skipped++
+                warnings += "Line ${row.lineNumber}: skipped non-delivery segment row " +
+                    "(${normalizedSegment(r.get("segment"))}); only EQ/MF/delivery rows are imported - F&O needs its own statement"
+                continue
+            }
+            val nonEquityExchange = kotakNonEquityExchange(r.get("exchange"))
+            if (nonEquityExchange != null) {
+                skipped++
+                warnings += "Line ${row.lineNumber}: skipped F&O/non-equity " +
+                    "exchange row ($nonEquityExchange); only equity rows " +
+                    "are imported - F&O needs its own statement"
+                continue
+            }
+            val rowWarnings = row.repairWarnings.toMutableList()
+            val quantitySigned = decimalCell(r.get("quantity"), rowWarnings)
+            val quantity = quantitySigned?.abs()
+            val price = priceValue(r.get("price"), rowWarnings)
+            val amountSigned = decimalCell(r.get("amount"), rowWarnings)
+            // Recipe words are Buy/Sell only
+            // (kotak_neo_transaction_statement.toml:17-19, matched
+            // case-folded as in mapped.py:581-592); any other wording
+            // is needs-review, never mapped by synonym.
+            val typeWord = r.get("type")?.trim()
+                ?.replace(Regex("\\s+"), " ")?.lowercase()
+            val mappedType = when (typeWord) {
+                "buy" -> TxType.BUY
+                "sell" -> TxType.SELL
+                else -> null
+            }
+            if (mappedType == null) {
+                rowWarnings += "Transaction type " +
+                    "'${maskPansInText(r.get("type").orEmpty()).take(40)}' " +
+                    "is not Buy/Sell; needs review"
+            }
+            val (signedType, signWarnings) = applySignConvention(
+                mappedType, r.get("type"), quantitySigned, amountSigned,
+            )
+            rowWarnings += signWarnings
+            val statusQ = statusQuestion(r.get("status")) ?: extraStatus.question(row)
+            statusQ?.let { rowWarnings += it }
+            val type = if (statusQ != null) null else signedType
+            amountMismatchWarning(amountSigned?.abs(), quantity, price)?.let { rowWarnings += it }
+            val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
+            // Total Charges (fees) and STT/CTT (stt) are separate
+            // recipe fields; kotakCharges reconciles them against
+            // GST/Brokerage/Misc. before STT is added. Without all
+            // five columns (forced alias path), chargesSummed reads
+            // the component/total columns that are present.
+            val (kotakReconciled, kotakChargeValue) =
+                kotakCharges(r, row, rowWarnings)
+            val charges = if (kotakReconciled) {
+                kotakChargeValue
+            } else {
+                chargesSummed(r, rowWarnings)
+            }
+            val hash = accountHash("demat", "Kotak Neo", r.get("account"))
+            val (tradeDate, dateWarning) = kotakDateCell(r.get("tradeDate"))
+            dateWarning?.let { rowWarnings += it }
+            val (resolvedQty, resolvedPrice, resolvedAmount) =
+                resolveAmounts(type, amountSigned?.abs(), quantity, price, rowWarnings)
+            transactions += finishRow(
+                ParsedTransaction(
+                    source = source,
+                    sourceRow = row.lineNumber,
+                    externalId = r.get("tradeId") ?: r.get("orderId"),
+                    instrument = InstrumentRef(
+                        isin = isin,
+                        symbol = symbol,
+                        name = r.get("name"),
+                    ),
+                    type = type,
+                    rawType = r.get("type"),
+                    tradeDate = tradeDate,
+                    quantity = resolvedQty,
+                    price = resolvedPrice,
+                    amount = resolvedAmount,
+                    charges = charges,
+                    currency = "INR",
+                    accountMasked = maskAccountRef(r.get("account"))
+                        ?: data.preambleAccountMasked,
+                    panMasked = data.preamblePanMasked,
+                    warnings = rowWarnings,
+                    notes = listOfNotNull(
+                        r.get("exchange")?.let { "Exchange: $it" },
+                        r.get("orderSource")?.let { "Order source: $it" },
+                    ).joinToString("; ").ifEmpty { null },
+                    rawFields = withAccountHash(
+                        rawFieldMap(row.headers ?: data.headers, row), hash,
+                    ),
+                ),
+            )
+        }
+        return ParseResult(
+            source, transactions,
+            panMasked = data.preamblePanMasked,
+            warnings = warnings + listOfNotNull(
+                emptyStatusWarning(data, usable.rows, aliases),
+            ),
+            skippedRows = skipped,
         )
     }
 }

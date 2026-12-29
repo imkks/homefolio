@@ -481,7 +481,7 @@ private fun RealisedLedger(
             Hairline()
             KeyValueRow(
                 label = "Carry-forward loss",
-                supporting = "short-term",
+                supporting = "short-term · up to 8 years",
                 value = tax.carryForwardShortTermLoss.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.LossRose,
             )
@@ -490,9 +490,33 @@ private fun RealisedLedger(
             Hairline()
             KeyValueRow(
                 label = "Carry-forward loss",
-                supporting = "long-term",
+                supporting = "long-term · up to 8 years, " +
+                    "against long-term gains only",
                 value = tax.carryForwardLongTermLoss.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.LossRose,
+            )
+        }
+        val speculativeLoss = tax.carryForwardSpeculativeLoss
+        if (speculativeLoss != null && speculativeLoss.signum() > 0) {
+            Hairline()
+            KeyValueRow(
+                label = "Carry-forward loss",
+                supporting = "speculation · up to 4 years, " +
+                    "against speculation profit only",
+                value = speculativeLoss.moneyText(hidden = amountsHidden),
+                valueColor = HfColors.LossRose,
+            )
+        }
+        if (tax.carryForwardUnknown &&
+            (tax.carryForwardShortTermLoss.signum() > 0 ||
+                tax.carryForwardLongTermLoss.signum() > 0 ||
+                (speculativeLoss?.signum() ?: 0) > 0)
+        ) {
+            Text(
+                text = "A sale this year was left out (unknown cost " +
+                    "or date), so the carry-forward loss may change.",
+                modifier = Modifier.padding(bottom = HfSpace.Md),
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
             )
         }
         if (tax.dividendPeriodTotals.any { it.second.signum() > 0 }) {

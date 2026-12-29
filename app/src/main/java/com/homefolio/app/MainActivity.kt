@@ -438,6 +438,11 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                         StatementImportHost(
                             state = state,
                             onReviewReady = { route = Route.ImportReview },
+                            onManualEntry = {
+                                state.startManually()
+                                route = Route.Main(Tab.Holdings)
+                                routed = true
+                            },
                         ) { launchPicker ->
                             FirstRunScreen(
                                 onExploreSample = {
@@ -515,6 +520,9 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                         Tab.Inbox -> InboxScreen(
                             state = state,
                             onReviewReady = { route = Route.ImportReview },
+                            onManualEntry = {
+                                route = Route.Main(Tab.Holdings)
+                            },
                         )
                         Tab.More -> MoreScreen(
                             state = state,

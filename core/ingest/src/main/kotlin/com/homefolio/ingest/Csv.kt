@@ -29,6 +29,145 @@ import java.nio.charset.StandardCharsets
 
 class CsvException(message: String) : Exception(maskPansInText(message))
 
+/**
+ * Chavanni file_guidance.py `decode_marked_utf8` (98be544): the text
+ * of a file that opens with the UTF-8 BOM, or null when it has none.
+ * A marked file is never read as another encoding; damaged bytes
+ * are refused naming the line instead of garbling names.
+ */
+internal fun decodeMarkedUtf8(bytes: ByteArray): String? {
+    if (bytes.size < 3 ||
+        (bytes[0].toInt() and 0xFF) != 0xEF ||
+        (bytes[1].toInt() and 0xFF) != 0xBB ||
+        (bytes[2].toInt() and 0xFF) != 0xBF
+    ) {
+        return null
+    }
+    val body = bytes.copyOfRange(3, bytes.size)
+    val decoder = StandardCharsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+    return try {
+        decoder.decode(ByteBuffer.wrap(body)).toString()
+    } catch (e: java.nio.charset.CharacterCodingException) {
+        val offset = firstInvalidUtf8Offset(body)
+        // Python: line = len(body[:exc.start + 1].splitlines()).
+        // bytes.splitlines() also breaks on VT, FF, FS, GS, RS and
+        // NEL (0x85), not just CR/LF, and a prefix ending in a
+        // break has no trailing empty line.
+        val upto = if (offset >= 0) offset + 1 else body.size
+        var breaks = 0
+        var i = 0
+        while (i < upto) {
+            val b = body[i].toInt() and 0xFF
+            if (b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C ||
+                b == 0x1C || b == 0x1D || b == 0x1E || b == 0x85
+            ) {
+                breaks++
+                if (b == 0x0D && i + 1 < upto &&
+                    (body[i + 1].toInt() and 0xFF) == 0x0A
+                ) {
+                    i++
+                }
+            }
+            i++
+        }
+        val endsWithBreak = upto > 0 && run {
+            val last = body[upto - 1].toInt() and 0xFF
+            last == 0x0A || last == 0x0D || last == 0x0B ||
+                last == 0x0C || last == 0x1C || last == 0x1D ||
+                last == 0x1E || last == 0x85
+        }
+        val line = if (endsWithBreak) maxOf(breaks, 1) else breaks + 1
+        throw CsvException(
+            "Line $line has a damaged character. The file is marked " +
+                "as UTF-8 text, so Homefolio won't guess at it. " +
+                "Download it again, or correct that line and save it " +
+                "as UTF-8.",
+        )
+    }
+}
+
+/**
+ * Chavanni csv_guard.py `decode_statement_text`: a UTF-8-marked
+ * file is only ever read as UTF-8 (damaged bytes refused by
+ * [decodeMarkedUtf8]); UTF-16 BOMs decode strictly; anything else
+ * is strict UTF-8 with a Windows-1252 fallback, never replacement
+ * characters garbling names. (UTF-16 without a BOM is not sniffed
+ * here: the DPC9/CDSL-CSV routing that calls this already matched
+ * ASCII record markers, which NUL-interleaved text cannot.)
+ */
+internal fun decodeStatementText(bytes: ByteArray, label: String): String {
+    decodeMarkedUtf8(bytes)?.let { return it }
+    val utf16 = when {
+        bytes.size >= 2 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xFE -> StandardCharsets.UTF_16LE
+        bytes.size >= 2 &&
+            (bytes[0].toInt() and 0xFF) == 0xFE &&
+            (bytes[1].toInt() and 0xFF) == 0xFF -> StandardCharsets.UTF_16BE
+        else -> null
+    }
+    if (utf16 != null) {
+        val decoder = utf16.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(
+                ByteBuffer.wrap(bytes, 2, bytes.size - 2),
+            ).toString()
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            throw CsvException(
+                "$label is not valid UTF-16 text. Save the file " +
+                    "as UTF-8 and try again.",
+            )
+        }
+    }
+    val strictUtf8 = StandardCharsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+    return try {
+        strictUtf8.decode(ByteBuffer.wrap(bytes)).toString()
+            .removePrefix("\uFEFF")
+    } catch (e: java.nio.charset.CharacterCodingException) {
+        String(bytes, Charset.forName("windows-1252"))
+    }
+}
+
+/** Offset of the first byte that is not valid UTF-8, or -1. */
+private fun firstInvalidUtf8Offset(bytes: ByteArray): Int {
+    var i = 0
+    while (i < bytes.size) {
+        val b = bytes[i].toInt() and 0xFF
+        val length = when {
+            b < 0x80 -> 1
+            b in 0xC2..0xDF -> 2
+            b in 0xE0..0xEF -> 3
+            b in 0xF0..0xF4 -> 4
+            else -> return i
+        }
+        if (i + length > bytes.size) return i
+        for (j in 1 until length) {
+            val cont = bytes[i + j].toInt() and 0xFF
+            if (cont !in 0x80..0xBF) return i
+        }
+        // Overlong / surrogate / out-of-range second-byte bounds.
+        if (length > 1) {
+            val second = bytes[i + 1].toInt() and 0xFF
+            val bad = when (b) {
+                0xE0 -> second < 0xA0
+                0xED -> second > 0x9F
+                0xF0 -> second < 0x90
+                0xF4 -> second > 0x8F
+                else -> false
+            }
+            if (bad) return i
+        }
+        i += length
+    }
+    return -1
+}
+
 data class CsvRow(
     /** 1-based physical line where the record starts. */
     val lineNumber: Int,
@@ -136,7 +275,7 @@ object CsvParser {
         // bytes under it are an error, not replacement characters.
         when {
             bytes.startsWith(0xEF, 0xBB, 0xBF) -> return Decoded(
-                decodeStrict(bytes, 3, StandardCharsets.UTF_8, "UTF-8"),
+                decodeMarkedUtf8(bytes)!!,
                 "UTF-8", emptyList(),
             )
             bytes.startsWith(0xFF, 0xFE) -> return Decoded(
