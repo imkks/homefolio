@@ -114,4 +114,44 @@ class CasTest {
             CasImportService(extractor, provider).parsePdf(byteArrayOf(1), "cas.pdf")
         }
     }
+
+    @Test
+    fun `cams summary cas parses header and rows with nav date column`() {
+        val text = """
+            Consolidated Account Summary
+            CAMS
+            PAN: $SYNTHETIC_PAN
+            Folio No. ISIN Scheme Name Cost Value Unit Balance NAV Date NAV Market Value
+            12345678 INF204K01UN5 Parag Parikh Flexi Cap Fund Direct Growth 100,000.00 2,000.000 24-Dec-2026 75.0000 150,000.00
+        """.trimIndent()
+        val result = CasTextParsers.parseText(text)
+        assertEquals(SourceKind.CAMS_CAS, result.source)
+        assertEquals(1, result.holdings.size, result.warnings.toString())
+        val h = result.holdings.single()
+        assertEquals("INF204K01UN5", h.instrument.isin)
+        assertEquals("XXXX5678", h.instrument.folioMasked)
+        assertEquals(0, BigDecimal("2000.000").compareTo(h.quantity))
+        assertEquals(0, BigDecimal("75.0000").compareTo(h.price))
+        assertEquals(0, BigDecimal("150000.00").compareTo(h.currentValue))
+        assertEquals(LocalDate.of(2026, 12, 24), h.asOfDate)
+        assertEquals("100000.00", h.rawFields["costValue"])
+        assertFalse(result.toString().contains(SYNTHETIC_PAN), "raw PAN leaked")
+    }
+
+    @Test
+    fun `headerless summary row with embedded nav date reconciles cost units nav value`() {
+        val text = """
+            Consolidated Account Summary
+            CAMS
+            INF204K01UN5 Parag Parikh Flexi Cap Fund 100,000.00 2,000.000 24-Dec-2026 75.0000 150,000.00
+        """.trimIndent()
+        val result = CasTextParsers.parseText(text)
+        assertEquals(1, result.holdings.size, result.warnings.toString())
+        val h = result.holdings.single()
+        assertEquals(0, BigDecimal("2000.000").compareTo(h.quantity))
+        assertEquals(0, BigDecimal("75.0000").compareTo(h.price))
+        assertEquals(0, BigDecimal("150000.00").compareTo(h.currentValue))
+        assertEquals(LocalDate.of(2026, 12, 24), h.asOfDate)
+        assertEquals("100000.00", h.rawFields["costValue"])
+    }
 }
