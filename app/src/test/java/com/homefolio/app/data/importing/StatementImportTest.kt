@@ -21,6 +21,7 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.UUID
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -345,5 +346,93 @@ class StatementImportTest {
         assertEquals("masked:4821", canonicalMaskedRefKey("XXXX-4821"))
         assertEquals("masked:4821", canonicalMaskedRefKey("Folio ••4821"))
         assertEquals("full:12344821", canonicalMaskedRefKey("12344821"))
+    }
+
+    @Test
+    fun `cas parse score penalises balance warnings and rewards port`() {
+        fun result(
+            warnings: List<String>,
+            parserPath: String?,
+        ): ParseResult {
+            val tx = ParsedTransaction(
+                source = SourceKind.CAMS_CAS,
+                instrument = InstrumentRef(isin = "INF204K01UN5"),
+                type = TxType.PURCHASE,
+                tradeDate = LocalDate.of(2023, 4, 1),
+                quantity = BigDecimal("50"),
+                warnings = warnings,
+                rawFields = parserPath?.let {
+                    mapOf("parserPath" to it)
+                } ?: emptyMap(),
+            )
+            return ParseResult(
+                source = SourceKind.CAMS_CAS,
+                transactions = listOf(tx),
+            )
+        }
+        val clean = casParseScore(result(emptyList(), "heuristic-fallback"))
+        val broken = casParseScore(
+            result(
+                listOf(
+                    "Balance check failed: printed 50, computed 100",
+                    "Closing unit balance mismatch for scheme",
+                ),
+                "heuristic-fallback",
+            ),
+        )
+        assertTrue(broken < clean, "broken=$broken clean=$clean")
+        val port = casParseScore(result(emptyList(), "casparser-port"))
+        assertTrue(port > clean, "port=$port clean=$clean")
+        // MF kind seam for alternate-layout routing.
+        assertEquals(
+            MfCasParserKind.CAMS_KFIN_CASPARSER_PORT,
+            mfCasParserKind(SourceKind.CAMS_CAS),
+        )
+        assertEquals(
+            MfCasParserKind.MFCENTRAL_HEURISTIC,
+            mfCasParserKind(SourceKind.MFCENTRAL_CAS),
+        )
+    }
+
+    @Test
+    fun `resolver keeps same masked folio in different amcs apart`() {
+        val person = Person(displayName = "Holder")
+        val data = PortfolioData(people = listOf(person))
+        val resolver = StatementIdentityResolver(data, SourceKind.CAMS_CAS)
+        fun mfTx(amc: String, hash: String) = ParsedTransaction(
+            source = SourceKind.CAMS_CAS,
+            instrument = InstrumentRef(
+                isin = "INF204K01UN5", folioMasked = "XXXX5678",
+            ),
+            panMasked = "XXXXX1234F",
+            rawFields = mapOf(
+                "amc" to amc,
+                "mfIdentityHash" to hash,
+            ),
+        )
+        val alpha = resolver.resolve(
+            mfTx("Alpha Mutual Fund", "aaaa1111bbbb2222"),
+        )
+        val beta = resolver.resolve(
+            mfTx("Beta Mutual Fund", "cccc3333dddd4444"),
+        )
+        assertTrue(alpha != null && beta != null)
+        assertNotEquals(alpha!!.accountId, beta!!.accountId)
+        // Same AMC + identity resolves to the same planned account.
+        val alphaAgain = resolver.resolve(
+            mfTx("Alpha Mutual Fund", "aaaa1111bbbb2222"),
+        )
+        assertEquals(alpha.accountId, alphaAgain?.accountId)
+        assertEquals(2, resolver.plannedAccounts.size)
+        assertTrue(
+            resolver.plannedAccounts.values.all {
+                it.identifierMasked == "XXXX5678" &&
+                    it.label.contains("XXXX5678")
+            },
+        )
+        assertEquals(
+            setOf("Alpha Mutual Fund", "Beta Mutual Fund"),
+            resolver.plannedAccounts.values.map { it.institution }.toSet(),
+        )
     }
 }

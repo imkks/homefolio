@@ -97,6 +97,7 @@ class NestedScrollRegressionTest {
             "SettingsScreen.kt",
             "AppLockGate.kt",
             "MainActivity.kt",
+            "AppShell.kt", // LeftRail column: fillMaxHeight-bounded rail scroll
         )
         val offenders = mainSources()
             .filter { file ->

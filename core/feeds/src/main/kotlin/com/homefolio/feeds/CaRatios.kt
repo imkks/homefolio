@@ -122,4 +122,98 @@ object CaRatios {
             "units (${plainDecimal(reportedUnits)} vs ${plainDecimal(computedUnits)}) — " +
             "matches $actionDesc. Check Corporate Actions on this holding."
     }
+
+    // Strict official NSE purpose parser (ca_ratios.py parse_nse_purpose,
+    // zero silent guessing). Ratios are reduced fraction strings, as the
+    // oracle stores them; no magnitude cap (Fraction has none).
+    private val BONUS_RATIO_RE = Regex(
+        """\bBONUS\s*(\d+)\s*:\s*(\d+)\b""", RegexOption.IGNORE_CASE,
+    )
+    private val FV_SPLIT_RE = Regex(
+        """\b(?:FV\s*SPLT|(?:FACE\s+VALUE\s+SPLIT(?:\s*\(SUB-?DIVISION\))?|SUB[-\s]?DIVISION|""" +
+            """CONSOLIDATION)\b)""" +
+            """.*?(?:FRM|FROM)\s*(?:RS\.?|RE\.?|INR)?\s*(\d+(?:\.\d+)?)\s*/?-?""" +
+            """(?:\s*(?:PER\s+SHARE|EACH))?\s*TO\s*(?:RS\.?|RE\.?|INR)?\s*(\d+(?:\.\d+)?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CONSOLIDATION_RE = Regex(
+        """\bCNSLDATN\s*(?:FRM|FROM)?\s*(?:RS|RE)\.?\s*(\d+(?:\.\d+)?)\s*/?-?""" +
+            """\s*TO\s*(?:RS|RE)\.?\s*(\d+(?:\.\d+)?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    data class ParsedNsePurpose(
+        val splitRatio: Pair<String, String>? = null,
+        val bonusRatio: Pair<String, String>? = null,
+        val unparseable: Boolean = false,
+    )
+
+    private fun reduceRatio(numVal: BigDecimal, denVal: BigDecimal): Pair<String, String>? {
+        if (numVal.signum() <= 0 || denVal.signum() <= 0 ||
+            numVal.compareTo(denVal) == 0
+        ) {
+            return null
+        }
+        val scale = maxOf(numVal.scale(), denVal.scale(), 0)
+        var n = numVal.movePointRight(scale).toBigInteger()
+        var d = denVal.movePointRight(scale).toBigInteger()
+        val gcd = n.gcd(d)
+        n /= gcd
+        d /= gcd
+        return n.toString() to d.toString()
+    }
+
+    /** Strictly parse official split/bonus ratios for [eventCategory]. */
+    fun parseNsePurpose(purpose: String, eventCategory: String): ParsedNsePurpose {
+        val text = purpose.pyCollapseWhitespace()
+        var splitRatio: Pair<String, String>? = null
+        var bonusRatio: Pair<String, String>? = null
+
+        BONUS_RATIO_RE.find(text)?.let { m ->
+            val bNum = BigDecimal(m.groupValues[1])
+            val bDen = BigDecimal(m.groupValues[2])
+            if (bNum.signum() > 0 && bDen.signum() > 0) {
+                // Oracle: Fraction(b_num)/Fraction(b_den), equal kept 1:1.
+                bonusRatio = if (bNum.compareTo(bDen) == 0) {
+                    "1" to "1"
+                } else {
+                    reduceRatio(bNum, bDen)
+                }
+            }
+        }
+        val sm = FV_SPLIT_RE.find(text) ?: CONSOLIDATION_RE.find(text)
+        if (sm != null) {
+            val oldFv = BigDecimal(sm.groupValues[1])
+            val newFv = BigDecimal(sm.groupValues[2])
+            splitRatio = reduceRatio(oldFv, newFv)
+            if (newFv <= oldFv &&
+                Regex("CNSLDATN|CONSOLIDATION", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(text)
+            ) {
+                // A consolidation can't lower the face value; don't guess.
+                splitRatio = null
+            }
+        }
+        return when (eventCategory) {
+            "split_and_bonus" ->
+                if (splitRatio == null || bonusRatio == null) {
+                    ParsedNsePurpose(splitRatio, bonusRatio, unparseable = true)
+                } else {
+                    ParsedNsePurpose(splitRatio, bonusRatio)
+                }
+            "split" ->
+                if (splitRatio == null) {
+                    ParsedNsePurpose(unparseable = true)
+                } else {
+                    ParsedNsePurpose(splitRatio = splitRatio)
+                }
+            "bonus" ->
+                if (bonusRatio == null) {
+                    ParsedNsePurpose(unparseable = true)
+                } else {
+                    ParsedNsePurpose(bonusRatio = bonusRatio)
+                }
+            else -> ParsedNsePurpose(unparseable = true)
+        }
+    }
 }

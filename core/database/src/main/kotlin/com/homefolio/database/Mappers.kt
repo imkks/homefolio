@@ -5,6 +5,7 @@ import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.DataQuality
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.EventMeta
 import com.homefolio.model.Fee
 import com.homefolio.model.Instrument
@@ -151,6 +152,12 @@ fun LedgerEvent.toEntity(importId: java.util.UUID? = null): LedgerEventEntity {
             totalProceeds = totalProceeds?.amount,
             fees = fees?.amount,
         )
+        is DividendReinvest -> base.copy(
+            quantity = quantity,
+            pricePerUnit = pricePerUnit,
+            totalCost = totalCost?.amount,
+            fees = fees?.amount,
+        )
         is Dividend -> base.copy(amount = amount.amount, quantityHeld = quantityHeld)
         is Interest -> base.copy(amount = amount.amount)
         is Split -> base.copy(ratioNumerator = ratioNumerator, ratioDenominator = ratioDenominator)
@@ -206,6 +213,13 @@ fun LedgerEventEntity.toDomain(): LedgerEvent {
             quantity = required(quantity, "quantity"),
             pricePerUnit = pricePerUnit,
             totalProceeds = money(totalProceeds),
+            fees = money(fees),
+        )
+        LedgerEventType.DIVIDEND_REINVEST -> DividendReinvest(
+            meta = meta,
+            quantity = required(quantity, "quantity"),
+            pricePerUnit = pricePerUnit,
+            totalCost = money(totalCost),
             fees = money(fees),
         )
         LedgerEventType.DIVIDEND -> Dividend(
@@ -265,6 +279,7 @@ fun LedgerEventEntity.toDomain(): LedgerEvent {
 private fun typeOf(event: LedgerEvent): LedgerEventType = when (event) {
     is Buy -> LedgerEventType.BUY
     is Sell -> LedgerEventType.SELL
+    is DividendReinvest -> LedgerEventType.DIVIDEND_REINVEST
     is Dividend -> LedgerEventType.DIVIDEND
     is Interest -> LedgerEventType.INTEREST
     is Split -> LedgerEventType.SPLIT
@@ -285,6 +300,7 @@ private fun currencyOf(event: LedgerEvent): String {
     val currencies = when (event) {
         is Buy -> listOfNotNull(event.totalCost, event.fees)
         is Sell -> listOfNotNull(event.totalProceeds, event.fees)
+        is DividendReinvest -> listOfNotNull(event.totalCost, event.fees)
         is Dividend -> listOf(event.amount)
         is Interest -> listOf(event.amount)
         is OpeningLot -> listOfNotNull(event.totalCost)

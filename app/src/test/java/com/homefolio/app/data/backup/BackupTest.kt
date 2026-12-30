@@ -1,6 +1,7 @@
 package com.homefolio.app.data.backup
 
 import com.homefolio.database.AccountEntity
+import com.homefolio.database.ImportCancelledLegEntity
 import com.homefolio.database.ImportEntity
 import com.homefolio.database.ImportItemEntity
 import com.homefolio.database.InstrumentEntity
@@ -20,6 +21,7 @@ import java.util.UUID
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -144,6 +146,24 @@ class BackupTest {
         assertEquals(payload, decoded)
         assertEquals(1, decoded.counts.people)
         assertEquals(4, decoded.counts.events)
+        assertEquals(1, decoded.counts.cancelledLegs)
+        assertTrue(
+            decoded.counts.describe().contains("1 cancelled leg"),
+            decoded.counts.describe(),
+        )
+    }
+
+    @Test
+    fun `old backup without prev close decodes it as unknown`() {
+        val json = BackupPayloadCodec.encode(fixturePayload())
+            .toString(Charsets.UTF_8)
+        assertTrue(json.contains("\"prevClose\":\"129.25\""))
+        val oldJson = json.replace(",\"prevClose\":\"129.25\"", "")
+        val decoded = BackupPayloadCodec.decode(oldJson.toByteArray())
+        assertNull(decoded.prices.single().prevClose)
+        // And the current form preserves it exactly.
+        val current = BackupPayloadCodec.decode(json.toByteArray())
+        assertEquals(BigDecimal("129.25"), current.prices.single().prevClose)
     }
 
     @Test
@@ -296,6 +316,7 @@ class BackupTest {
             prices = emptyList(),
             imports = emptyList(),
             importItems = emptyList(),
+            cancelledLegs = emptyList(),
         )
         val plan = BackupMergePlanner.plan(empty, payload)
         assertEquals(payload.people.size, plan.peopleToInsert.size)
@@ -303,6 +324,9 @@ class BackupTest {
         assertEquals(payload.instruments.size, plan.instrumentsToInsert.size)
         assertEquals(payload.events.size, plan.eventsToInsert.size)
         assertEquals(payload.importItems.size, plan.importItemsToInsert.size)
+        assertEquals(
+            payload.cancelledLegs.size, plan.cancelledLegsToInsert.size,
+        )
         assertEquals(0, plan.duplicateEvents)
         // Reversals insert after their targets.
         val reversalIndex = plan.eventsToInsert.indexOfFirst {
@@ -361,6 +385,128 @@ class BackupTest {
         assertEquals(0, plan.newEvents)
         val item = plan.importItemsToInsert.single()
         assertEquals(existing.events[0].id, item.eventId)
+        assertEquals(ImportItemEntity.DUPLICATE, item.classification)
+    }
+
+    @Test
+    fun `merge inserts cancelled legs missing from existing batch`() {
+        val payload = fixturePayload()
+        // Batch already here (restored before legs were
+        // carried); incoming backup has its leg.
+        val existing = payload.copy(cancelledLegs = emptyList())
+        val plan = BackupMergePlanner.plan(existing, payload)
+        assertEquals(
+            payload.cancelledLegs, plan.cancelledLegsToInsert,
+        )
+        assertFalse(plan.isNoOp)
+        // Re-merge after landing: content dedup makes it a
+        // no-op even under a fresh leg id from another phone.
+        val relanded = payload.copy(
+            cancelledLegs = payload.cancelledLegs.map {
+                it.copy(id = UUID.randomUUID())
+            },
+        )
+        val remerge = BackupMergePlanner.plan(payload, relanded)
+        assertTrue(
+            remerge.cancelledLegsToInsert.isEmpty(),
+            remerge.cancelledLegsToInsert.toString(),
+        )
+        // Two identical legs in one statement are twins, not
+        // duplicates: both land when neither is here.
+        val twins = payload.copy(
+            cancelledLegs = payload.cancelledLegs +
+                payload.cancelledLegs.map {
+                    it.copy(id = UUID.randomUUID())
+                },
+        )
+        val twinPlan = BackupMergePlanner.plan(existing, twins)
+        assertEquals(2, twinPlan.cancelledLegsToInsert.size)
+        // A leg naming an unknown batch never inserts.
+        val orphan = payload.copy(
+            cancelledLegs = payload.cancelledLegs.map {
+                it.copy(
+                    id = UUID.randomUUID(),
+                    importId = UUID.randomUUID(),
+                )
+            },
+        )
+        assertTrue(
+            BackupMergePlanner.plan(existing, orphan)
+                .cancelledLegsToInsert.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `decode refuses wrong-typed cancelled legs and settings`() {
+        // Present-but-wrong-type must not decode as empty/defaults:
+        // dropping cancelled legs resurrects reversed rows, and
+        // defaulting settings can weaken the carried app lock.
+        val json = BackupPayloadCodec.encode(fixturePayload())
+            .toString(Charsets.UTF_8)
+        val legsAsObject = json.replace(
+            Regex(""""cancelledLegs":\[.*?]"""),
+            """"cancelledLegs":{}""",
+        )
+        assertTrue(legsAsObject != json)
+        assertThrows(BackupException::class.java) {
+            BackupPayloadCodec.decode(legsAsObject.toByteArray(Charsets.UTF_8))
+        }
+        val settingsAsList = json.replace(
+            Regex(""""settings":\{[^}]*\}"""),
+            """"settings":[]""",
+        )
+        assertTrue(settingsAsList != json)
+        assertThrows(BackupException::class.java) {
+            BackupPayloadCodec.decode(settingsAsList.toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    @Test
+    fun `merge downgrades item for skipped already-reversed reversal`() {
+        val existing = fixturePayload()
+        val target = existing.events[0]
+        val alreadyReversed = existing.copy(
+            events = existing.events + LedgerEventEntity(
+                id = UUID.randomUUID(),
+                type = LedgerEventType.REVERSAL,
+                accountId = target.accountId,
+                instrumentId = target.instrumentId,
+                personId = target.personId,
+                recordedAt = now,
+                reversalOf = target.id,
+            ),
+        )
+        val incomingReversal = LedgerEventEntity(
+            id = UUID.randomUUID(),
+            type = LedgerEventType.REVERSAL,
+            accountId = target.accountId,
+            instrumentId = target.instrumentId,
+            personId = target.personId,
+            recordedAt = now,
+            reversalOf = target.id,
+        )
+        val newImportId = UUID.randomUUID()
+        val incoming = existing.copy(
+            events = listOf(incomingReversal),
+            prices = emptyList(),
+            imports = listOf(
+                existing.imports.single().copy(id = newImportId),
+            ),
+            importItems = listOf(
+                existing.importItems.single().copy(
+                    id = UUID.randomUUID(),
+                    importId = newImportId,
+                    eventId = incomingReversal.id,
+                ),
+            ),
+            cancelledLegs = emptyList(),
+        )
+        val plan = BackupMergePlanner.plan(alreadyReversed, incoming)
+        assertEquals(0, plan.newEvents)
+        val item = plan.importItemsToInsert.single()
+        // The reversal was already applied here; the item must not
+        // stay NEW pointing at an event that never inserted.
+        assertNull(item.eventId)
         assertEquals(ImportItemEntity.DUPLICATE, item.classification)
     }
 
@@ -490,11 +636,24 @@ class BackupTest {
             dedupKey = buy.dedupKey,
             occurrenceIndex = 0,
         )
+        val cancelledLeg = ImportCancelledLegEntity(
+            id = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+            importId = importId,
+            accountKey = "AMC:hash",
+            instrumentKey = "INF209K01UN8",
+            eventType = "BUY",
+            tradeDate = LocalDate.of(2026, 1, 5),
+            quantity = BigDecimal("10.500"),
+            amount = BigDecimal("1000.13"),
+            folioMasked = "Folio ••4821",
+            panMasked = "ABC****F",
+        )
         val price = PriceEntity(
             instrumentId = instrumentId,
             source = "AMFI_NAV",
             asOf = LocalDate.of(2026, 12, 24),
             price = BigDecimal("131.4567"),
+            prevClose = BigDecimal("129.25"),
             fetchedAt = now,
             feedInstrumentKey = "120503",
         )
@@ -507,6 +666,7 @@ class BackupTest {
             prices = listOf(price),
             imports = listOf(importBatch),
             importItems = listOf(importItem),
+            cancelledLegs = listOf(cancelledLeg),
             settings = BackupSettings(
                 amountsHidden = true,
                 scopeId = personId.toString(),

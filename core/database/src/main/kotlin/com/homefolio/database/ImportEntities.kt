@@ -63,6 +63,16 @@ data class ImportEntity(
     @ColumnInfo(name = "source_kind") val sourceKind: String,
     @ColumnInfo(name = "file_name_sanitised") val fileNameSanitised: String? = null,
     @ColumnInfo(name = "file_hash") val fileHash: String? = null,
+    /**
+     * Ingest parser version that read the file (core:ingest
+     * INGEST_PARSER_VERSION). Already-imported detection keys on
+     * (file_hash, parser_version) exactly as Chavanni keys on
+     * (sha256, parser_version): a parser upgrade may re-read a
+     * file the old parser mishandled. NULL on batches committed
+     * before DB v5 — unknown, never guessed, so they do not
+     * short-circuit a re-import (row dedup still protects).
+     */
+    @ColumnInfo(name = "parser_version") val parserVersion: String? = null,
     /** Masked PAN from the statement, if any. Never a raw PAN. */
     @ColumnInfo(name = "pan_masked") val panMasked: String? = null,
     /** Person the batch was attributed to, when known. NULL = unattributed. */
@@ -161,5 +171,60 @@ data class ImportItemEntity(
         const val CONFLICT = "CONFLICT"
         const val SKIPPED = "SKIPPED"
         val CLASSIFICATIONS = setOf(NEW, DUPLICATE, CONFLICT, SKIPPED)
+    }
+}
+
+/**
+ * One statement-cancelled leg remembered with its import batch
+ * (Chavanni `import_files.summary.$.cancelled`, commit.py
+ * 1715-1723): a folio CAS showing a SIP dishonoured proves the
+ * purchase never settled, and remembering the leg stops an
+ * earlier statement that still shows the purchase from
+ * resurrecting it on re-import (common.py `_cancelled_counts`).
+ *
+ * Rows belong to the batch that committed them: only COMMITTED
+ * batches' legs suppress (undo drops the memory with the batch),
+ * and the suppressed count per dedup key is the most in any one
+ * batch, never the sum. Masked refs and identity hashes only —
+ * never a raw folio or PAN. [quantity]/[amount] are magnitudes
+ * as printed; [eventType] is the oracle TXN_MAP vocabulary
+ * (BUY/SELL/SWITCH_IN/TRANSFER_OUT/...).
+ */
+@Entity(
+    tableName = "import_cancelled_legs",
+    foreignKeys = [
+        ForeignKey(
+            entity = ImportEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["import_id"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+    ],
+    indices = [
+        Index(value = ["import_id"]),
+    ],
+)
+data class ImportCancelledLegEntity(
+    @PrimaryKey @ColumnInfo(name = "id") val id: UUID,
+    @ColumnInfo(name = "import_id") val importId: UUID,
+    /** Chavanni account identity (AMC + folio hash), as parsed. */
+    @ColumnInfo(name = "account_key") val accountKey: String,
+    @ColumnInfo(name = "instrument_key") val instrumentKey: String,
+    @ColumnInfo(name = "event_type") val eventType: String,
+    @ColumnInfo(name = "trade_date") val tradeDate: LocalDate? = null,
+    @ColumnInfo(name = "quantity") val quantity: java.math.BigDecimal,
+    @ColumnInfo(name = "amount") val amount: java.math.BigDecimal,
+    @ColumnInfo(name = "folio_masked") val folioMasked: String? = null,
+    @ColumnInfo(name = "pan_masked") val panMasked: String? = null,
+    @ColumnInfo(name = "mf_identity_hash") val mfIdentityHash: String? = null,
+    @ColumnInfo(name = "holder_identity_hash") val holderIdentityHash: String? = null,
+) {
+    init {
+        require(accountKey.isNotBlank()) { "accountKey must not be blank" }
+        require(instrumentKey.isNotBlank()) { "instrumentKey must not be blank" }
+        require(eventType.isNotBlank()) { "eventType must not be blank" }
+        require(panMasked == null || PanMasking.isMasked(panMasked)) {
+            "pan_masked must be a masked display string; raw PANs are never stored"
+        }
     }
 }

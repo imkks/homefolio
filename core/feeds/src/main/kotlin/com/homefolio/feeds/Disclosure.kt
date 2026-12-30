@@ -1,5 +1,7 @@
 package com.homefolio.feeds
 
+import java.util.Locale
+
 import java.math.BigDecimal
 
 /**
@@ -90,7 +92,7 @@ private fun isinCheckDigitOk(code: String): Boolean {
  * shape alone, as in Chavanni.
  */
 fun validIsin(isin: String?): String? {
-    val code = isin?.trim()?.uppercase().orEmpty()
+    val code = isin?.trim()?.uppercase(Locale.ROOT).orEmpty()
     if (!ISIN_SHAPE.matches(code)) return null
     if (!code.startsWith("IN") && !isinCheckDigitOk(code)) return null
     return code
@@ -206,7 +208,7 @@ fun normalizeDisclosureMonth(raw: String?): String? {
     val year = m.groupValues[1].toInt()
     val month = m.groupValues[2].toInt()
     if (year !in 1990..2100 || month !in 1..12) return null
-    return "%04d-%02d".format(year, month)
+    return String.format(Locale.ROOT, "%04d-%02d", year, month)
 }
 
 /**

@@ -126,6 +126,50 @@ interface InstrumentDao {
     )
     suspend fun updateAmfiCategory(id: UUID, category: String, at: Instant)
 
+    /**
+     * Backfill the AMFI scheme code an ISIN match proved (Chavanni
+     * amfi.py: amfi_code = COALESCE(new, old) — the matched row's code
+     * wins over a stale saved one). Targeted column update, like
+     * [updateAmfiCategory], so a concurrent edit is never reverted.
+     */
+    @Query(
+        "UPDATE instruments SET scheme_code = :schemeCode, updated_at = :at WHERE id = :id",
+    )
+    suspend fun updateSchemeCode(id: UUID, schemeCode: String, at: Instant)
+
+    /**
+     * Backfill an exchange symbol only when none is saved (Chavanni
+     * nse_bhavcopy.py: ticker = COALESCE(ticker, symbol)); a saved
+     * symbol is never overwritten by a bulk-file match. An empty
+     * string is "none saved" too — plain COALESCE(symbol, ...) kept
+     * '' forever, so the backfill silently never landed. The proving
+     * exchange is recorded in the same update, only when the symbol
+     * was actually backfilled.
+     */
+    @Query(
+        "UPDATE instruments SET " +
+            "symbol_exchange = CASE WHEN symbol IS NULL OR symbol = '' " +
+            "THEN :exchange ELSE symbol_exchange END, " +
+            "symbol = CASE WHEN symbol IS NULL OR symbol = '' " +
+            "THEN :symbol ELSE symbol END, " +
+            "updated_at = :at WHERE id = :id",
+    )
+    suspend fun updateSymbolIfMissing(
+        id: UUID,
+        symbol: String,
+        exchange: String?,
+        at: Instant,
+    )
+
+    /**
+     * Delete-data plan ONLY: clear feed-proved symbol provenance
+     * when the price cache (or the instruments themselves) is
+     * wiped, so a surviving instrument row never keeps claiming
+     * an exchange a deleted cache proved.
+     */
+    @Query("UPDATE instruments SET symbol_exchange = NULL")
+    suspend fun clearAllSymbolExchange()
+
     /** Delete-data plan ONLY. Events/prices referencing instruments must go first. */
     @Query("DELETE FROM instruments")
     suspend fun wipeAllInstruments()
@@ -143,10 +187,11 @@ interface PriceDao {
      */
     @Query(
         """
-        INSERT INTO prices (instrument_id, source, as_of, price, fetched_at, feed_instrument_key, currency)
-        VALUES (:instrumentId, :source, :asOf, :price, :fetchedAt, :feedInstrumentKey, :currency)
+        INSERT INTO prices (instrument_id, source, as_of, price, prev_close, fetched_at, feed_instrument_key, currency)
+        VALUES (:instrumentId, :source, :asOf, :price, :prevClose, :fetchedAt, :feedInstrumentKey, :currency)
         ON CONFLICT(instrument_id, source, as_of) DO UPDATE SET
             price = excluded.price,
+            prev_close = excluded.prev_close,
             fetched_at = excluded.fetched_at,
             feed_instrument_key = excluded.feed_instrument_key,
             currency = excluded.currency
@@ -158,6 +203,7 @@ interface PriceDao {
         source: String,
         asOf: LocalDate,
         price: BigDecimal,
+        prevClose: BigDecimal?,
         fetchedAt: Instant,
         feedInstrumentKey: String,
         currency: String,
@@ -182,6 +228,7 @@ suspend fun PriceDao.upsert(price: PriceEntity) = upsert(
     source = price.source,
     asOf = price.asOf,
     price = price.price,
+    prevClose = price.prevClose,
     fetchedAt = price.fetchedAt,
     feedInstrumentKey = price.feedInstrumentKey,
     currency = price.currency,
@@ -198,6 +245,10 @@ interface RequestLogDao {
 
     @Query("SELECT COALESCE(SUM(response_bytes), 0) FROM request_log")
     suspend fun totalResponseBytes(): Long
+
+    /** One-shot newest-first snapshot, for background refresh bookkeeping. */
+    @Query("SELECT * FROM request_log ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    suspend fun recentSnapshot(limit: Int): List<RequestLogEntity>
 
     /**
      * Retention cap (mirrors core:feeds RequestLog maxEntries = 500):
@@ -299,6 +350,48 @@ interface ImportDao {
     @Query("UPDATE imports SET status = 'UNDONE', undone_at = :at WHERE id = :id")
     suspend fun markUndone(id: UUID, at: Instant)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertCancelledLegs(legs: List<ImportCancelledLegEntity>)
+
+    /**
+     * Cancelled legs remembered by COMMITTED folio-CAS batches
+     * (Chavanni `_cancelled_counts` reads only committed
+     * cas_cams/cas_kfintech/cas_mfcentral files): undoing a
+     * batch drops its legs from this set with it.
+     */
+    @Query(
+        """
+        SELECT l.* FROM import_cancelled_legs l
+        JOIN imports i ON i.id = l.import_id
+        WHERE i.status = 'COMMITTED'
+          AND i.source_kind IN ('CAMS_CAS', 'KFINTECH_CAS', 'MFCENTRAL_CAS')
+        ORDER BY i.committed_at ASC, l.id ASC
+        """,
+    )
+    fun observeCommittedCancelledLegs(): Flow<List<ImportCancelledLegEntity>>
+
+    /** One-shot form of [observeCommittedCancelledLegs], for
+     *  the commit transaction's staleness re-check. */
+    @Query(
+        """
+        SELECT l.* FROM import_cancelled_legs l
+        JOIN imports i ON i.id = l.import_id
+        WHERE i.status = 'COMMITTED'
+          AND i.source_kind IN ('CAMS_CAS', 'KFINTECH_CAS', 'MFCENTRAL_CAS')
+        ORDER BY i.committed_at ASC, l.id ASC
+        """,
+    )
+    suspend fun getCommittedCancelledLegsSnapshot():
+        List<ImportCancelledLegEntity>
+
+    /** One-shot snapshot of every remembered leg, for encrypted backup export. */
+    @Query("SELECT * FROM import_cancelled_legs ORDER BY import_id ASC, id ASC")
+    suspend fun getAllCancelledLegsSnapshot(): List<ImportCancelledLegEntity>
+
+    /** Delete-data plan ONLY. Legs reference imports, so wipe legs first. */
+    @Query("DELETE FROM import_cancelled_legs")
+    suspend fun wipeAllCancelledLegs()
+
     /** Delete-data plan ONLY. Items reference imports/events, so wipe items first. */
     @Query("DELETE FROM import_items")
     suspend fun wipeAllImportItems()
@@ -391,3 +484,60 @@ data class ImportProvenanceRow(
     @androidx.room.ColumnInfo(name = "source_kind") val sourceKind: String,
     @androidx.room.ColumnInfo(name = "external_id") val externalId: String?,
 )
+
+/**
+ * Persisted feed bookkeeping (see FeedStateEntity). Key/value rows
+ * written by price refresh in one transaction per pass; a missing
+ * row means empty state, never an error. The app layer also keeps
+ * per-import statement closing-balance snapshots here under its
+ * own key prefix (StatementSnapshotStore): same encrypted store,
+ * same delete-all/restore wipe, no schema change.
+ */
+@Dao
+interface FeedStateDao {
+    @Query("SELECT * FROM feed_state")
+    suspend fun getAllSnapshot(): List<FeedStateEntity>
+
+    @Query("SELECT * FROM feed_state")
+    fun observeAll(): Flow<List<FeedStateEntity>>
+
+    @Query("SELECT * FROM feed_state WHERE key = :key")
+    suspend fun get(key: String): FeedStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(rows: List<FeedStateEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: FeedStateEntity)
+
+    /** Delete-data plan ONLY (consent & settings / price-cache category). */
+    @Query("DELETE FROM feed_state")
+    suspend fun wipeAllFeedState()
+
+    /**
+     * Delete-data plan, price-cache/consent categories only: feed
+     * bookkeeping goes, but rows under [keepPrefix] (statement
+     * snapshots, which describe the ledger, not the price cache)
+     * survive. Holdings/identity deletes and backup restore use
+     * [wipeAllFeedState] instead. substr comparison, not LIKE:
+     * prefixes contain `_`, a LIKE wildcard.
+     */
+    @Query(
+        "DELETE FROM feed_state " +
+            "WHERE substr(key, 1, length(:keepPrefix)) <> :keepPrefix",
+    )
+    suspend fun wipeFeedStateExceptPrefix(keepPrefix: String)
+
+    /**
+     * Ledger-replace paths only (sample load / manual start):
+     * rows under [deletePrefix] (statement snapshots) describe
+     * the replaced ledger and must not outlive it as orphans,
+     * while feed bookkeeping for this device survives.
+     * substr comparison, not LIKE, as above.
+     */
+    @Query(
+        "DELETE FROM feed_state " +
+            "WHERE substr(key, 1, length(:deletePrefix)) = :deletePrefix",
+    )
+    suspend fun wipeFeedStateWithPrefix(deletePrefix: String)
+}

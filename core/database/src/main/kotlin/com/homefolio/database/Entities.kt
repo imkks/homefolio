@@ -89,7 +89,10 @@ data class AccountEntity(
             identifierMasked == null ||
                 identifierMasked.any { it == '•' || it == '*' } ||
                 // maskAccountRef X-mask, incl. short folio refs (X1234).
-                Regex("""^X+.{0,4}$""").matches(identifierMasked),
+                Regex("""^X+.{0,4}$""").matches(identifierMasked) ||
+                // Unidentified-account placeholder (ZERODHA-PRIMARY):
+                // a label, not a number; must round-trip for dedup.
+                Regex("""^[A-Z]+-PRIMARY$""").matches(identifierMasked),
         ) { "identifier_masked must be masked (•, * or XXXX prefix); raw account numbers are never stored" }
     }
 }
@@ -114,6 +117,14 @@ data class InstrumentEntity(
     @ColumnInfo(name = "scheme_code") val schemeCode: String? = null,
     /** Exchange symbol for equity/SGB, e.g. "RELIANCE", "SGBFEB32". */
     @ColumnInfo(name = "symbol") val symbol: String? = null,
+    /**
+     * Which exchange file proved [symbol] on backfill: "NSE" or "BSE".
+     * A BSE-proved symbol must be asked on Yahoo as .BO first, never
+     * assumed .NS (a BSE-only ticker can collide with an unrelated
+     * NSE listing). Null = provenance unknown (user/import supplied,
+     * or backfilled before v4); Yahoo then tries .NS, then .BO.
+     */
+    @ColumnInfo(name = "symbol_exchange") val symbolExchange: String? = null,
     /**
      * AMFI category heading from the NAVAll file (e.g. "Open Ended
      * Schemes(Equity Scheme - Large Cap Fund)"), captured on price
@@ -189,8 +200,9 @@ data class SettingsEntity(
 /**
  * Per-feed-source toggle. [source] is a core:feeds FeedSource name
  * (AMFI_NAV / MFAPI_HISTORY / NSE_BHAVCOPY / YAHOO_CHART). A missing row
- * means "use the source default" (Yahoo off, others on once consent is
- * granted); the app layer owns that defaulting, exactly as
+ * means "use the source default" (bulk files and per-holding
+ * mfapi/Yahoo lookups on once consent is granted; NPS and equity
+ * metadata off); the app layer owns that defaulting, exactly as
  * core:feeds FeedConsent.isEnabled does. Toggling never implies consent.
  */
 @Entity(tableName = "feed_source_toggles")
@@ -201,5 +213,29 @@ data class FeedSourceToggleEntity(
 ) {
     init {
         require(source.isNotBlank()) { "source must not be blank" }
+    }
+}
+
+/**
+ * One persisted feed-bookkeeping row (core:feeds FeedStateKeys):
+ * bhavcopy no-data days, empty-file retry counts, gap-fill cooldown,
+ * lookup attempt times, the one-time consent-trap repair record.
+ * Chavanni keeps the same state in `app_settings`; without it every
+ * refresh re-asks holiday bhavcopies and re-tries empty files
+ * forever. Values are dates/counts/instants and on-device instrument
+ * UUIDs only — nothing here is ever sent anywhere. One app-layer
+ * tenant shares the table under its own key prefix: per-import
+ * statement closing-balance snapshots (ids/dates/quantities/values,
+ * StatementSnapshotStore), kept here because a dedicated table is a
+ * schema migration and amounts must never sit in unencrypted prefs.
+ */
+@Entity(tableName = "feed_state")
+data class FeedStateEntity(
+    @PrimaryKey @ColumnInfo(name = "key") val key: String,
+    @ColumnInfo(name = "value") val value: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: Instant,
+) {
+    init {
+        require(key.isNotBlank()) { "feed_state key must not be blank" }
     }
 }

@@ -30,8 +30,10 @@ import androidx.room.TypeConverters
         RequestLogEntity::class,
         ImportEntity::class,
         ImportItemEntity::class,
+        ImportCancelledLegEntity::class,
         SettingsEntity::class,
         FeedSourceToggleEntity::class,
+        FeedStateEntity::class,
     ],
     version = HomefolioDatabase.VERSION,
     exportSchema = true,
@@ -47,9 +49,10 @@ abstract class HomefolioDatabase : RoomDatabase() {
     abstract fun requestLogDao(): RequestLogDao
     abstract fun importDao(): ImportDao
     abstract fun settingsDao(): SettingsDao
+    abstract fun feedStateDao(): FeedStateDao
 
     companion object {
-        const val VERSION = 2
+        const val VERSION = 6
 
         /**
          * Neutral filename: no PAN, name, or account detail ever appears

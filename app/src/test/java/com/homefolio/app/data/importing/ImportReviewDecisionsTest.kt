@@ -536,7 +536,7 @@ class ImportReviewDecisionsTest {
     }
 
     @Test
-    fun `commit with invalid edit skips that row without failing`() = runBlocking {
+    fun `commit with invalid included edit refuses and inserts nothing`() = runBlocking {
         val person = Person(displayName = "Keshav")
         val account = Account(
             personId = person.id,
@@ -561,20 +561,27 @@ class ImportReviewDecisionsTest {
             tx(quantity = "10", amount = "1000") to Classification.New,
         )
         val batch = imports.preview(preview, resolver)
-        val result = imports.commit(
-            batch.id,
-            ImportCommitOptions(
-                reviewEdits = mapOf(
-                    0 to NeedsReviewEdit(quantityText = "not-a-number"),
-                ),
-            ),
-        )
-        assertEquals(1, result.inserted)
-        assertEquals(1, result.needsReviewSkipped)
-        assertEquals(
-            ReconciliationStatus.UNKNOWN,
-            result.reconciliation!!.status,
-        )
+        // Included + invalid + would-insert: refuse the whole
+        // commit instead of silently committing a partial
+        // statement around the row the user tried to correct.
+        val error = org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalStateException::class.java,
+        ) {
+            kotlinx.coroutines.runBlocking {
+                imports.commit(
+                    batch.id,
+                    ImportCommitOptions(
+                        reviewEdits = mapOf(
+                            0 to NeedsReviewEdit(
+                                quantityText = "not-a-number",
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+        assertTrue("Import blocked" in error.message!!)
+        assertEquals(0, source.current.events.size)
     }
 
     @Test

@@ -57,6 +57,12 @@ data class PriceEntity(
     /** IST date this price belongs to. */
     @ColumnInfo(name = "as_of") val asOf: LocalDate,
     @ColumnInfo(name = "price") val price: BigDecimal,
+    /**
+     * Previous close as printed in the same bhavcopy row (Chavanni
+     * prices.prev_close). Null for NAV sources and rows that carry no
+     * usable previous close — unknown is NULL, never 0.
+     */
+    @ColumnInfo(name = "prev_close") val prevClose: BigDecimal? = null,
     @ColumnInfo(name = "fetched_at") val fetchedAt: Instant,
     /** Scheme code / symbol the price was fetched under. Never a PAN. */
     @ColumnInfo(name = "feed_instrument_key") val feedInstrumentKey: String,
@@ -67,6 +73,10 @@ data class PriceEntity(
         require(feedInstrumentKey.isNotBlank()) { "feedInstrumentKey must not be blank" }
         require(price.signum() > 0) { "price must be positive; missing prices are absent, not zero" }
         requireSaneDecimal(price)
+        require(prevClose == null || prevClose.signum() > 0) {
+            "prevClose must be positive when present; unknown is null, not zero"
+        }
+        prevClose?.let { requireSaneDecimal(it) }
         require(currency.length == 3 && currency.all { it.isUpperCase() }) {
             "currency must be an ISO-4217 alpha code"
         }

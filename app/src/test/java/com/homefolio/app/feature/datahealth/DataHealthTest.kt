@@ -1,6 +1,14 @@
 package com.homefolio.app.feature.datahealth
 
+import com.homefolio.app.data.feeds.SourceMatchStats
 import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.feeds.ConsentState
+import com.homefolio.feeds.FeedConsent
+import com.homefolio.feeds.FeedSource
+import com.homefolio.feeds.RequestLogEntry
+import com.homefolio.feeds.RequestOutcome
+import com.homefolio.feeds.RequestPurpose
+import com.homefolio.feeds.SentIdentifier
 import com.homefolio.app.data.sample.SampleData
 import com.homefolio.ledger.PriceQuote
 import com.homefolio.model.Account
@@ -23,6 +31,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -556,5 +565,54 @@ class DataHealthTest {
         // Item ids are unique, so they are safe as lazy-list keys.
         val ids = report.groups.flatMap { group -> group.items.map { it.id } }
         assertEquals(ids.size, ids.distinct().size)
+    }
+
+    @Test
+    fun `source health rows show last run stats and consent block`() {
+        val log = listOf(
+            RequestLogEntry(
+                timestamp = Instant.parse("2026-12-24T00:00:00Z"),
+                source = FeedSource.AMFI_NAV,
+                purpose = RequestPurpose.LATEST_NAV_BULK,
+                identifiersSent = listOf(SentIdentifier.NoneBulk),
+                responseBytes = 10,
+                outcome = RequestOutcome.NETWORK_ERROR,
+            ),
+            RequestLogEntry(
+                timestamp = Instant.parse("2026-12-25T00:00:00Z"),
+                source = FeedSource.AMFI_NAV,
+                purpose = RequestPurpose.LATEST_NAV_BULK,
+                identifiersSent = listOf(SentIdentifier.NoneBulk),
+                responseBytes = 100,
+                outcome = RequestOutcome.SUCCESS,
+            ),
+        )
+        val blocked = sourceHealthRows(log, FeedConsent())
+        val amfi = blocked.single { it.source == FeedSource.AMFI_NAV }
+        assertEquals(RequestOutcome.SUCCESS, amfi.lastOutcome)
+        assertEquals(SourceBlock.NO_CONSENT, amfi.block)
+        // No pass this session: matched unknown, never zero.
+        assertNull(amfi.matched)
+        // Off-by-default, never attempted: omitted.
+        assertTrue(blocked.none { it.source == FeedSource.NPS_NAV })
+
+        val granted = sourceHealthRows(
+            log,
+            FeedConsent(
+                state = ConsentState.GRANTED,
+                toggles = mapOf(FeedSource.YAHOO_CHART to false),
+            ),
+            lastPassStats = mapOf(
+                FeedSource.AMFI_NAV to SourceMatchStats(3, 1),
+            ),
+        )
+        val amfiGranted = granted.single { it.source == FeedSource.AMFI_NAV }
+        assertNull(amfiGranted.block)
+        assertEquals(3, amfiGranted.matched)
+        assertEquals(1, amfiGranted.unmatched)
+        assertEquals(
+            SourceBlock.SWITCHED_OFF,
+            granted.single { it.source == FeedSource.YAHOO_CHART }.block,
+        )
     }
 }
