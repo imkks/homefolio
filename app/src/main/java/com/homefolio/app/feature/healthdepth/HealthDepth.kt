@@ -1,11 +1,14 @@
 package com.homefolio.app.feature.healthdepth
 
+import java.util.Locale
+
 import com.homefolio.model.Account
 import com.homefolio.model.AccountType
 import com.homefolio.model.AssetClass
 import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.Fee
 import com.homefolio.model.Interest
 import com.homefolio.model.LedgerEvent
@@ -94,6 +97,7 @@ object AccountLabels {
         is Buy -> "Purchase"
         is Sell -> "Sale"
         is OpeningLot -> "Opening lot"
+        is DividendReinvest -> "Dividend reinvested"
         is Dividend -> "Dividend"
         is Interest -> "Interest"
         is Fee -> "Fee / charge"
@@ -130,20 +134,39 @@ object Staleness {
             .replaceFirstChar { it.uppercase() }
 
     /** Days after which a statement source is due again; null = no due date. */
-    fun statementLimitDays(sourceKind: String): Int? = when {
-        sourceKind.startsWith("cas_") -> 35
-        sourceKind in setOf("zerodha_tradebook", "cdsl_dpc9") -> 35
-        sourceKind == "chavanni_csv" -> 90
-        sourceKind.contains("csv", ignoreCase = true) -> 90
-        sourceKind.contains("cas", ignoreCase = true) -> 35
-        sourceKind.contains("broker", ignoreCase = true) -> 35
-        else -> null
-    }
+    fun statementLimitDays(sourceKind: String): Int? =
+        statementLimitDays(sourceKind, FreshnessThresholds.DEFAULTS)
 
-    fun feedLimitDays(feed: String): Int = when (feed) {
-        "sync-nav", "sync-nps-nav" -> 3
-        "sync-bhavcopy", "sync-corporate-actions" -> 4
-        else -> 5
+    /**
+     * Same limits with the user's Settings overrides applied
+     * (category defaults are exactly the values above).
+     */
+    fun statementLimitDays(
+        sourceKind: String,
+        thresholds: FreshnessThresholds,
+    ): Int? = FreshnessThresholds.categoryForSourceKind(sourceKind)
+        ?.let { thresholds.daysFor(it) }
+
+    fun feedLimitDays(feed: String): Int =
+        feedLimitDays(feed, FreshnessThresholds.DEFAULTS)
+
+    /**
+     * Feed limit with overrides; a "no limit" override reads
+     * as the largest representable age so the stale check
+     * simply never fires for that feed.
+     */
+    fun feedLimitDays(
+        feed: String,
+        thresholds: FreshnessThresholds,
+    ): Int {
+        val category = FreshnessThresholds.categoryForFeed(feed)
+        if (category != null) {
+            return thresholds.daysFor(category) ?: Int.MAX_VALUE
+        }
+        return when (feed) {
+            "sync-corporate-actions" -> 4
+            else -> 5
+        }
     }
 
     data class CoverageGap(val start: LocalDate, val end: LocalDate) {
@@ -223,7 +246,7 @@ object CorporateActions {
      * ("split", "bonus", "split_and_bonus", "demerger", …).
      */
     fun parsePurpose(purpose: String, categoryHint: String? = null): ParsedPurpose {
-        val text = purpose.trim().replace(Regex("\\s+"), " ")
+        val text = purpose.trim().replace(Regex("[\\s\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+"), " ")
         if (text.isEmpty()) return ParsedPurpose(notice = NoticeKind.UNPARSEABLE)
         var bonus: Pair<Int, Int>? = null
         BONUS_RE.find(text)?.let { m ->
@@ -246,7 +269,7 @@ object CorporateActions {
                 if (consolidation && newFv <= oldFv) split = null
             }
         }
-        val hint = categoryHint?.trim()?.lowercase()
+        val hint = categoryHint?.trim()?.lowercase(Locale.ROOT)
         return when (hint) {
             "split_and_bonus" ->
                 if (split == null || bonus == null) {
@@ -539,8 +562,8 @@ object ChangeSets {
                 is Op.CorporateAction ->
                     "ca|${op.instrumentId}|${if (op.isBonus) "BONUS" else "SPLIT"}|" +
                         "${op.numerator}:${op.denominator}|${op.exDate}"
-                is Op.Notice -> "notice|${op.kind}|${op.instrumentName.lowercase()}|" +
-                    op.detail.trim().lowercase()
+                is Op.Notice -> "notice|${op.kind}|${op.instrumentName.lowercase(Locale.ROOT)}|" +
+                    op.detail.trim().lowercase(Locale.ROOT)
                 is Op.TransactionEdit -> "edit|${op.eventId}|${op.newQuantity}|" +
                     "${op.newAmount}|${op.newDate}"
                 is Op.TransactionDelete -> "delete|${op.eventId}"
@@ -548,7 +571,7 @@ object ChangeSets {
         }.sorted().joinToString("\n")
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(canonical.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        return digest.joinToString("") { String.format(Locale.ROOT, "%02x", it) }
     }
 
     /**
@@ -645,6 +668,8 @@ object Alerts {
         val concentrationPerPerson: Boolean = false,
         val statementMaxAgeDays: Int? = null,
         val priceMaxAgeDays: Int? = null,
+        /** Settings freshness overrides; per-category, under the two caps above. */
+        val thresholds: FreshnessThresholds = FreshnessThresholds.DEFAULTS,
         val headroomMinInr: BigDecimal = BigDecimal(50_000),
         val headroomWindowStartMmDd: String? = "03-01",
         val headroomWindowEndMmDd: String? = "03-31",
@@ -677,7 +702,7 @@ object Alerts {
             errors += "Window end needs a window start too."
         }
         for ((label, value) in listOf("Window start" to start, "Window end" to end)) {
-            if (value != null && mmDdToFyDate(value, LocalDate.of(2025, 4, 1)) == null) {
+            if (value != null && mmDdToFyDate(value, LocalDate.of(2023, 4, 1)) == null) {
                 errors += "$label must be a real MM-DD date."
             }
         }
@@ -693,14 +718,24 @@ object Alerts {
         return errors
     }
 
-    /** MM-DD inside the FY starting [fyStart] (Apr–Mar), or null if invalid. */
+    /**
+     * MM-DD inside the FY starting [fyStart] (Apr–Mar), or null if
+     * invalid. Oracle `_mmdd_to_fy_date`: 02-29 is valid config and
+     * clamps to 02-28 in a non-leap FY; other impossible days refuse.
+     */
     fun mmDdToFyDate(mmDd: String, fyStart: LocalDate): LocalDate? {
         val match = Regex("""^(\d{2})-(\d{2})$""").matchEntire(mmDd.trim()) ?: return null
         val month = match.groupValues[1].toInt()
-        val day = match.groupValues[2].toInt()
+        var day = match.groupValues[2].toInt()
         if (month !in 1..12) return null
         val year = if (month >= 4) fyStart.year else fyStart.year + 1
-        return runCatching { LocalDate.of(year, month, day) }.getOrNull()
+        val maxDay = LocalDate.of(year, month, 1).lengthOfMonth()
+        if (month == 2 && day == 29 && maxDay == 28) {
+            day = 28
+        } else if (day !in 1..maxDay) {
+            return null
+        }
+        return LocalDate.of(year, month, day)
     }
 
     data class Alert(
@@ -719,6 +754,8 @@ object Alerts {
         val marketValue: BigDecimal?,
         val personId: UUID? = null,
         val personName: String? = null,
+        /** Oracle quality_note "balance may be incomplete". */
+        val balanceIncomplete: Boolean = false,
     )
 
     data class StatementFact(
@@ -747,16 +784,23 @@ object Alerts {
         if (RuleId.STATEMENT_STALE in config.enabled) {
             for (fact in inputs.statements) {
                 val limit = config.statementMaxAgeDays
-                    ?: Staleness.statementLimitDays(fact.sourceKind) ?: continue
+                    ?: Staleness.statementLimitDays(
+                        fact.sourceKind, config.thresholds,
+                    ) ?: continue
                 val label = Staleness.sourceLabel(fact.sourceKind)
                 val latest = fact.latestImportDate
                 val age = latest?.let { ChronoUnit.DAYS.between(it, inputs.today) }
                 if (latest == null || (age != null && age > limit)) {
                     out += Alert(
-                        dedupKey = "statement_stale:${fact.sourceKind}",
+                        dedupKey = "statement_stale:${fact.sourceKind}" +
+                            (latest?.let { ":$it" } ?: ""),
                         ruleId = RuleId.STATEMENT_STALE,
                         severity = config.severity,
-                        title = "Statement due: $label",
+                        title = if (latest == null) {
+                            "Statement import age unknown: $label"
+                        } else {
+                            "Statement older than $limit days: $label"
+                        },
                         body = if (latest == null) {
                             "No $label import is recorded. Import a fresh " +
                                 "statement so holdings can be reconciled."
@@ -767,11 +811,12 @@ object Alerts {
                         figureUnknown = latest == null,
                     )
                 }
-                val gaps = Staleness.coverageGaps(fact.coverage)
-                if (gaps.isNotEmpty()) {
-                    val gap = gaps.maxBy { it.days }
+                // One alert per gap; the dedup key carries both ends
+                // so dismissing one gap never hides a different one.
+                for (gap in Staleness.coverageGaps(fact.coverage)) {
                     out += Alert(
-                        dedupKey = "statement_gap:${fact.sourceKind}:${gap.start}",
+                        dedupKey = "statement_gap:${fact.sourceKind}:" +
+                            "${gap.start}:${gap.end}",
                         ruleId = RuleId.STATEMENT_STALE,
                         severity = config.severity,
                         title = "Statement coverage gap: $label",
@@ -782,16 +827,23 @@ object Alerts {
                 }
             }
         }
-        if (RuleId.PRICE_FEED_STALE in config.enabled) {
+        if (RuleId.PRICE_FEED_STALE in config.enabled &&
+            inputs.holdings.isNotEmpty()
+        ) {
             for ((feed, dataDate) in inputs.feedDataDates) {
-                val limit = config.priceMaxAgeDays ?: Staleness.feedLimitDays(feed)
+                val limit = config.priceMaxAgeDays
+                    ?: Staleness.feedLimitDays(feed, config.thresholds)
                 val age = dataDate?.let { ChronoUnit.DAYS.between(it, inputs.today) }
                 if (dataDate == null || (age != null && age > limit)) {
                     out += Alert(
-                        dedupKey = "price_feed_stale:$feed",
+                        dedupKey = "price_feed_stale:$feed:${dataDate ?: "none"}",
                         ruleId = RuleId.PRICE_FEED_STALE,
                         severity = config.severity,
-                        title = "Price data is old",
+                        title = if (dataDate == null) {
+                            "Price feed data date unknown: $feed"
+                        } else {
+                            "Price feed stale: $feed"
+                        },
                         body = if (dataDate == null) {
                             "No price data date is recorded for $feed."
                         } else {
@@ -807,7 +859,8 @@ object Alerts {
             inputs.pendingCorporateActionReviews > 0
         ) {
             out += Alert(
-                dedupKey = "corporate_action_review:pending",
+                dedupKey = "corporate_action_review:pending:" +
+                    inputs.pendingCorporateActionReviews,
                 ruleId = RuleId.CORPORATE_ACTION_REVIEW,
                 severity = config.severity,
                 title = "Corporate action waiting for review",
@@ -829,13 +882,14 @@ object Alerts {
             val inWindow = windowStart == null ||
                 (!inputs.today.isBefore(windowStart) &&
                     (windowEnd == null || !inputs.today.isAfter(windowEnd)))
-            if (headroom != null && inWindow && headroom >= config.headroomMinInr) {
+            if (headroom != null && inWindow && headroom > config.headroomMinInr) {
                 out += Alert(
-                    dedupKey = "ltcg_112a_headroom:${fyStart.year}",
+                    dedupKey = "ltcg_112a_headroom:${fyStart.year}:gt" +
+                        config.headroomMinInr.stripTrailingZeros().toPlainString(),
                     ruleId = RuleId.LTCG_112A_HEADROOM,
                     severity = config.severity,
                     title = "112A headroom left",
-                    body = "Unused Section 112A headroom is at or above " +
+                    body = "Unused Section 112A headroom is above " +
                         "your threshold. Review harvesting before 31 March.",
                 )
             }
@@ -860,30 +914,74 @@ object Alerts {
             } else {
                 holdings.firstNotNullOfOrNull { it.personName } ?: "this person"
             }
-            val incomplete = holdings.filter { it.marketValue == null }
+            val incomplete = holdings.filter {
+                it.marketValue == null || it.balanceIncomplete
+            }
             if (incomplete.isNotEmpty()) {
-                val names = incomplete.take(3).joinToString(", ") { it.name }
+                val names = incomplete.take(3).joinToString(", ") { it.name } +
+                    if (incomplete.size > 3) {
+                        " and ${incomplete.size - 3} more"
+                    } else {
+                        ""
+                    }
+                val unpriced = incomplete.count { it.marketValue == null }
+                val balanceOnly = incomplete.count {
+                    it.marketValue != null && it.balanceIncomplete
+                }
+                val why = when {
+                    balanceOnly == 0 ->
+                        "have no current price. Refresh prices or " +
+                            "check Data health."
+                    unpriced == 0 ->
+                        "may have an incomplete balance, so their " +
+                            "weights cannot be trusted. Check Data health."
+                    else ->
+                        "have no current price or may have an " +
+                            "incomplete balance. Refresh prices or " +
+                            "check Data health."
+                }
                 out += Alert(
-                    dedupKey = "holding_concentration:$scopeKey:valuation_incomplete",
+                    // Fingerprint the incomplete set: dismissing this
+                    // alert must not hide a newly incomplete holding.
+                    dedupKey = "holding_concentration:$scopeKey:" +
+                        "valuation_incomplete:" +
+                        incomplete.map { it.instrumentId.toString() }
+                            .sorted().joinToString(","),
                     ruleId = RuleId.HOLDING_CONCENTRATION,
                     severity = config.severity,
                     title = "Holding concentration unknown ($scopeLabel)",
                     body = "Portfolio weights cannot be calculated because " +
-                        "${incomplete.size} holding(s) ($names) have no " +
-                        "current price. Refresh prices or check Data health.",
+                        "${incomplete.size} holding(s) ($names) $why",
                     figureUnknown = true,
                 )
                 continue
             }
             val total = holdings.mapNotNull { it.marketValue }
                 .fold(BigDecimal.ZERO, BigDecimal::add)
-            if (total.signum() <= 0) continue
+            if (total.signum() <= 0) {
+                // Oracle: zero/negative total is unknown, not silence.
+                out += Alert(
+                    dedupKey = "holding_concentration:$scopeKey:valuation_incomplete",
+                    ruleId = RuleId.HOLDING_CONCENTRATION,
+                    severity = config.severity,
+                    title = "Holding concentration unknown ($scopeLabel)",
+                    body = "Portfolio weights for $scopeLabel cannot be " +
+                        "calculated because total portfolio value is zero " +
+                        "or negative.",
+                    figureUnknown = true,
+                )
+                continue
+            }
             for (holding in holdings) {
                 val value = holding.marketValue ?: continue
                 if (value.signum() <= 0) continue
+                // Exact compare (oracle Decimal division): rounding
+                // pct to 4dp first could flip a borderline holding.
                 val pct = value.multiply(BigDecimal(100))
-                    .divide(total, 4, RoundingMode.HALF_UP)
-                if (pct > config.concentrationMaxPct) {
+                    .divide(total, 10, RoundingMode.HALF_EVEN)
+                if (value.multiply(BigDecimal(100)) >
+                    config.concentrationMaxPct.multiply(total)
+                ) {
                     out += Alert(
                         dedupKey = "holding_concentration:$scopeKey:" +
                             "inst:${holding.instrumentId}:gt$limitKey",
@@ -891,7 +989,7 @@ object Alerts {
                         severity = config.severity,
                         title = "Holding above $limitKey% limit: ${holding.name}",
                         body = "${holding.name} is " +
-                            "${pct.setScale(1, RoundingMode.HALF_UP)}% of " +
+                            "${pct.setScale(1, RoundingMode.HALF_EVEN).toPlainString()}% of " +
                             "$scopeLabel, above your $limitKey% threshold.",
                     )
                 }
@@ -917,11 +1015,13 @@ object Alerts {
 // ----------------------------------------------------------- reconciliation
 
 /**
- * Chavanni `compute_reconcile` core, offline: latest statement closing
- * balance vs ledger units, per account, with demat/broker rows grouped by
+ * Chavanni `compute_reconcile` core, offline: statement closing
+ * balances vs ledger units, per account, with demat/broker rows grouped by
  * person so the same shares cannot look right twice. Status is match /
  * mismatch / can't compare — different statement dates are never summed
- * silently.
+ * silently. Several dates for one holding are each checked on their
+ * own date (see [Reconcile.compute]); only an exact repeat of
+ * account + instrument + date replaces the earlier balance.
  */
 object Reconcile {
 
@@ -972,11 +1072,15 @@ object Reconcile {
         computedUnitsAt: (accountId: UUID, instrumentId: UUID, asOf: LocalDate) -> BigDecimal,
         corporateActions: List<LedgerEvent> = emptyList(),
     ): List<Row> {
-        // Latest balance per (account, instrument).
-        val latest = balances.groupBy { it.accountId to it.instrumentId }
-            .values.map { group -> group.maxBy { it.asOf } }
+        // Multi-date support: every statement date is its own check,
+        // computed against the ledger on that date. Only an exact
+        // repeat (same account, instrument and date) dedupes, last
+        // one winning — older dates are never silently dropped.
+        val deduped = balances
+            .groupBy { Triple(it.accountId, it.instrumentId, it.asOf) }
+            .values.map { it.last() }
         // Demat accounts group by (person, instrument); folios stand alone.
-        val groups = latest.groupBy { balance ->
+        val baseGroups = deduped.groupBy { balance ->
             val account = accountsById[balance.accountId]
             if (account?.type == AccountType.DEMAT) {
                 "pan:${account.personId}:${balance.instrumentId}"
@@ -984,7 +1088,37 @@ object Reconcile {
                 "account:${balance.accountId}:${balance.instrumentId}"
             }
         }
-        return groups.values.map { group ->
+        // Split each base group into checkable rows: one row per date.
+        // A demat (person) total is only summed on a date every
+        // account in the group has a statement for; balances on
+        // dates the other accounts do not share cannot be totalled
+        // for the person, so they form one can't-compare row
+        // instead of a partial total that looks complete.
+        val checkGroups = mutableListOf<Pair<List<StatementBalance>, Boolean>>()
+        for (base in baseGroups.values) {
+            val accountIds = base.map { it.accountId }.distinct()
+            if (accountIds.size == 1) {
+                base.groupBy { it.asOf }.values.forEach { sameDate ->
+                    checkGroups += sameDate to false
+                }
+            } else {
+                val byDate = base.groupBy { it.asOf }
+                val commonDates = byDate.filterValues { sameDate ->
+                    sameDate.map { it.accountId }.distinct().size ==
+                        accountIds.size
+                }.keys
+                byDate.forEach { (date, sameDate) ->
+                    if (date in commonDates) {
+                        checkGroups += sameDate to false
+                    }
+                }
+                val leftover = base.filter { it.asOf !in commonDates }
+                if (leftover.isNotEmpty()) {
+                    checkGroups += leftover to true
+                }
+            }
+        }
+        return checkGroups.map { (group, cantCompare) ->
             val first = group.first()
             val account = accountsById[first.accountId]
             val isDematGroup = account?.type == AccountType.DEMAT
@@ -1006,11 +1140,13 @@ object Reconcile {
             val computed = breakdown.fold(BigDecimal.ZERO) { acc, p -> acc + p.computedUnits }
             val diff = computed.subtract(reported)
             val (status, note) = when {
-                dates.size > 1 -> Status.CANT_COMPARE to
-                    "Statements are from different dates " +
+                cantCompare || dates.size > 1 -> Status.CANT_COMPARE to
+                    "Statements for this holding are not all from " +
+                    "the same date " +
                     "(${dates.sorted().joinToString(", ")}), so their " +
-                    "balances are not added up. Import statements for the " +
-                    "same date to compare."
+                    "balances are not added up across accounts or " +
+                    "dates. Add a statement for every account on " +
+                    "the same date to compare the total."
                 diff.abs() <= TOLERANCE -> Status.MATCH to
                     "Ledger units match the statement closing balance."
                 diff.signum() > 0 -> Status.MISMATCH to
@@ -1040,7 +1176,9 @@ object Reconcile {
             )
         }.sortedWith(
             compareBy<Row> { it.status == Status.MATCH }
-                .thenBy { it.instrumentName.lowercase() },
+                .thenBy { it.instrumentName.lowercase(Locale.ROOT) }
+                // Same holding checked on several dates: latest first.
+                .thenByDescending { it.asOf },
         )
     }
 
@@ -1094,6 +1232,11 @@ object Reconcile {
         val instrumentName: String,
         val units: BigDecimal,
         val accountLabels: List<String>,
+        /** The two accounts involved, so callers can name the
+         *  exact holding lines instead of every line with this
+         *  instrument. */
+        val accountIds: List<UUID> = emptyList(),
+        val personId: UUID? = null,
     )
 
     /**
@@ -1121,14 +1264,15 @@ object Reconcile {
         fun hasPurchases(accountId: UUID, instrumentId: UUID): Boolean =
             effective.any {
                 it.meta.accountId == accountId &&
-                    it.meta.instrumentId == instrumentId && it is Buy
+                    it.meta.instrumentId == instrumentId &&
+                        (it is Buy || it is DividendReinvest)
             }
         val out = mutableListOf<DoubleCount>()
         val byInstrumentPerson = holdings.groupBy { (accountId, instrumentId, _) ->
             instrumentId to accountsById[accountId]?.personId
         }
         for ((key, rows) in byInstrumentPerson) {
-            val (instrumentId, _) = key
+            val (instrumentId, personId) = key
             for (i in rows.indices) {
                 for (j in i + 1 until rows.size) {
                     val (accountA, _, qtyA) = rows[i]
@@ -1149,11 +1293,13 @@ object Reconcile {
                             accountsById[accountA]?.label,
                             accountsById[accountB]?.label,
                         ),
+                        accountIds = listOf(accountA, accountB),
+                        personId = personId,
                     )
                 }
             }
         }
-        return out.distinctBy { it.instrumentId to it.units }
+        return out.distinctBy { Triple(it.instrumentId, it.units, it.accountIds.toSet()) }
     }
 }
 
@@ -1180,15 +1326,15 @@ object InstrumentDepth {
     }
 
     fun normalizeNpsTier(raw: String?): String? =
-        when (raw?.trim()?.uppercase()?.replace('-', ' ')?.replace('_', ' ')
-            ?.replace(Regex("\\s+"), " ")) {
+        when (raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', ' ')?.replace('_', ' ')
+            ?.replace(Regex("[\\s\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+"), " ")) {
             "I", "1", "TIER I", "TIER 1", "TIER1", "T1" -> "I"
             "II", "2", "TIER II", "TIER 2", "TIER2", "T2" -> "II"
             else -> null
         }
 
     fun normalizeNpsAssetClass(raw: String?): String? {
-        var text = raw?.trim()?.uppercase()?.ifBlank { null } ?: return null
+        var text = raw?.trim()?.uppercase(Locale.ROOT)?.ifBlank { null } ?: return null
         if (text.startsWith("SCHEME ")) text = text.removePrefix("SCHEME ").trim()
         return text.takeIf { it in NPS_ASSET_CLASSES }
     }
@@ -1203,12 +1349,12 @@ object InstrumentDepth {
         assetClass: String?,
         tier: String?,
     ): Pair<NpsDetails?, String?> {
-        val code = schemeCode?.trim()?.uppercase().orEmpty()
+        val code = schemeCode?.trim()?.uppercase(Locale.ROOT).orEmpty()
         if (!SCHEME_CODE_RE.matches(code)) {
             return null to "NPS scheme code must be 2–32 letters, digits, " +
                 "dots, dashes or underscores."
         }
-        val mgr = manager?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
+        val mgr = manager?.trim()?.replace(Regex("[\\s\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+"), " ").orEmpty()
         if (mgr.isEmpty()) return null to "The NPS pension fund manager is required."
         if (mgr.length > 120) return null to "The manager name is too long (max 120)."
         if (mgr.any { it.isISOControl() }) {
@@ -1227,7 +1373,7 @@ object InstrumentDepth {
 
     /** PRAN is masked like a PAN; the raw value is never kept. */
     fun maskPran(raw: String?): String? {
-        val text = raw?.trim()?.uppercase()?.replace(" ", "")?.ifBlank { null }
+        val text = raw?.trim()?.uppercase(Locale.ROOT)?.replace(" ", "")?.ifBlank { null }
             ?: return null
         if (!PRAN_RE.matches(text) || text.none { it.isDigit() }) return null
         return "••••••••" + text.takeLast(4)
@@ -1271,7 +1417,7 @@ object InstrumentDepth {
         maturityText: String?,
         openingDate: LocalDate?,
     ): Pair<FdTerms?, String?> {
-        val ref = reference?.filter { !it.isWhitespace() }?.uppercase().orEmpty()
+        val ref = reference?.filter { !it.isWhitespace() }?.uppercase(Locale.ROOT).orEmpty()
         if (ref.isNotEmpty() &&
             !Regex("^(?=.{1,64}$)(?=.*[A-Z0-9])[A-Z0-9/.-]+$").matches(ref)
         ) {
@@ -1295,7 +1441,7 @@ object InstrumentDepth {
         val maturityRaw = maturityText?.trim().orEmpty()
         if (maturityRaw.isNotEmpty()) {
             maturity = runCatching { LocalDate.parse(maturityRaw) }.getOrNull()
-                ?.takeIf { it.toString() == maturityRaw }
+                ?.takeIf { it.year >= 1 && it.toString() == maturityRaw }
                 ?: return null to "Enter the maturity date in YYYY-MM-DD format."
             if (openingDate != null && maturity.isBefore(openingDate)) {
                 return null to "Maturity date ($maturity) cannot be earlier " +
@@ -1525,7 +1671,7 @@ object PeopleDepth {
     )
 
     private fun nameTokens(name: String): Set<String> =
-        name.lowercase().split(Regex("[^a-z]+")).filter { it.length > 2 }.toSet()
+        name.lowercase(Locale.ROOT).split(Regex("[^\\p{L}]+")).filter { it.length > 2 }.toSet()
 
     /**
      * Suggestions only, never an automatic merge: same masked PAN with a
@@ -1537,7 +1683,7 @@ object PeopleDepth {
     fun suggestions(people: List<Person>, accounts: List<Account>): List<PeopleSuggestion> {
         val out = mutableListOf<PeopleSuggestion>()
         val byMask = people.filter { !it.panMasked.isNullOrBlank() }
-            .groupBy { it.panMasked!!.uppercase() }
+            .groupBy { it.panMasked!!.uppercase(Locale.ROOT) }
         for ((mask, group) in byMask) {
             if (group.size < 2) continue
             for (i in group.indices) {
@@ -1571,7 +1717,7 @@ object PeopleDepth {
         }
         val byIdentifier = accounts
             .filter { !it.identifierMasked.isNullOrBlank() }
-            .groupBy { it.identifierMasked!!.uppercase() }
+            .groupBy { it.identifierMasked!!.uppercase(Locale.ROOT) }
         for ((identifier, group) in byIdentifier) {
             val owners = group.map { it.personId }.distinct()
             if (owners.size < 2) continue

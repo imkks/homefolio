@@ -6,6 +6,8 @@ import com.homefolio.app.data.importing.RowConflictChoice
 import com.homefolio.app.data.importing.ReconciliationSummary
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.importing.ledgerQuantities
+import com.homefolio.app.data.importing.ledgerQuantitiesByAccount
+import com.homefolio.app.data.importing.unexplainedOpeningRemainder
 import com.homefolio.app.data.importing.needsReviewRows
 import com.homefolio.app.data.importing.planImportRows
 import com.homefolio.app.data.importing.reconcileStatement
@@ -22,19 +24,32 @@ import com.homefolio.app.data.repository.ImportCommitOptions
 import com.homefolio.app.data.repository.ImportCommitResult
 import com.homefolio.app.data.repository.ImportRepository
 import com.homefolio.database.HomefolioDatabase
+import com.homefolio.database.ImportCancelledLegEntity
 import com.homefolio.database.ImportEntity
 import com.homefolio.database.ImportItemEntity
 import com.homefolio.database.ImportStatus
 import com.homefolio.database.LedgerEventType
 import com.homefolio.database.toDomain
 import com.homefolio.database.toEntity
+import com.homefolio.ingest.CancelledLeg
+import com.homefolio.ingest.CancelledLegMemory
 import com.homefolio.ingest.Classification
+import com.homefolio.ledger.ProjectionContext
 import com.homefolio.ingest.ImportPreview
+import com.homefolio.ingest.staleCancelledMemoryRows
 import com.homefolio.ingest.SourceKind
 import com.homefolio.model.BusinessDates
 import com.homefolio.model.EventMeta
+import com.homefolio.model.Buy
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.EventSource
+import com.homefolio.model.LedgerEvent
+import com.homefolio.model.OpeningLot
+import com.homefolio.model.Sell
+import com.homefolio.model.TransferIn
+import com.homefolio.model.TransferOut
 import com.homefolio.model.Reversal
+import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
@@ -72,6 +87,13 @@ class RoomImportRepository(
         val resolver: ImportIdentityResolver,
     )
 
+    /** Thrown inside the commit transaction when the file
+     *  hash re-check finds the file already committed;
+     *  rolling back is the point — nothing was written. */
+    private class AlreadyImportedSignal(
+        val existing: ImportEntity,
+    ) : Exception()
+
     // LinkedHashMap: insertion order for oldest-first eviction.
     private val pending = LinkedHashMap<UUID, PendingBatch>()
     private val mutex = Mutex()
@@ -98,7 +120,34 @@ class RoomImportRepository(
                     skippedRows = entity.skippedRows,
                     panMasked = entity.panMasked,
                     fileHash = entity.fileHash,
+                    parserVersion = entity.parserVersion,
                     undoneAt = entity.undoneAt,
+                    periodStart = entity.periodStart,
+                    periodEnd = entity.periodEnd,
+                )
+            }
+        }
+
+    override fun observeCancelledLegMemory():
+        Flow<List<CancelledLegMemory>> =
+        db.importDao().observeCommittedCancelledLegs().map { legs ->
+            legs.groupBy { it.importId }.map { (importId, rows) ->
+                CancelledLegMemory(
+                    importId = importId.toString(),
+                    legs = rows.map { row ->
+                        CancelledLeg(
+                            accountKey = row.accountKey,
+                            instrumentKey = row.instrumentKey,
+                            eventType = row.eventType,
+                            tradeDate = row.tradeDate,
+                            quantity = row.quantity,
+                            amount = row.amount,
+                            folioMasked = row.folioMasked,
+                            panMasked = row.panMasked,
+                            mfIdentityHash = row.mfIdentityHash,
+                            holderIdentityHash = row.holderIdentityHash,
+                        )
+                    },
                 )
             }
         }
@@ -106,7 +155,11 @@ class RoomImportRepository(
     override suspend fun preview(
         preview: ImportPreview,
         resolver: ImportIdentityResolver,
-    ): ImportBatch = mutex.withLock {
+    ): ImportBatch = kotlinx.coroutines.withContext(
+        // needsReviewRows maps every row: CPU, off Main.
+        kotlinx.coroutines.Dispatchers.Default,
+    ) {
+        mutex.withLock {
         val needsReviewCount = needsReviewRows(preview, resolver).size
         val batch = ImportBatch(
             id = UUID.randomUUID(),
@@ -120,6 +173,8 @@ class RoomImportRepository(
             needsReviewCount = needsReviewCount,
             skippedRows = preview.skippedRows,
             panMasked = displayMaskedPan(preview.panMasked),
+            fileHash = preview.fileHash,
+            parserVersion = preview.parserVersion,
         )
         pending[batch.id] = PendingBatch(batch, preview, resolver)
         // Bound retained previews: each holds a full parsed statement
@@ -130,17 +185,28 @@ class RoomImportRepository(
             pending.remove(pending.keys.first())
         }
         batch
+        }
     }
 
     override suspend fun commit(
         batchId: UUID,
         options: ImportCommitOptions,
     ): ImportCommitResult =
-        // Serialise the whole commit: previously only the pending-map
-        // read was locked, so two concurrent commits of the same batch
-        // both passed the PREVIEW check and the second died on the
-        // import PK inside its transaction.
-        mutex.withLock { commitLocked(batchId, options) }
+        // CPU work (plan, per-row mapping, reconciliation) runs
+        // on Default, never the caller's thread: the holder
+        // calls from viewModelScope (Main), and only the Room
+        // transaction itself switched executors — a large CAS
+        // froze the UI on Add (ANR "kill app or wait").
+        kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.Default,
+        ) {
+            // Serialise the whole commit: previously only the
+            // pending-map read was locked, so two concurrent
+            // commits of the same batch both passed the PREVIEW
+            // check and the second died on the import PK inside
+            // its transaction.
+            mutex.withLock { commitLocked(batchId, options) }
+        }
 
     private suspend fun commitLocked(
         batchId: UUID,
@@ -153,6 +219,57 @@ class RoomImportRepository(
         }
         val preview = entry.preview
         val now = clock()
+
+        if (preview.alreadyImported) {
+            // Chavanni commit.py:724-732: the exact file (hash +
+            // parser version) is already committed; return the
+            // original batch with nothing inserted, no new batch
+            // row, no cancelled-leg removals re-applied.
+            val existing = db.importDao().getAllSnapshot()
+                .firstOrNull {
+                    it.status == ImportStatus.COMMITTED &&
+                        it.fileHash != null &&
+                        it.fileHash.equals(
+                            preview.fileHash, ignoreCase = true,
+                        ) &&
+                        it.parserVersion == preview.parserVersion
+                }
+            // The original may have been undone since the
+            // preview; then this preview's duplicate
+            // classifications are stale and committing it as
+            // already-imported would silently add nothing.
+            val original = checkNotNull(existing) {
+                "This file is no longer imported; preview it " +
+                    "again before committing."
+            }
+            pending.remove(batchId)
+            return ImportCommitResult(
+                batch = original.let { entity ->
+                    ImportBatch(
+                        id = entity.id,
+                        source = runCatching {
+                            SourceKind.valueOf(entity.sourceKind)
+                        }.getOrDefault(SourceKind.UNKNOWN),
+                        fileName = entity.fileNameSanitised,
+                        createdAt = entity.committedAt,
+                        status = ImportBatchStatus.COMMITTED,
+                        newCount = entity.newCount,
+                        duplicateCount = entity.duplicateCount,
+                        conflictCount = entity.conflictCount,
+                        needsReviewCount = 0,
+                        skippedRows = entity.skippedRows,
+                        panMasked = entity.panMasked,
+                        fileHash = entity.fileHash,
+                        parserVersion = entity.parserVersion,
+                    )
+                },
+                inserted = 0,
+                duplicatesSkipped = preview.duplicateCount,
+                conflictsSkipped = preview.conflictCount,
+                needsReviewSkipped = 0,
+                alreadyImported = true,
+            )
+        }
 
         // Per-row review decisions: conflicts insert only on an
         // explicit keep-both/replace choice for that row; excluded
@@ -175,11 +292,14 @@ class RoomImportRepository(
         check(plan.blockers.isEmpty()) {
             "Import blocked: " + plan.blockers.joinToString(" ")
         }
-        // Effective row per index: a valid included edit replaces the
-        // statement row. An invalid edit is counted and skipped here
-        // too (the UI blocks commit first; this is the safety net, so
-        // malformed text can never reach the ledger or crash commit).
+        // Effective row per index: a valid included edit replaces
+        // the statement row. An invalid included edit on a row
+        // that would insert REFUSES the whole commit: silently
+        // skipping it committed a partial statement the user
+        // thought they had corrected. (The UI blocks first;
+        // this is the repository safety net.)
         var invalidEdits = 0
+        val invalidInsertRows = mutableListOf<String>()
         val effectiveByIndex = preview.transactions.associate { row ->
             val edit = options.reviewEdits[row.index]
             val tx = if (edit != null && edit.included) {
@@ -188,6 +308,10 @@ class RoomImportRepository(
                     validation.transaction!!
                 } else {
                     invalidEdits++
+                    if (row.index in plan.insertIndexes) {
+                        invalidInsertRows += "Row ${row.index}: " +
+                            validation.errors.joinToString(" ")
+                    }
                     null
                 }
             } else {
@@ -197,6 +321,10 @@ class RoomImportRepository(
                 plan.quantityOverrides[row.index]?.let { q -> t.copy(quantity = q) } ?: t
             }
             row.index to overridden
+        }
+        check(invalidInsertRows.isEmpty()) {
+            "Import blocked: fix or exclude the edited row(s). " +
+                invalidInsertRows.joinToString(" ")
         }
         val mappedByIndex = mutableMapOf<Int, MappingResult>()
         val seenFingerprints = mutableMapOf<String, Int>()
@@ -217,51 +345,178 @@ class RoomImportRepository(
             }
         }
 
-        // Holdings snapshots become opening lots only for instruments
-        // with no transactions in this statement (otherwise the
-        // transactions already explain the position; importing both
-        // would double-count).
-        // Suppression by INSERTED transactions only (decided inside
-        // the transaction below): a dedup-ignored / needs-review /
-        // excluded transaction must not suppress the opening lot that
-        // explains the position.
-        val mappedInstrumentKeys = mappedByIndex.entries
-            .filter { it.value is MappingResult.Mapped }
-            .mapNotNull { (index, _) ->
-                preview.transactions.firstOrNull { it.index == index }
-                    ?.transaction?.instrument?.identityKey()
-            }.toSet()
-        val statementResolver = entry.resolver as? StatementIdentityResolver
-        // Holdings that cannot become opening lots (unmatched
-        // account/instrument, unknown or zero quantity) are counted
-        // as skipped, never silently dropped: the preview promised
-        // them in its add count. Occurrence index distinguishes
-        // identical holdings in different folios, whose dedup keys
-        // would otherwise collide and lose all but the first.
-        val holdingCandidates = preview.holdings
-            .filter {
-                it.rawFields["openingLot"] == "true" ||
-                    it.instrument.identityKey() !in mappedInstrumentKeys
+        // An included edit that still maps to NeedsReview is
+        // invalid for insertion: refuse rather than commit
+        // around a row the user explicitly included.
+        val stillNeedsReview = mappedByIndex.entries
+            .filter { (index, mapped) ->
+                mapped is MappingResult.NeedsReview &&
+                    options.reviewEdits[index]?.included == true
             }
+            .map { it.key }
+        check(stillNeedsReview.isEmpty()) {
+            "Import blocked: edited row(s) " +
+                stillNeedsReview.joinToString() +
+                " still need review. Fix or exclude them."
+        }
+
+        // Holding consumption, folio-scoped (account+instrument,
+        // never instrument alone: the same ISIN in two folios
+        // must not explain each other):
+        // - closing snapshots (openingLot=false) are reconcile
+        //   only, non-committable;
+        // - snapshot-reconcile holdings are consumed into an
+        //   unexplained-remainder opening lot (cost unknown):
+        //   detailed opening units enter the ledger exactly
+        //   once, and a re-import whose existing quantity
+        //   already reaches closing adds nothing;
+        // - explicit opening lots (summary/MFCentral/depository)
+        //   likewise add only the unexplained remainder.
+        val statementResolver = entry.resolver as? StatementIdentityResolver
+        val existingEvents = db.ledgerEventDao().getAll()
+            .mapNotNull { runCatching { it.toDomain() }.getOrNull() }
+        val existingByScope = ledgerQuantitiesByAccount(existingEvents)
+            .toMutableMap()
+        // Rows this commit reverses (replace/cancelled) leave
+        // the effective existing quantity.
+        val reversedIds = plan.replaceExistingIds.values.toSet() +
+            plan.cancelledExistingIds
+        for (event in existingEvents) {
+            if (event.id !in reversedIds) continue
+            val signed = when (event) {
+                is Buy -> event.quantity
+                is DividendReinvest -> event.quantity
+                is TransferIn -> event.quantity
+                is OpeningLot -> event.quantity
+                is Sell -> event.quantity.negate()
+                is TransferOut -> event.quantity.negate()
+                else -> BigDecimal.ZERO
+            }
+            val scope = event.meta.accountId to event.meta.instrumentId
+            existingByScope[scope] =
+                (existingByScope[scope] ?: BigDecimal.ZERO).subtract(signed)
+        }
+        // Net quantity this statement inserts, per folio scope.
+        val insertedNetByScope = mutableMapOf<Pair<UUID, UUID>, BigDecimal>()
+        for ((index, mapped) in mappedByIndex) {
+            val event = (mapped as? MappingResult.Mapped)?.event
+                ?: continue
+            val tx = effectiveByIndex[index] ?: continue
+            val signed = tx.rawFields["signedUnits"]
+                ?.toBigDecimalOrNull()
+                ?: tx.quantity?.let { qty ->
+                    when (tx.type?.name) {
+                        "SELL", "REDEMPTION", "SWITCH_OUT",
+                        "TRANSFER_OUT" -> qty.negate()
+                        "DIVIDEND", "INTEREST", "CHARGE" ->
+                            BigDecimal.ZERO
+                        else -> qty
+                    }
+                } ?: BigDecimal.ZERO
+            val scope = event.meta.accountId to event.meta.instrumentId
+            insertedNetByScope[scope] =
+                (insertedNetByScope[scope] ?: BigDecimal.ZERO).add(signed)
+        }
+        val holdingEvents = mutableListOf<LedgerEvent>()
+        var holdingsSkipped = 0
         val holdingOccurrences = mutableMapOf<String, Int>()
-        val holdingEvents = holdingCandidates.mapNotNull { holding ->
+        for (holding in preview.holdings) {
+            val kind = holding.rawFields["holdingKind"]
+            val isSnapshotReconcile =
+                holding.rawFields["snapshotReconcile"] == "true" ||
+                    kind == "snapshot-reconcile"
+            val explicitOpening = holding.rawFields["openingLot"] == "true"
+            val genericHolding = holding.rawFields["openingLot"] == null &&
+                kind == null
+            if (!isSnapshotReconcile && !explicitOpening &&
+                !genericHolding
+            ) {
+                // Closing snapshot: reconcile only.
+                continue
+            }
             val context = statementResolver?.resolve(holding)
-                ?: return@mapNotNull null
+            val openingQty = holding.quantity
+            if (context == null || openingQty == null ||
+                openingQty.signum() <= 0
+            ) {
+                holdingsSkipped++
+                continue
+            }
+            val scope = context.accountId to context.instrumentId
+            val closingQty = holding.rawFields["closingUnits"]
+                ?.toBigDecimalOrNull()
+                ?: if (isSnapshotReconcile) null else openingQty
+            val remainder = unexplainedOpeningRemainder(
+                openingQuantity = openingQty,
+                closingQuantity = closingQty,
+                existingQuantity = existingByScope[scope]
+                    ?: BigDecimal.ZERO,
+                insertedNetQuantity = insertedNetByScope[scope]
+                    ?: BigDecimal.ZERO,
+            )
+            if (remainder.signum() <= 0) {
+                // Already explained by existing + inserted rows.
+                continue
+            }
+            val fullRemainder = remainder.compareTo(openingQty) == 0
+            val transformed = holding.copy(
+                quantity = remainder,
+                averageCost = if (fullRemainder) {
+                    holding.averageCost
+                } else {
+                    null
+                },
+                currentValue = if (fullRemainder) {
+                    holding.currentValue
+                } else {
+                    null
+                },
+                price = if (fullRemainder) holding.price else null,
+                rawFields = holding.rawFields + mapOf(
+                    "holdingKind" to if (isSnapshotReconcile) {
+                        "opening-remainder"
+                    } else {
+                        kind ?: "opening"
+                    },
+                    "openingLot" to "true",
+                    "snapshotReconcile" to "false",
+                    "committable" to "true",
+                    "remainderQuantity" to
+                        remainder.stripTrailingZeros().toPlainString(),
+                    "costKnown" to if (fullRemainder) {
+                        holding.rawFields["costKnown"] ?: "false"
+                    } else {
+                        "false"
+                    },
+                    "acquiredKnown" to "false",
+                ),
+            )
             val occurrenceKey = listOf(
+                scope.first.toString(), scope.second.toString(),
                 holding.instrument.identityKey().orEmpty(),
+                holding.rawFields["amc"]?.lowercase().orEmpty(),
+                holding.rawFields["mfIdentityHash"].orEmpty(),
+                holding.rawFields["holderIdentityHash"].orEmpty(),
+                kind.orEmpty(),
                 holding.asOfDate?.toString().orEmpty(),
-                holding.quantity?.stripTrailingZeros()
-                    ?.toPlainString().orEmpty(),
+                remainder.stripTrailingZeros().toPlainString(),
             ).joinToString("|")
             val occurrence = holdingOccurrences[occurrenceKey] ?: 0
             holdingOccurrences[occurrenceKey] = occurrence + 1
-            (IngestLedgerMapper.mapHolding(
-                holding, context,
+            val event = (IngestLedgerMapper.mapHolding(
+                transformed, context,
                 occurrenceIndex = occurrence,
                 recordedAt = now,
             ) as? MappingResult.Mapped)?.event
+            if (event == null) {
+                holdingsSkipped++
+            } else {
+                holdingEvents += event
+                insertedNetByScope[scope] =
+                    (insertedNetByScope[scope] ?: BigDecimal.ZERO)
+                        .add(remainder)
+            }
         }
-        val holdingsSkipped = holdingCandidates.size - holdingEvents.size
 
         val txEventsToInsert = mappedByIndex.values
             .filterIsInstance<MappingResult.Mapped>()
@@ -278,8 +533,67 @@ class RoomImportRepository(
         // both and an already-reversed row was not replaced.
         var conflictsKeptBothActual = 0
         var conflictsReplacedActual = 0
+        var cancelledRemovedActual = 0
         var reconciliation: ReconciliationSummary? = null
-        val committedBatch = db.withTransaction {
+        val committedBatch = try {
+            db.withTransaction {
+            // Commit-time file-hash re-check inside the
+            // transaction (Chavanni commit.py:863-877 reads
+            // import_files by sha256 + parser_version in the
+            // commit itself): the preview flag alone races a
+            // commit/restore of the same file between preview
+            // and commit, which would insert a second batch,
+            // re-apply cancelled removals and double-remember
+            // its legs.
+            val commitFileHash = options.fileHash ?: preview.fileHash
+            if (!commitFileHash.isNullOrBlank()) {
+                db.importDao().getAllSnapshot().firstOrNull {
+                    it.id != batchId &&
+                        it.status == ImportStatus.COMMITTED &&
+                        it.fileHash != null &&
+                        it.fileHash.equals(
+                            commitFileHash, ignoreCase = true,
+                        ) &&
+                        it.parserVersion == preview.parserVersion
+                }?.let { throw AlreadyImportedSignal(it) }
+            }
+            // Cancelled-memory staleness, same transaction: a
+            // statement reversing a row this preview would
+            // insert may have committed since the preview.
+            // Inserting now would resurrect the cancelled row;
+            // refuse and preview again instead.
+            val committedMemory = db.importDao()
+                .getCommittedCancelledLegsSnapshot()
+                .groupBy { it.importId }
+                .map { (importId, rows) ->
+                    CancelledLegMemory(
+                        importId = importId.toString(),
+                        legs = rows.map { row ->
+                            CancelledLeg(
+                                accountKey = row.accountKey,
+                                instrumentKey = row.instrumentKey,
+                                eventType = row.eventType,
+                                tradeDate = row.tradeDate,
+                                quantity = row.quantity,
+                                amount = row.amount,
+                                folioMasked = row.folioMasked,
+                                panMasked = row.panMasked,
+                                mfIdentityHash = row.mfIdentityHash,
+                                holderIdentityHash =
+                                    row.holderIdentityHash,
+                            )
+                        },
+                    )
+                }
+            val staleRows = staleCancelledMemoryRows(
+                preview, committedMemory, plan.insertIndexes,
+            )
+            check(staleRows.isEmpty()) {
+                "Import blocked: row(s) " +
+                    staleRows.joinToString() +
+                    " were reversed by a statement imported " +
+                    "after this preview. Preview the file again."
+            }
             // Re-validate inside the transaction: if a duplicate /
             // replace target left the active ledger after the
             // pre-check, throwing here rolls back before any write.
@@ -324,7 +638,8 @@ class RoomImportRepository(
                     id = batchId,
                     sourceKind = preview.source.name,
                     fileNameSanitised = preview.fileName,
-                    fileHash = options.fileHash,
+                    fileHash = options.fileHash ?: preview.fileHash,
+                    parserVersion = preview.parserVersion,
                     panMasked = displayMaskedPan(preview.panMasked),
                     personId = personId,
                     periodStart = preview.periodStart,
@@ -339,6 +654,59 @@ class RoomImportRepository(
                     warnings = preview.warnings.joinToString("\n").ifEmpty { null },
                 ),
             )
+
+            // Remember this statement's cancelled legs with the
+            // batch (Chavanni summary.$.cancelled), same
+            // transaction: a later statement still showing the
+            // reversed row must not resurrect it. PAN stored in
+            // bullet display form, as on the batch row.
+            if (preview.cancelled.isNotEmpty()) {
+                db.importDao().insertCancelledLegs(
+                    preview.cancelled.map { leg ->
+                        ImportCancelledLegEntity(
+                            id = UUID.randomUUID(),
+                            importId = batchId,
+                            accountKey = leg.accountKey,
+                            instrumentKey = leg.instrumentKey,
+                            eventType = leg.eventType,
+                            tradeDate = leg.tradeDate,
+                            quantity = leg.quantity,
+                            amount = leg.amount,
+                            folioMasked = leg.folioMasked,
+                            panMasked = displayMaskedPan(leg.panMasked),
+                            mfIdentityHash = leg.mfIdentityHash,
+                            holderIdentityHash = leg.holderIdentityHash,
+                        )
+                    },
+                )
+            }
+
+            // Keep the statement's closing balances with the
+            // batch (Chavanni reconcile rows), same transaction:
+            // Reconcile compares them against the ledger on
+            // their statement date long after import, instead
+            // of the check evaporating with the preview.
+            // Ambiguous-identity holdings are skipped by
+            // capture (resolve returns null), never guessed.
+            StatementSnapshotStore.entityFor(
+                batchId = batchId,
+                snapshots = StatementSnapshotStore.capture(
+                    batchId = batchId,
+                    preview = preview,
+                    resolve = { holding ->
+                        statementResolver?.resolve(holding)
+                            ?.takeIf { it.reviewReason == null }
+                            ?.let {
+                                Triple(
+                                    it.accountId,
+                                    it.instrumentId,
+                                    it.personId,
+                                )
+                            }
+                    },
+                ),
+                at = now,
+            )?.let { db.feedStateDao().upsert(it) }
 
             // Replace decisions: reverse the existing ledger row the
             // statement row corrects, in this same transaction. A row
@@ -382,7 +750,39 @@ class RoomImportRepository(
                             "(${preview.fileName ?: preview.source})",
                     )
                 }
-            val secondPhase = replaceReversals + holdingEvents
+            // Cancelled-leg removals: reverse the stored copy the
+            // statement proves never settled, same transaction.
+            // Dedup key "cancelled:<batch>:<id>" is what undo
+            // looks for to restore the original.
+            val cancelledReversals = plan.cancelledExistingIds
+                .filter { it !in insertedReplaceExistingIds }
+                .mapNotNull { existingId ->
+                    val original = db.ledgerEventDao().getById(existingId)
+                        ?.let { runCatching { it.toDomain() }.getOrNull() }
+                        ?: return@mapNotNull null
+                    if (original is Reversal ||
+                        db.ledgerEventDao().isReversed(existingId)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    Reversal(
+                        meta = EventMeta(
+                            accountId = original.meta.accountId,
+                            instrumentId = original.meta.instrumentId,
+                            personId = original.meta.personId,
+                            businessDate = BusinessDates.toBusinessDate(now),
+                            recordedAt = now,
+                            dedupKey = "cancelled:$batchId:${original.id}",
+                            source = EventSource.SYSTEM,
+                        ),
+                        reversesEventId = original.id,
+                        reason = "Cancelled in statement " +
+                            "(${preview.fileName ?: preview.source}); " +
+                            "the stored copy never settled",
+                    )
+                }
+            val secondPhase = replaceReversals + cancelledReversals +
+                holdingEvents
             val secondRowIds = if (secondPhase.isEmpty()) {
                 emptyList()
             } else {
@@ -402,6 +802,9 @@ class RoomImportRepository(
             val reversalInsertedByExistingId = replaceReversals
                 .filter { insertedByEventId[it.id] == true }
                 .associateBy { it.reversesEventId }
+            cancelledRemovedActual = cancelledReversals.count {
+                insertedByEventId[it.id] == true
+            }
             for (row in preview.transactions) {
                 val classification = row.classification
                     as? Classification.Conflict ?: continue
@@ -511,7 +914,22 @@ class RoomImportRepository(
                     closingLines = statementClosingLines(
                         preview, statementResolver,
                     ),
-                    ledgerQuantities = ledgerQuantities(allEvents),
+                    // Same projection as Holdings (intraday netting,
+                    // PAN pooling), or reconciliation disagrees
+                    // with the holdings it is checking.
+                    ledgerQuantities = ledgerQuantities(
+                        allEvents,
+                        ProjectionContext.from(
+                            db.instrumentDao().observeAllSnapshot()
+                                .mapNotNull {
+                                    runCatching { it.toDomain() }.getOrNull()
+                                },
+                            db.accountDao().getAllSnapshot()
+                                .mapNotNull {
+                                    runCatching { it.toDomain() }.getOrNull()
+                                },
+                        ),
+                    ),
                     skippedRows = preview.skippedRows,
                     needsReviewSkipped = needsReviewSkipped,
                     conflictsSkipped = plan.conflictsSkipped,
@@ -550,7 +968,39 @@ class RoomImportRepository(
             entry.batch.copy(
                 status = ImportBatchStatus.COMMITTED,
                 insertedCount = insertedIds.size,
-                fileHash = options.fileHash,
+                fileHash = options.fileHash ?: preview.fileHash,
+                parserVersion = preview.parserVersion,
+            )
+            }
+        } catch (signal: AlreadyImportedSignal) {
+            // The exact file committed between preview and
+            // commit: original batch, nothing inserted — the
+            // same answer as a preview that knew.
+            pending.remove(batchId)
+            val entity = signal.existing
+            return ImportCommitResult(
+                batch = ImportBatch(
+                    id = entity.id,
+                    source = runCatching {
+                        SourceKind.valueOf(entity.sourceKind)
+                    }.getOrDefault(SourceKind.UNKNOWN),
+                    fileName = entity.fileNameSanitised,
+                    createdAt = entity.committedAt,
+                    status = ImportBatchStatus.COMMITTED,
+                    newCount = entity.newCount,
+                    duplicateCount = entity.duplicateCount,
+                    conflictCount = entity.conflictCount,
+                    needsReviewCount = 0,
+                    skippedRows = entity.skippedRows,
+                    panMasked = entity.panMasked,
+                    fileHash = entity.fileHash,
+                    parserVersion = entity.parserVersion,
+                ),
+                inserted = 0,
+                duplicatesSkipped = preview.duplicateCount,
+                conflictsSkipped = preview.conflictCount,
+                needsReviewSkipped = 0,
+                alreadyImported = true,
             )
         }
 
@@ -573,6 +1023,7 @@ class RoomImportRepository(
                 }
             },
             supersededCount = plan.supersededIndexes.size,
+            cancelledRemoved = cancelledRemovedActual,
             reconciliation = reconciliation,
         )
     }
@@ -598,7 +1049,13 @@ class RoomImportRepository(
     }
 
     override suspend fun undo(batchId: UUID): ImportBatch =
-        mutex.withLock { undoLocked(batchId) }
+        // Same threading rule as commit: mapping/reversal
+        // construction off the caller's (Main) thread.
+        kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.Default,
+        ) {
+            mutex.withLock { undoLocked(batchId) }
+        }
 
     private suspend fun undoLocked(batchId: UUID): ImportBatch {
         val now = clock()
@@ -625,15 +1082,19 @@ class RoomImportRepository(
                     reason = "Import undone (${entity.fileNameSanitised ?: entity.sourceKind})",
                 )
             }
-            // Rows this batch replaced: the batch reversed a
-            // pre-existing event (dedup key "replace:<batch>:<id>").
-            // Undo restores a copy of each such original so the ledger
-            // returns to its pre-import state, not to neither version.
+            // Rows this batch replaced or removed as statement-
+            // cancelled: the batch reversed a pre-existing event
+            // (dedup key "replace:<batch>:<id>" /
+            // "cancelled:<batch>:<id>"). Undo restores a copy of
+            // each such original so the ledger returns to its
+            // pre-import state, not to neither version.
             val replaceReversals = db.ledgerEventDao().getAll()
                 .mapNotNull { runCatching { it.toDomain() }.getOrNull() }
                 .filterIsInstance<Reversal>()
                 .filter {
-                    it.meta.dedupKey?.startsWith("replace:$batchId:") == true
+                    it.meta.dedupKey?.startsWith("replace:$batchId:") == true ||
+                        it.meta.dedupKey
+                            ?.startsWith("cancelled:$batchId:") == true
                 }
             var expectedRestores = 0
             val restored = replaceReversals.mapNotNull { replaceReversal ->
@@ -702,6 +1163,7 @@ class RoomImportRepository(
             skippedRows = updated.skippedRows,
             panMasked = updated.panMasked,
             fileHash = updated.fileHash,
+            parserVersion = updated.parserVersion,
             undoneAt = now,
         )
     }

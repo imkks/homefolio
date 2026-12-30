@@ -1,6 +1,13 @@
 package com.homefolio.app.feature.datahealth
 
+import com.homefolio.app.data.feeds.SourceMatchStats
+import com.homefolio.app.data.feeds.lastRunBySource
 import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.feeds.ConsentState
+import com.homefolio.feeds.FeedConsent
+import com.homefolio.feeds.FeedSource
+import com.homefolio.feeds.RequestLogEntry
+import com.homefolio.feeds.RequestOutcome
 import com.homefolio.app.feature.healthdepth.AccountLabels
 import com.homefolio.app.feature.healthdepth.Alerts
 import com.homefolio.app.feature.healthdepth.InstrumentDepth
@@ -13,6 +20,7 @@ import com.homefolio.model.AssetClass
 import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.Fee
 import com.homefolio.model.Instrument
 import com.homefolio.model.Interest
@@ -26,6 +34,7 @@ import com.homefolio.model.Split
 import com.homefolio.model.TransferIn
 import com.homefolio.model.TransferOut
 import java.math.BigDecimal
+import java.time.Instant
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -171,6 +180,12 @@ data class DataHealthItem(
     val target: DataHealthTarget,
     val instrumentId: UUID? = null,
     val accountId: UUID? = null,
+    /** Effective (account-owner-first) person this item belongs
+     *  to, so affected-line counting never crosses person lines
+     *  sharing an instrument+account. Null = account/family-wide. */
+    val personId: UUID? = null,
+    /** Extra accounts an item spans (double-count pairs). */
+    val accountIds: List<UUID> = emptyList(),
     /** Quantity affected (unknown-cost units, duplicate quantity).
      *  An amount for privacy purposes: mask it when amounts are hidden. */
     val quantityAffected: BigDecimal? = null,
@@ -181,6 +196,22 @@ data class DataHealthItem(
     val eventDate: LocalDate? = null,
     /** Entries in a duplicate cluster. */
     val entryCount: Int? = null,
+    /**
+     * Market value of the holding line this item affects, when a usable
+     * price is known. Null = value unknown (never ₹0); groups with any
+     * unknown affected value sort after fully-known groups in the
+     * web "what to fix first" ordering.
+     */
+    val affectedValue: BigDecimal? = null,
+    /**
+     * ISIN-link suggestion only: the instrument that already
+     * carries the ISIN, and that ISIN. The screen renders the
+     * confirm flow from these; linking happens only on the
+     * user's explicit confirm, never automatically.
+     */
+    val linkInstrumentId: UUID? = null,
+    val linkIsin: String? = null,
+    val linkInstrumentName: String? = null,
 )
 
 data class DataHealthGroup(
@@ -188,6 +219,16 @@ data class DataHealthGroup(
     val items: List<DataHealthItem>,
 ) {
     val count: Int get() = items.size
+
+    /** Sum of known affected values; null when none is known. */
+    val affectedValue: BigDecimal?
+        get() = items.mapNotNull { it.affectedValue }
+            .takeIf { it.isNotEmpty() }
+            ?.fold(BigDecimal.ZERO, BigDecimal::add)
+
+    /** True when some item's affected value is unknown. */
+    val hasUnknownAffectedValue: Boolean
+        get() = items.any { it.affectedValue == null }
 }
 
 data class DataHealthReport(
@@ -199,19 +240,110 @@ data class DataHealthReport(
     /** Distinct open holdings with at least one item. */
     val holdingsAffected: Int,
     /**
-     * Open holdings whose invested, value or gain cannot be stated in
-     * full: unknown cost, unknown date, missing price, or another
-     * incomplete quality reason. Tax-class, identifier, stale-price and
-     * duplicate items alone do not make a holding incomplete.
+     * Holding lines whose invested, value or gain cannot be stated
+     * in full: unknown cost, unknown date, missing price, oversold,
+     * sale proceeds unknown, or another incomplete quality reason.
+     * Oversold/proceeds lines count even when the sale closed the
+     * line. Tax-class, identifier, stale-price and duplicate items
+     * alone do not make a holding incomplete.
      */
     val incompleteHoldings: Int,
     val isSample: Boolean,
+    /**
+     * Completeness (web Quality card): priced value whose holding line
+     * is complete (known cost and dates, usable price, no incomplete
+     * quality reason), over all priced value. Null when nothing is
+     * priced — there is no completeness percentage then, never 0%.
+     * Unpriced holdings are counted separately; their value is unknown.
+     */
+    val completeValue: BigDecimal? = null,
+    val pricedValue: BigDecimal? = null,
+    val pricedHoldings: Int = 0,
+    val unpricedHoldings: Int = 0,
+    /** Distinct accounts / statement sources checked, for the counts line. */
+    val accountsChecked: Int = 0,
+    val statementSourcesChecked: Int = 0,
 ) {
+    /** Complete share of priced value, percent points; null if unpriced. */
+    val completenessPct: BigDecimal?
+        get() {
+            val priced = pricedValue ?: return null
+            val complete = completeValue ?: return null
+            if (priced.signum() <= 0) return null
+            return complete.multiply(BigDecimal(100))
+                .divide(priced, 1, java.math.RoundingMode.HALF_UP)
+        }
+
     val totalItems: Int get() = groups.sumOf { it.count }
     val isAllClear: Boolean get() = totalItems == 0
 
     fun countOf(kind: DataHealthKind): Int =
         groups.firstOrNull { it.kind == kind }?.count ?: 0
+}
+
+/** Why a price source cannot fetch right now, if it cannot. */
+enum class SourceBlock {
+    /** Overall consent not granted. */
+    NO_CONSENT,
+
+    /** Consent granted, this source switched off. */
+    SWITCHED_OFF,
+}
+
+/**
+ * One price source's health: last recorded attempt and outcome
+ * (persisted request log), matched/unmatched from the last
+ * refresh pass this session (null when no pass has run here —
+ * unknown, never 0), and whether consent currently blocks it.
+ */
+data class SourceHealthRow(
+    val source: FeedSource,
+    val lastAttempt: Instant?,
+    val lastOutcome: RequestOutcome?,
+    val httpStatus: Int?,
+    val matched: Int?,
+    val unmatched: Int?,
+    val block: SourceBlock?,
+)
+
+/**
+ * Build [SourceHealthRow]s from the request log (via
+ * [lastRunBySource]), current consent and the last pass's
+ * per-source stats. Sources never attempted, off by default and
+ * not switched on (NPS, equity metadata) are omitted until they
+ * are enabled or attempted; default sources always show, so a
+ * consent-blocked source reads blocked instead of disappearing.
+ */
+fun sourceHealthRows(
+    requestLog: List<RequestLogEntry>,
+    consent: FeedConsent,
+    lastPassStats: Map<FeedSource, SourceMatchStats> = emptyMap(),
+): List<SourceHealthRow> {
+    val lastRun = lastRunBySource(requestLog)
+    return FeedSource.entries.mapNotNull { source ->
+        val entry = lastRun[source]
+        val stats = lastPassStats[source]
+        if (entry == null && stats == null &&
+            !source.enabledByDefaultAfterConsent &&
+            !consent.isEnabled(source)
+        ) {
+            return@mapNotNull null
+        }
+        SourceHealthRow(
+            source = source,
+            lastAttempt = entry?.timestamp,
+            lastOutcome = entry?.outcome,
+            httpStatus = entry?.httpStatus,
+            matched = stats?.matched,
+            unmatched = stats?.unmatched,
+            block = when {
+                consent.state != ConsentState.GRANTED ->
+                    SourceBlock.NO_CONSENT
+                !consent.isEnabled(source) -> SourceBlock.SWITCHED_OFF
+                else -> null
+            },
+        )
+    }
 }
 
 object DataHealth {
@@ -252,12 +384,18 @@ object DataHealth {
          * judge from, so no statement item is invented.
          */
         statementFacts: List<Alerts.StatementFact> = emptyList(),
+        /** Settings freshness overrides for statement-due limits. */
+        thresholds: com.homefolio.app.feature.healthdepth.FreshnessThresholds =
+            com.homefolio.app.feature.healthdepth.FreshnessThresholds.DEFAULTS,
     ): DataHealthReport {
         val instruments = data.instrumentsById
         val accounts = data.accountsById
         val people = data.peopleById
 
-        val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = scope)
+        val projection = HoldingsProjector.project(
+            data.events, asOf = asOf, scope = scope,
+            context = data.projectionContext(),
+        )
         val holdings = projection.holdings
 
         fun instrumentOf(holding: Holding): Instrument? =
@@ -268,7 +406,8 @@ object DataHealth {
 
         fun contextOf(holding: Holding): String? {
             val account = accounts[holding.key.accountId]
-            val personId = holding.key.personId ?: account?.personId
+            // Owner-first, like every total (ProjectionContext).
+            val personId = account?.personId ?: holding.key.personId
             return listOfNotNull(
                 personId?.let { people[it]?.displayName?.takeIf { name -> name.isNotBlank() } },
                 account?.label?.takeIf { it.isNotBlank() },
@@ -297,9 +436,14 @@ object DataHealth {
             target = DataHealthTarget.Holding(holdingIdOf(holding)),
             instrumentId = holding.key.instrumentId,
             accountId = holding.key.accountId,
+            personId = accounts[holding.key.accountId]?.personId
+                ?: holding.key.personId,
             quantityAffected = quantityAffected,
             quantityTotal = quantityTotal,
             priceAsOf = priceAsOf,
+            affectedValue = data.prices[holding.key.instrumentId]
+                ?.takeIf { it.pricePerUnit.signum() > 0 }
+                ?.let { it.pricePerUnit.multiply(holding.quantity) },
         )
 
         val items = mutableListOf<DataHealthItem>()
@@ -527,10 +671,11 @@ object DataHealth {
         val reversedIds = data.events.filterIsInstance<Reversal>()
             .filter { it.meta.businessDate == null || !it.meta.businessDate!!.isAfter(asOf) }
             .map { it.reversesEventId }.toSet()
+        val context = data.projectionContext()
         val effectiveEvents = data.events.filter { event ->
             event !is Reversal &&
                 event.id !in reversedIds &&
-                scope.includes(event.meta.personId) &&
+                scope.includes(context.effectivePersonId(event)) &&
                 (event.meta.businessDate == null ||
                     !event.meta.businessDate!!.isAfter(asOf))
         }
@@ -543,7 +688,7 @@ object DataHealth {
             },
             contextOf = { event ->
                 val account = accounts[event.meta.accountId]
-                val personId = event.meta.personId ?: account?.personId
+                val personId = account?.personId ?: event.meta.personId
                 listOfNotNull(
                     personId?.let {
                         people[it]?.displayName?.takeIf { name -> name.isNotBlank() }
@@ -554,6 +699,9 @@ object DataHealth {
             },
             markAffected = { holding ->
                 affectedKeys += holdingIdOf(holding) + "|" + holding.key.personId
+            },
+            effectivePersonId = { event ->
+                context.effectivePersonId(event)
             },
         )
 
@@ -594,20 +742,30 @@ object DataHealth {
                 ),
                 instrumentId = event.meta.instrumentId,
                 accountId = event.meta.accountId,
+                personId = context.effectivePersonId(event),
                 eventDate = event.meta.businessDate,
             )
+            // Oversold counts incomplete for its line, like
+            // unknown cost: gain/tax cannot be stated. Counted
+            // even when the oversell closed the line (no open
+            // holding remains to attach it to).
+            incompleteKeys += "${event.meta.instrumentId}|" +
+                "${event.meta.accountId}|" +
+                context.effectivePersonId(event)
         }
 
         // Sales with unknown proceeds (disposal reasons are about the
         // sale itself; a held lot never adds to them).
         val proceedsUnknown = projection.realizedGains
             .filter { it.proceeds == null }
-            .groupBy { it.key.instrumentId to it.key.accountId }
+            .groupBy {
+                Triple(it.key.instrumentId, it.key.accountId, it.key.personId)
+            }
         for ((key, gains) in proceedsUnknown) {
-            val (instrumentId, accountId) = key
+            val (instrumentId, accountId, gainPersonId) = key
             items += DataHealthItem(
                 id = "${DataHealthKind.SALE_PROCEEDS_UNKNOWN.name}:" +
-                    "$instrumentId|$accountId",
+                    "$instrumentId|$accountId|$gainPersonId",
                 kind = DataHealthKind.SALE_PROCEEDS_UNKNOWN,
                 title = instruments[instrumentId]?.name
                     ?.takeIf { it.isNotBlank() } ?: "Unknown holding",
@@ -622,8 +780,12 @@ object DataHealth {
                 target = holdingTargetFor(instrumentId, accountId),
                 instrumentId = instrumentId,
                 accountId = accountId,
+                personId = gainPersonId,
                 entryCount = gains.size,
             )
+            // Unknown proceeds: realised gain/tax incomplete for
+            // this line, open or since closed.
+            incompleteKeys += "$instrumentId|$accountId|$gainPersonId"
         }
 
         // Balance-age for snapshot classes + SGB past maturity. The
@@ -687,7 +849,9 @@ object DataHealth {
 
         // Statement due / coverage gaps, when import history is known.
         for (fact in statementFacts) {
-            val limit = Staleness.statementLimitDays(fact.sourceKind) ?: continue
+            val limit = Staleness.statementLimitDays(
+                fact.sourceKind, thresholds,
+            ) ?: continue
             val label = Staleness.sourceLabel(fact.sourceKind)
             val latest = fact.latestImportDate
             val age = latest?.let { ChronoUnit.DAYS.between(it, today) }
@@ -734,7 +898,8 @@ object DataHealth {
         )) {
             items += DataHealthItem(
                 id = "${DataHealthKind.POSSIBLE_DOUBLE_COUNT.name}:" +
-                    "${found.instrumentId}:${found.units}",
+                    "${found.instrumentId}:${found.units}:" +
+                    found.accountIds.joinToString(","),
                 kind = DataHealthKind.POSSIBLE_DOUBLE_COUNT,
                 title = found.instrumentName,
                 context = found.accountLabels.joinToString(" · ")
@@ -746,6 +911,9 @@ object DataHealth {
                     "entry if the trades already explain these units.",
                 target = DataHealthTarget.HoldingsList,
                 instrumentId = found.instrumentId,
+                accountId = found.accountIds.firstOrNull(),
+                personId = found.personId,
+                accountIds = found.accountIds,
                 quantityAffected = found.units,
             )
         }
@@ -774,12 +942,15 @@ object DataHealth {
                     context = "Possibly the same as ${withIsin.name}",
                     detail = "One holding carries ISIN ${withIsin.isin} " +
                         "and the other has none, with a similar name.",
-                    fixHint = "If they are the same instrument, re-import " +
-                        "a statement carrying the ISIN so they merge; " +
-                        "nothing is linked automatically.",
+                    fixHint = "Link old ISIN to new only if they are " +
+                        "the same instrument; nothing is linked " +
+                        "automatically.",
                     target = DataHealthTarget.Holding(holdingIdOf(holding)),
                     instrumentId = withoutIsin.id,
                     accountId = holding.key.accountId,
+                    linkInstrumentId = withIsin.id,
+                    linkIsin = withIsin.isin,
+                    linkInstrumentName = withIsin.name,
                 )
             }
         }
@@ -807,6 +978,7 @@ object DataHealth {
                     "Settings, under Accounts — its entries move with it.",
                 target = DataHealthTarget.AccountSettings,
                 accountId = accountId,
+                personId = account.personId,
                 entryCount = events.size,
             )
         }
@@ -829,8 +1001,21 @@ object DataHealth {
             }
         }
 
+        // Item ids are lazy-list keys: guarantee uniqueness
+        // even when a signal repeats (same statement source
+        // twice, identical double-count pairs).
+        val seenIds = mutableMapOf<String, Int>()
+        val uniqueItems = items.map { healthItem ->
+            val seen = seenIds[healthItem.id] ?: 0
+            seenIds[healthItem.id] = seen + 1
+            if (seen == 0) {
+                healthItem
+            } else {
+                healthItem.copy(id = "${healthItem.id}#$seen")
+            }
+        }
         val groups = DataHealthKind.entries.mapNotNull { kind ->
-            val groupItems = items
+            val groupItems = uniqueItems
                 .filter { it.kind == kind }
                 .sortedWith(
                     compareBy<DataHealthItem> { it.title.lowercase() }
@@ -840,13 +1025,72 @@ object DataHealth {
             if (groupItems.isEmpty()) null else DataHealthGroup(kind, groupItems)
         }
 
+        // Depth items (oversold, proceeds unknown, double count,
+        // ISIN suggestion, account identifier) are appended
+        // directly, not via add(), so affectedKeys alone
+        // undercounts: "Across 0 of N holdings" above a non-empty
+        // list. Count every open holding an item names, by
+        // instrument+account, or by account alone (identifier
+        // items name the account, and every holding in it is
+        // affected).
+        val itemAffectedKeys = uniqueItems.flatMap { healthItem ->
+            val itemAccounts = (
+                listOfNotNull(healthItem.accountId) + healthItem.accountIds
+                ).toSet()
+            holdings.filter { holding ->
+                // Person-exact: an item for one person's line
+                // never counts another person's line sharing the
+                // instrument+account (across-line inflation).
+                val personMatches = healthItem.personId == null ||
+                    healthItem.personId == holding.key.personId
+                personMatches && when {
+                    healthItem.instrumentId != null ->
+                        healthItem.instrumentId == holding.key.instrumentId &&
+                            (itemAccounts.isEmpty() ||
+                                holding.key.accountId in itemAccounts)
+                    itemAccounts.isNotEmpty() ->
+                        holding.key.accountId in itemAccounts
+                    else -> false
+                }
+            }.map { holding ->
+                holdingIdOf(holding) + "|" + holding.key.personId
+            }
+        }.toSet()
+
+        // Completeness over priced value only; unpriced lines have
+        // unknown value and are counted, never valued at ₹0.
+        var pricedValue = BigDecimal.ZERO
+        var completeValue = BigDecimal.ZERO
+        var pricedHoldings = 0
+        var unpricedHoldings = 0
+        for (holding in holdings) {
+            val quote = data.prices[holding.key.instrumentId]
+            if (quote == null || quote.pricePerUnit.signum() <= 0) {
+                unpricedHoldings++
+                continue
+            }
+            pricedHoldings++
+            val value = quote.pricePerUnit.multiply(holding.quantity)
+            pricedValue += value
+            val lineComplete = holding.quality.isComplete &&
+                holding.unknownCostQuantity.signum() == 0 &&
+                holding.lots.none { it.acquiredDate == null }
+            if (lineComplete) completeValue += value
+        }
+
         return DataHealthReport(
             asOf = asOf,
             groups = groups,
             holdingsChecked = holdings.size,
-            holdingsAffected = affectedKeys.size,
+            holdingsAffected = (affectedKeys + itemAffectedKeys).size,
             incompleteHoldings = incompleteKeys.size,
             isSample = data.isSample,
+            completeValue = if (pricedHoldings == 0) null else completeValue,
+            pricedValue = if (pricedHoldings == 0) null else pricedValue,
+            pricedHoldings = pricedHoldings,
+            unpricedHoldings = unpricedHoldings,
+            accountsChecked = holdings.map { it.key.accountId }.distinct().size,
+            statementSourcesChecked = statementFacts.size,
         )
     }
 
@@ -866,18 +1110,26 @@ object DataHealth {
         titleOf: (UUID) -> String,
         contextOf: (LedgerEvent) -> String?,
         markAffected: (Holding) -> Unit,
+        effectivePersonId: (LedgerEvent) -> UUID? = { it.meta.personId },
     ): List<DataHealthItem> {
         val openByKey = holdings.associateBy {
             Triple(it.key.accountId, it.key.instrumentId, it.key.personId)
         }
-        // A holding recorded without a person still matches an entry
-        // attributed to the account owner, and vice versa.
+        // Match on the effective (owner-first) person: an entry
+        // filed under a different person than the account owner
+        // still belongs to the owner's line.
         fun openHoldingFor(event: LedgerEvent): Holding? =
-            openByKey[Triple(event.meta.accountId, event.meta.instrumentId, event.meta.personId)]
-                ?: holdings.firstOrNull {
-                    it.key.accountId == event.meta.accountId &&
-                        it.key.instrumentId == event.meta.instrumentId
-                }
+            openByKey[
+                Triple(
+                    event.meta.accountId,
+                    event.meta.instrumentId,
+                    effectivePersonId(event),
+                ),
+            ] ?: holdings.firstOrNull {
+                it.key.accountId == event.meta.accountId &&
+                    it.key.instrumentId == event.meta.instrumentId &&
+                    it.key.personId == null
+            }
 
         val clusters = mutableListOf<List<LedgerEvent>>()
         val clusteredIds = mutableSetOf<UUID>()
@@ -899,7 +1151,7 @@ object DataHealth {
         // identical instalments, not the same entry twice.
         events
             .filter { it.id !in clusteredIds && it.meta.businessDate != null }
-            .groupBy { duplicateSignature(it) }
+            .groupBy { duplicateSignature(it, effectivePersonId(it)) }
             .values
             .filter { cluster ->
                 cluster.size > 1 && !(
@@ -934,6 +1186,7 @@ object DataHealth {
                 },
                 instrumentId = first.meta.instrumentId,
                 accountId = first.meta.accountId,
+                personId = effectivePersonId(first),
                 quantityAffected = quantity,
                 eventDate = first.meta.businessDate,
                 entryCount = cluster.size,
@@ -943,11 +1196,15 @@ object DataHealth {
 
     /** Identity of an entry for fuzzy duplicate matching. Amounts are
      *  compared by value, so 100.0 and 100.00 match. */
-    private fun duplicateSignature(event: LedgerEvent): String {
+    private fun duplicateSignature(
+        event: LedgerEvent,
+        effectivePersonId: UUID?,
+    ): String {
         fun norm(value: BigDecimal?): String =
             value?.stripTrailingZeros()?.toPlainString() ?: "unknown"
         val amount = when (event) {
             is Buy -> event.resolvedTotalCost?.amount
+            is DividendReinvest -> event.resolvedTotalCost?.amount
             is Sell -> event.resolvedProceeds?.amount
             is OpeningLot -> event.resolvedTotalCost?.amount
             is TransferIn -> event.resolvedTotalCost?.amount
@@ -965,7 +1222,10 @@ object DataHealth {
             event::class.simpleName.orEmpty(),
             event.meta.accountId.toString(),
             event.meta.instrumentId.toString(),
-            event.meta.personId?.toString().orEmpty(),
+            // Effective person, not the filed person: the same
+            // entry once with person=owner and once with no
+            // person is still one duplicate cluster.
+            effectivePersonId?.toString().orEmpty(),
             event.meta.businessDate?.toString().orEmpty(),
             norm(quantityOf(event)),
             norm(amount),
@@ -975,6 +1235,7 @@ object DataHealth {
 
     private fun quantityOf(event: LedgerEvent): BigDecimal? = when (event) {
         is Buy -> event.quantity
+        is DividendReinvest -> event.quantity
         is Sell -> event.quantity
         is OpeningLot -> event.quantity
         is TransferIn -> event.quantity
@@ -988,6 +1249,7 @@ object DataHealth {
         is OpeningLot -> "opening lot"
         is TransferIn -> "transfer in"
         is TransferOut -> "transfer out"
+        is DividendReinvest -> "dividend reinvestment"
         is Dividend -> "dividend"
         is Interest -> "interest"
         is Fee -> "fee"

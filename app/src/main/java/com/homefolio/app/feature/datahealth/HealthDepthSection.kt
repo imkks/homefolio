@@ -23,6 +23,8 @@ import com.homefolio.app.feature.healthdepth.Alerts
 import com.homefolio.app.feature.healthdepth.ChangeSets
 import com.homefolio.app.feature.healthdepth.CorporateActions
 import com.homefolio.app.feature.healthdepth.Reconcile
+import com.homefolio.app.feature.inbox.alertDisplayBody
+import com.homefolio.app.feature.inbox.alertDisplayTitle
 import com.homefolio.app.feature.manual.ChoiceChips
 import com.homefolio.app.feature.manual.CorporateActionKind
 import com.homefolio.app.feature.manual.FormField
@@ -41,6 +43,8 @@ import com.homefolio.ingest.SourceKind
 import com.homefolio.ledger.HoldingsProjector
 import com.homefolio.model.AssetClass
 import com.homefolio.model.PanScope
+import com.homefolio.model.QualityReason
+import java.util.Locale
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.ZoneId
@@ -57,7 +61,21 @@ fun statementFactsFrom(batches: List<ImportBatch>): List<Alerts.StatementFact> =
             Alerts.StatementFact(
                 sourceKind = kind,
                 latestImportDate = dates.maxOrNull(),
-                coverage = dates.map { it to it },
+                // Real statement periods persisted on the import
+                // row. Import dates are NOT coverage: mapping
+                // each import day to a 1-day interval fabricated
+                // a gap between every pair of imports, so a
+                // batch with no stated period contributes no
+                // interval and gaps are only claimed between
+                // periods the statements themselves printed.
+                coverage = group.mapNotNull { batch ->
+                    // Only a period with both bounds is an
+                    // interval; a single bound ("up to 31 Mar")
+                    // must not become a fabricated 1-day cover.
+                    val start = batch.periodStart ?: return@mapNotNull null
+                    val end = batch.periodEnd ?: return@mapNotNull null
+                    if (start <= end) start to end else end to start
+                },
             )
         }
 
@@ -69,7 +87,7 @@ private fun sourceKindKey(source: SourceKind): String = when (source) {
     SourceKind.CDSL_CAS -> "cas_cdsl"
     SourceKind.ZERODHA_TRADEBOOK -> "zerodha_tradebook"
     SourceKind.GENERIC_CSV, SourceKind.COLUMN_MAPPING -> "chavanni_csv"
-    else -> source.name.lowercase()
+    else -> source.name.lowercase(Locale.ROOT)
 }
 
 /**
@@ -97,11 +115,16 @@ fun HealthDepthSection(
         runCatching { key to LocalDate.parse(date) }.getOrNull()
     }.toMap()
 
+    val thresholds by state.freshnessThresholds.collectAsState()
     val statementFacts = remember(batches) { statementFactsFrom(batches) }
     val alerts = remember(
-        snapshot, statementFacts, concentrationPct, dismissed, snoozedUntil, today,
+        snapshot, statementFacts, concentrationPct, dismissed, snoozedUntil,
+        today, thresholds,
     ) {
-        val config = Alerts.Config(concentrationMaxPct = concentrationPct)
+        val config = Alerts.Config(
+            concentrationMaxPct = concentrationPct,
+            thresholds = thresholds,
+        )
         val evaluated = Alerts.evaluate(
             config,
             Alerts.Inputs(
@@ -113,6 +136,16 @@ fun HealthDepthSection(
                         marketValue = row.marketValue,
                         personId = row.personId,
                         personName = row.personName,
+                        // Balance may be incomplete (units not
+                        // trustworthy) even when a price exists:
+                        // unreconciled / oversold / unapplied
+                        // corporate action. Unknown cost/date do
+                        // not distort weights and are excluded.
+                        balanceIncomplete = row.quality.reasons.any {
+                            it == QualityReason.UNRECONCILED ||
+                                it == QualityReason.OVERSOLD ||
+                                it == QualityReason.CORPORATE_ACTION_UNAPPLIED
+                        },
                     )
                 },
                 statements = statementFacts,
@@ -157,22 +190,18 @@ fun HealthDepthSection(
         } else {
             alerts.forEach { alert ->
                 Column(modifier = Modifier.padding(vertical = HfSpace.Md)) {
+                    // Same privacy masking as the Inbox Alerts tab:
+                    // concentration titles carry the holding name and
+                    // bodies carry name + weight, so neither rides
+                    // along while amounts are hidden (percentages
+                    // stay visible). One implementation, so the two
+                    // placements can never disagree.
                     Text(
-                        text = alert.title,
+                        text = alertDisplayTitle(alert, amountsHidden),
                         style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
                     )
                     Spacer(Modifier.height(HfSpace.Xs))
-                    BodyText(
-                        if (amountsHidden &&
-                            alert.ruleId == Alerts.RuleId.HOLDING_CONCENTRATION &&
-                            !alert.figureUnknown
-                        ) {
-                            "One holding is above your concentration limit. " +
-                                "Unhide amounts to see its weight."
-                        } else {
-                            alert.body
-                        },
-                    )
+                    BodyText(alertDisplayBody(alert, amountsHidden))
                     Spacer(Modifier.height(HfSpace.Sm))
                     SecondaryButton(
                         text = "Dismiss",
@@ -200,8 +229,14 @@ fun HealthDepthSection(
             )
         }
 
-        ReconcileCheck(state = state, data = data, scope = scope, today = today)
-        CorporateProposal(state = state, data = data, today = today)
+        ReconcileCheck(
+            state = state, data = data, scope = scope, today = today,
+            amountsHidden = amountsHidden,
+        )
+        CorporateProposal(
+            state = state, data = data, today = today,
+            amountsHidden = amountsHidden,
+        )
 
         Spacer(Modifier.height(HfSpace.SectionGap))
         SectionTitle("Corporate-action coverage")
@@ -227,20 +262,25 @@ private fun ReconcileCheck(
     data: PortfolioData,
     scope: PanScope,
     today: LocalDate,
+    amountsHidden: Boolean,
 ) {
     val snapshot by state.snapshot.collectAsState()
     var holdingId by remember { mutableStateOf<String?>(null) }
     var quantityText by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf(today.toString()) }
     var result by remember { mutableStateOf<Reconcile.Row?>(null) }
+    var checkFailed by remember { mutableStateOf(false) }
 
     Spacer(Modifier.height(HfSpace.SectionGap))
     SectionTitle("Check against a statement")
     Spacer(Modifier.height(HfSpace.Sm))
     BodyText(
-        "Enter a statement closing quantity for one holding. The ledger " +
-            "quantity on that date is compared with it — match, mismatch, " +
-            "or can't compare. Nothing is changed.",
+        "Quick check for one currently held holding: enter a " +
+            "statement closing quantity and the ledger quantity on " +
+            "that date is compared with it — match, mismatch, or " +
+            "can't compare. Nothing is changed. For several " +
+            "balances at once, or a sold-out holding, use the " +
+            "Reconcile screen.",
     )
     Spacer(Modifier.height(HfSpace.Md))
     if (snapshot.holdings.isEmpty()) {
@@ -263,24 +303,37 @@ private fun ReconcileCheck(
     )
     FormField(
         value = dateText,
-        onValueChange = { dateText = it; result = null },
+        onValueChange = { dateText = it; result = null; checkFailed = false },
         label = "Statement date",
         supportingText = "Format yyyy-MM-dd",
         placeholder = "yyyy-MM-dd",
+        errorText = when {
+            dateText.isNotBlank() && parseOptionalDate(dateText) == null ->
+                "Use a real date as yyyy-MM-dd"
+            parseOptionalDate(dateText)?.isAfter(today) == true ->
+                "Statement date cannot be in the future"
+            else -> null
+        },
     )
     val row = snapshot.holdings.firstOrNull {
         "${it.instrumentId}|${it.accountId}" == holdingId
     }
     val reported = parseNonNegativeDecimal(quantityText)
     val statementDate = parseOptionalDate(dateText)
+    val dateInFuture = statementDate?.isAfter(today) == true
     PrimaryButton(
         text = "Compare",
-        enabled = row != null && reported != null && statementDate != null,
+        enabled = row != null && reported != null &&
+            statementDate != null && !dateInFuture,
         onClick = {
-            if (row == null || reported == null || statementDate == null) {
+            if (row == null || reported == null ||
+                statementDate == null || statementDate.isAfter(today)
+            ) {
                 return@PrimaryButton
             }
-            result = Reconcile.compute(
+            checkFailed = false
+            result = runCatching {
+                Reconcile.compute(
                 balances = listOf(
                     Reconcile.StatementBalance(
                         accountId = row.accountId,
@@ -292,7 +345,10 @@ private fun ReconcileCheck(
                 accountsById = data.accountsById,
                 instrumentNames = data.instruments.associate { it.id to it.name },
                 computedUnitsAt = { accountId, instrumentId, asOf ->
-                    HoldingsProjector.project(data.events, asOf = asOf, scope = scope)
+                    HoldingsProjector.project(
+                        data.events, asOf = asOf, scope = scope,
+                        context = data.projectionContext(),
+                    )
                         .holdings
                         .filter {
                             it.key.accountId == accountId &&
@@ -300,10 +356,18 @@ private fun ReconcileCheck(
                         }
                         .fold(BigDecimal.ZERO) { acc, h -> acc + h.quantity }
                 },
-                corporateActions = data.events,
-            ).firstOrNull()
+                    corporateActions = data.events,
+                ).firstOrNull()
+            }.onFailure { checkFailed = true }.getOrNull()
         },
     )
+    if (checkFailed) {
+        Spacer(Modifier.height(HfSpace.Md))
+        BodyText(
+            "That balance could not be checked. Nothing was " +
+                "changed; try Compare again.",
+        )
+    }
     result?.let { reconcileRow ->
         Spacer(Modifier.height(HfSpace.Md))
         Text(
@@ -329,11 +393,16 @@ private fun ReconcileCheck(
         for (part in reconcileRow.breakdown) {
             Spacer(Modifier.height(HfSpace.Xs))
             BodyText(
-                "${part.accountLabel}: ledger " +
-                    part.computedUnits.stripTrailingZeros().toPlainString() +
-                    " vs statement " +
-                    (part.reportedUnits?.stripTrailingZeros()?.toPlainString()
-                        ?: "—"),
+                if (amountsHidden) {
+                    "${part.accountLabel}: quantities hidden"
+                } else {
+                    "${part.accountLabel}: ledger " +
+                        part.computedUnits.stripTrailingZeros()
+                            .toPlainString() +
+                        " vs statement " +
+                        (part.reportedUnits?.stripTrailingZeros()
+                            ?.toPlainString() ?: "—")
+                },
             )
         }
     }
@@ -344,6 +413,7 @@ private fun CorporateProposal(
     state: HomefolioStateHolder,
     data: PortfolioData,
     today: LocalDate,
+    amountsHidden: Boolean,
 ) {
     val snapshot by state.snapshot.collectAsState()
     var holdingId by remember { mutableStateOf<String?>(null) }
@@ -439,16 +509,30 @@ private fun CorporateProposal(
             isBonus = proposal.isBonus,
         )
         BodyText(
-            ChangeSets.describe(proposal) +
-                ". Held now: " +
-                row.quantity.stripTrailingZeros().toPlainString() +
-                " → " +
-                fraction.wholeUnitsAfter.stripTrailingZeros().toPlainString() +
-                " whole units. Total cost is unchanged.",
+            if (amountsHidden) {
+                ChangeSets.describe(proposal) +
+                    ". Quantities are hidden while amounts are " +
+                    "hidden. Total cost is unchanged."
+            } else {
+                ChangeSets.describe(proposal) +
+                    ". Held now: " +
+                    row.quantity.stripTrailingZeros().toPlainString() +
+                    " → " +
+                    fraction.wholeUnitsAfter.stripTrailingZeros()
+                        .toPlainString() +
+                    " whole units. Total cost is unchanged."
+            },
         )
         fraction.note?.let {
             Spacer(Modifier.height(HfSpace.Xs))
-            BodyText(it)
+            BodyText(
+                if (amountsHidden) {
+                    "A fractional remainder note applies; unhide " +
+                        "amounts to read its quantities."
+                } else {
+                    it
+                },
+            )
         }
         CorporateActions.unusualWarning(
             proposal.numerator, proposal.denominator, proposal.isBonus,

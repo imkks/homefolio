@@ -18,7 +18,6 @@ import com.homefolio.model.OpeningLot
 import com.homefolio.model.Person
 import com.homefolio.model.QualityReason
 import java.math.BigDecimal
-import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 
@@ -137,8 +136,14 @@ object SampleData {
     val incompleteInstrumentId: UUID = id("110")
 
     fun people(): List<Person> = listOf(
-        Person(id = keshavId, displayName = "Keshav", relationship = "Self"),
-        Person(id = meeraId, displayName = "Meera", relationship = "Spouse"),
+        Person(
+            id = keshavId, displayName = "Keshav",
+            panMasked = "••••••4821", relationship = "Self",
+        ),
+        Person(
+            id = meeraId, displayName = "Meera",
+            panMasked = "••••••7390", relationship = "Spouse",
+        ),
     )
 
     fun accounts(): List<Account> = listOf(
@@ -190,7 +195,12 @@ object SampleData {
         )
 
     fun events(asOf: LocalDate = DEFAULT_AS_OF): List<LedgerEvent> {
-        val recordedAt = Instant.parse("2026-12-25T00:00:00Z")
+        // IST noon on asOf, following the parameter: UTC
+        // midnight is the previous calendar day for much of
+        // the world and disagreed with the pinned sample date
+        // whenever asOf was shifted.
+        val recordedAt = asOf.atTime(12, 0)
+            .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant()
         val buys: List<LedgerEvent> = holdings.mapIndexed { index, holding ->
             Buy(
                 meta = EventMeta(

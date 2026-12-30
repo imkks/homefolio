@@ -2,8 +2,11 @@ package com.homefolio.app.data.backup
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.homefolio.app.data.importing.CasPasswordStore
+import com.homefolio.app.data.mapper.TaxOverride
 import com.homefolio.app.data.mapper.TaxOverrideStore
 import com.homefolio.app.data.persistence.AppPreferences
+import com.homefolio.app.data.persistence.AppPrefs
 import com.homefolio.database.HomefolioDatabase
 import com.homefolio.database.LedgerEventType
 import com.homefolio.database.SettingsEntity
@@ -22,6 +25,13 @@ data class RestoreResult(
     val duplicateEvents: Int,
     /** False when the pre-restore snapshot could not be saved (no undo). */
     val preRestoreSnapshotSaved: Boolean = true,
+    /**
+     * Set when the ledger commit succeeded but a post-commit
+     * store (tax overrides / display prefs / saved-password
+     * clear) failed: the restore DID happen, so the message
+     * must never claim nothing changed.
+     */
+    val postCommitWarning: String? = null,
 )
 
 /**
@@ -53,13 +63,30 @@ class RoomBackupStore(
      * [PreRestoreSnapshot]). Null in unit tests that exercise the
      * codec/merge paths without Android storage.
      */
-    context: Context? = null,
+    private val context: Context? = null,
 ) {
     private val preRestoreSnapshot: PreRestoreSnapshot? =
         context?.let { PreRestoreSnapshot(it) }
 
-    /** Whole-ledger snapshot, archived rows included. */
-    suspend fun snapshot(): BackupPayload = db.withTransaction { snapshotLocked() }
+    /**
+     * Whole-ledger snapshot, archived rows included.
+     *
+     * Atomicity: DB rows read in one transaction. Display prefs
+     * and tax overrides live in DataStore, outside that
+     * transaction, so they are captured BEFORE it starts —
+     * never read mid-transaction, where a concurrent prefs edit
+     * could pair new display settings with the pre-edit ledger.
+     * The residual window is display-only (amounts-hidden,
+     * scope — scope is revalidated against the snapshot's
+     * people) and tax overrides are replaced wholesale on
+     * restore; ledger rows themselves are exact.
+     */
+    suspend fun snapshot(): BackupPayload {
+        val prefs = preferences.prefs.first()
+        val overrides = taxOverrideStore?.overrides?.first()
+            ?.values?.sortedBy { it.key }.orEmpty()
+        return db.withTransaction { snapshotLocked(prefs, overrides) }
+    }
 
     /**
      * Snapshot + encode + encrypt + read-back verify. Wipes
@@ -71,6 +98,13 @@ class RoomBackupStore(
      */
     suspend fun exportEncrypted(password: CharArray): ByteArray {
         try {
+            // Sample data must never become a backup: restoring
+            // it would seed fictional rows as a real ledger.
+            // (Scheduled backup already refuses sample data.)
+            check(!preferences.prefs.first().isSample) {
+                "Sample data cannot be backed up. Add or restore " +
+                    "your real ledger first."
+            }
             val payload = snapshot()
             val plaintext = BackupPayloadCodec.encode(payload)
             val encrypted = try {
@@ -81,7 +115,14 @@ class RoomBackupStore(
             val verifyPassword = password.copyOf()
             try {
                 val reopened = decryptPayload(encrypted, verifyPassword)
-                check(reopened.counts == payload.counts) {
+                // Full content equality, not counts alone: a codec
+                // field dropped on encode keeps every count while
+                // losing data, and must fail here, not on restore.
+                // Compare canonical forms: decode normalises
+                // (symbolExchange case, benchmark identifiers),
+                // so raw equality failed exports the codec had
+                // in fact written faithfully.
+                check(reopened == BackupPayloadCodec.canonical(payload)) {
                     "backup verification failed; nothing was written"
                 }
             } finally {
@@ -168,11 +209,18 @@ class RoomBackupStore(
             // FK-safe wipe, same order as the delete-data plan. The
             // request log goes too: it describes the old ledger's
             // device, and keeping it would misstate what left here.
+            db.importDao().wipeAllCancelledLegs()
             db.importDao().wipeAllImportItems()
             db.ledgerEventDao().wipeAllEvents()
             db.importDao().wipeAllImports()
             db.priceDao().wipeAllPrices()
             db.requestLogDao().wipeAllRequestLog()
+            // Feed bookkeeping belongs to the old ledger/device:
+            // stale no-data days, gap cooldown, lookup rotation and
+            // the consent-trap repair record must not suppress or
+            // misdirect refreshes for the restored ledger (the
+            // delete-data wipe clears it for the same reason).
+            db.feedStateDao().wipeAllFeedState()
             db.accountDao().wipeAllAccounts()
             db.instrumentDao().wipeAllInstruments()
             db.personDao().wipeAllPeople()
@@ -191,6 +239,9 @@ class RoomBackupStore(
             if (payload.importItems.isNotEmpty()) {
                 db.importDao().insertItems(payload.importItems)
             }
+            if (payload.cancelledLegs.isNotEmpty()) {
+                db.importDao().insertCancelledLegs(payload.cancelledLegs)
+            }
             payload.prices.forEach { db.priceDao().upsert(it) }
             applyRestoredSettings(payload.settings, now)
             // Re-read inside the transaction and compare before
@@ -203,17 +254,32 @@ class RoomBackupStore(
         }
         // Only after the ledger commit. Each store is updated in a
         // single edit (no clear-then-save crash window); onboarded
-        // flips in the same prefs edit as the display settings.
-        taxOverrideStore?.replaceAll(payload.taxOverrides)
-        preferences.applyRestored(
-            amountsHidden = payload.settings.amountsHidden,
-            hideAmountsOnOpen = payload.settings.hideAmountsOnOpen,
-            scopeId = payload.settings.scopeId,
-        )
+        // flips in the same prefs edit as the display settings,
+        // which also clears saved column mappings. The saved CAS
+        // password belongs to the replaced ledger's owner, so it
+        // is cleared too — never carried into the restored one.
+        // A failure here is post-commit: the ledger HAS been
+        // replaced, so report success with a warning, never
+        // "nothing was changed".
+        val warning = runCatching {
+            taxOverrideStore?.replaceAll(payload.taxOverrides)
+            preferences.applyRestored(
+                amountsHidden = payload.settings.amountsHidden,
+                hideAmountsOnOpen = payload.settings.hideAmountsOnOpen,
+                scopeId = payload.settings.scopeId,
+            )
+            context?.let { CasPasswordStore(it).delete() }
+        }.exceptionOrNull()?.let {
+            "The backup was restored, but finishing touches " +
+                "(display settings, tax overrides or clearing the " +
+                "saved statement password) did not complete. " +
+                "Check Privacy centre before importing again."
+        }
         return RestoreResult(
             backupCounts = payload.counts,
             newEvents = payload.events.size,
             duplicateEvents = 0,
+            postCommitWarning = warning,
         )
     }
 
@@ -237,6 +303,9 @@ class RoomBackupStore(
             if (plan.importItemsToInsert.isNotEmpty()) {
                 db.importDao().insertItems(plan.importItemsToInsert)
             }
+            if (plan.cancelledLegsToInsert.isNotEmpty()) {
+                db.importDao().insertCancelledLegs(plan.cancelledLegsToInsert)
+            }
             plan.pricesToUpsert.forEach { db.priceDao().upsert(it) }
             if (plan.eventsToInsert.isNotEmpty()) {
                 ensureSettingsRow(now)
@@ -255,22 +324,33 @@ class RoomBackupStore(
                 events = before.counts.events + plan.eventsToInsert.size,
                 prices = after.prices,
                 imports = before.counts.imports + plan.importsToInsert.size,
+                cancelledLegs = before.counts.cancelledLegs +
+                    plan.cancelledLegsToInsert.size,
             )
             check(after == expected && after.prices >= before.counts.prices) {
                 "merge verification failed; nothing was changed"
             }
             plan
         }
-        taxOverrideStore?.addMissing(plan.taxOverridesToSave)
-        // First-run merge-restore must onboard too: without this the
-        // restored ledger sat behind the first-run screen on every
-        // restart. Merging into an onboarded install is a no-op;
-        // merging while exploring sample data exits sample mode.
-        preferences.setOnboarded(onboarded = true, isSample = false)
+        // Post-commit, as in replace: a failure here must not
+        // report the merge as not having happened.
+        val warning = runCatching {
+            taxOverrideStore?.addMissing(plan.taxOverridesToSave)
+            // First-run merge-restore must onboard too: without
+            // this the restored ledger sat behind the first-run
+            // screen on every restart. Merging into an onboarded
+            // install is a no-op; merging while exploring sample
+            // data exits sample mode.
+            preferences.setOnboarded(onboarded = true, isSample = false)
+        }.exceptionOrNull()?.let {
+            "The backup was merged, but finishing touches (tax " +
+                "overrides or first-run setup) did not complete."
+        }
         return RestoreResult(
             backupCounts = payload.counts,
             newEvents = plan.newEvents,
             duplicateEvents = plan.duplicateEvents,
+            postCommitWarning = warning,
         )
     }
 
@@ -343,13 +423,23 @@ class RoomBackupStore(
         }
     }
 
-    /** Caller must hold a transaction (or accept a racy read). */
-    private suspend fun snapshotLocked(): BackupPayload {
+    /**
+     * Caller must hold a transaction for the DB rows. Prefs and
+     * tax overrides are passed in when the caller captured them
+     * before the transaction (see [snapshot]); internal
+     * verification calls read them here, where only counts
+     * matter and display prefs cannot affect the check.
+     */
+    private suspend fun snapshotLocked(
+        capturedPrefs: AppPrefs? = null,
+        capturedOverrides: List<TaxOverride>? = null,
+    ): BackupPayload {
         val settings = db.settingsDao().get()
-        val prefs = preferences.prefs.first()
+        val prefs = capturedPrefs ?: preferences.prefs.first()
         val people = db.personDao().getAllSnapshot()
-        val taxOverrides = taxOverrideStore?.overrides?.first()
-            ?.values?.sortedBy { it.key }.orEmpty()
+        val taxOverrides = capturedOverrides
+            ?: taxOverrideStore?.overrides?.first()
+                ?.values?.sortedBy { it.key }.orEmpty()
         // A stale scope (person since deleted) must not make our own
         // backup unrestorable; fall back to the family scope.
         val scopeId = prefs.scopeId.takeIf { scope ->
@@ -359,11 +449,18 @@ class RoomBackupStore(
             exportedAt = Instant.now(),
             people = people,
             accounts = db.accountDao().getAllSnapshot(),
-            instruments = db.instrumentDao().observeAllSnapshot(),
+            // Canonical: benchmark placeholder identifiers are
+            // stripped even if a legacy row still carries them,
+            // so our own backup can never collide with a real
+            // holding of the proxy fund on restore.
+            instruments = BackupPayloadCodec.canonicalInstruments(
+                db.instrumentDao().observeAllSnapshot(),
+            ),
             events = db.ledgerEventDao().getAll(),
             prices = db.priceDao().getAllSnapshot(),
             imports = db.importDao().getAllSnapshot(),
             importItems = db.importDao().getAllItemsSnapshot(),
+            cancelledLegs = db.importDao().getAllCancelledLegsSnapshot(),
             settings = BackupSettings(
                 appLockMethod = settings?.appLockMethod
                     ?: BackupSettings().appLockMethod,

@@ -1,6 +1,7 @@
 package com.homefolio.app.data.importing
 
 import android.content.Context
+import com.homefolio.ingest.CasPositionedAtom
 import com.homefolio.ingest.ExtractedText
 import com.homefolio.ingest.PdfExtractionException
 import com.homefolio.ingest.PdfTextExtractor
@@ -233,6 +234,25 @@ internal fun pdfAlternateModes(primaryWasPositioned: Boolean): List<PdfExtractio
         )
     }
 
+
+/**
+ * Issuer evidence tokens preserved from the sorted pass:
+ * positioned extraction drops vertical watermarks
+ * (CAMSCASWS/KFINCASWS), so source detection on positioned
+ * text alone loses the decisive marker. Marker tokens only.
+ */
+internal fun casSourceEvidence(text: String): String {
+    val upper = text.uppercase()
+    val markers = listOf(
+        "CAMSCASWS", "KFINCASWS", "NSDLCASWS", "CDSLCASWS",
+        "MFCENTRALDETAILCAS", "MFCENTRALCASSUMMARY",
+        "CENTRAL DEPOSITORY SERVICES",
+        "NATIONAL SECURITIES DEPOSITORY",
+        "NSDL CONSOLIDATED ACCOUNT STATEMENT",
+    )
+    return markers.filter { it in upper }.joinToString("\n")
+}
+
 class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
 
     private val appContext = context.applicationContext
@@ -242,6 +262,9 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
 
     @Volatile
     private var lastPrimaryWasPositioned = false
+
+    @Volatile
+    private var lastSourceEvidence: String = ""
 
     init {
         ensureResources()
@@ -275,7 +298,10 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
         val head = sorted.fullText.lines().take(60)
             .joinToString("\n").uppercase()
         lastPrimaryWasPositioned = false
-        if (!positionedPrimaryForHead(head)) return sorted
+        lastSourceEvidence = casSourceEvidence(sorted.fullText)
+        if (!positionedPrimaryForHead(head)) {
+            return sorted.copy(sourceEvidence = lastSourceEvidence)
+        }
         val positioned = runCatching {
             extract(pdfBytes, password, Mode.POSITIONED)
         }.getOrNull()
@@ -284,9 +310,10 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
         return if (positioned != null && positioned.fullText.isNotBlank()) {
             positioned.copy(
                 warnings = sorted.warnings + positioned.warnings,
+                sourceEvidence = lastSourceEvidence,
             )
         } else {
-            sorted
+            sorted.copy(sourceEvidence = lastSourceEvidence)
         }
     }
 
@@ -298,6 +325,7 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
         val mode = pdfAlternateModes(lastPrimaryWasPositioned)
             .getOrNull(attempt - 1) ?: return null
         return extract(pdfBytes, password, Mode.valueOf(mode.name))
+            .copy(sourceEvidence = lastSourceEvidence)
     }
 
     private enum class Mode { SORTED, LAYOUT, CONTENT_ORDER, POSITIONED }
@@ -368,6 +396,8 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
             var totalChars = 0
             var truncatedForSize = false
             val pages = ArrayList<String>(pageLimit)
+            val positionedPages =
+                ArrayList<List<CasPositionedAtom>>(pageLimit)
             for (page in 1..pageLimit) {
                 if (totalChars > MAX_EXTRACTED_CHARS) {
                     truncatedForSize = true
@@ -388,6 +418,10 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
                 }
                 totalChars += text.length
                 pages += text
+                // Word-box atoms for the casparser CAMS/KFintech
+                // port (geometry seam; empty in flat modes).
+                positionedPages += positioned?.atomsSnapshot(page)
+                    ?: emptyList()
             }
             val blankPages = pages.count { it.isBlank() }
             val allBlank = pages.all { it.isBlank() }
@@ -426,7 +460,11 @@ class PdfBoxTextExtractor(context: Context) : AlternatePdfTextExtractor {
                     "reading stopped after ${pages.size} page(s) to keep " +
                     "the import responsive. Later pages are missing."
             }
-            return ExtractedText(pages = pages, warnings = warnings)
+            return ExtractedText(
+                pages = pages,
+                warnings = warnings,
+                positionedPages = positionedPages,
+            )
         }
     }
 
@@ -537,6 +575,7 @@ internal data class PositionedTextAtom(
     val text: String,
     val fontName: String = "",
     val isVertical: Boolean = false,
+    val height: Float = 8f,
 )
 
 internal object PositionedLineBuilder {
@@ -645,6 +684,7 @@ internal class PositionedTextStripper : PDFTextStripper() {
             var runEndX = 0f
             var runFont = ""
             var runVertical = false
+            var runHeight = 8f
             var hasRun = false
 
             fun flush() {
@@ -658,6 +698,7 @@ internal class PositionedTextStripper : PDFTextStripper() {
                         text = s,
                         fontName = runFont,
                         isVertical = runVertical,
+                        height = runHeight,
                     )
                 }
                 runText = StringBuilder()
@@ -686,14 +727,18 @@ internal class PositionedTextStripper : PDFTextStripper() {
                         gap >= PositionedLineBuilder.COLUMN_GAP_PT
                     )
                 if (newRun) flush()
+                val pHeight = runCatching { pos.heightDir }
+                    .getOrDefault(8f).takeIf { it > 0f } ?: 8f
                 if (!hasRun) {
                     runY = py
                     runX = px
                     runEndX = pEndX
                     runFont = fontName
                     runVertical = false
+                    runHeight = pHeight
                     hasRun = true
                 } else {
+                    runHeight = maxOf(runHeight, pHeight)
                     if (gap >= PositionedLineBuilder.WORD_GAP_PT &&
                         runText.isNotEmpty() && !runText.last().isWhitespace() &&
                         !unicode.first().isWhitespace()
@@ -710,5 +755,24 @@ internal class PositionedTextStripper : PDFTextStripper() {
     }
 
     fun renderLines(): String = PositionedLineBuilder.buildLines(atoms)
+
+    /**
+     * Word-box atoms for the core casparser port. Filter/dedupe is
+     * the port's job (extract.py overlay dedup); vertical and
+     * non-Latin runs were already dropped while walking positions.
+     */
+    fun atomsSnapshot(page: Int): List<CasPositionedAtom> =
+        atoms.map { atom ->
+            CasPositionedAtom(
+                page = page,
+                baselineY = atom.y,
+                x0 = atom.x,
+                x1 = atom.endX,
+                height = atom.height,
+                text = atom.text,
+                fontName = atom.fontName,
+                isVertical = atom.isVertical,
+            )
+        }
 }
 

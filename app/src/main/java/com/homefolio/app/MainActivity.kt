@@ -1,25 +1,22 @@
 package com.homefolio.app
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
@@ -28,18 +25,11 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Shapes
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,50 +39,48 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import com.homefolio.app.feature.backup.BackupRestoreHost
-import com.homefolio.app.feature.datahealth.DataHealthEntryRow
 import com.homefolio.app.feature.datahealth.DataHealthScreen
 import com.homefolio.app.feature.detail.HoldingDetailScreen
 import com.homefolio.app.feature.firstrun.FirstRunScreen
 import com.homefolio.app.feature.holdings.HoldingsScreen
 import com.homefolio.app.feature.inbox.InboxScreen
+import com.homefolio.app.feature.inbox.ShareImportIntent
 import com.homefolio.app.feature.inbox.StatementImportHost
 import com.homefolio.app.feature.importreview.ImportReviewScreen
 import com.homefolio.app.feature.privacy.PrivacyScreen
 import com.homefolio.app.feature.settings.LicencesScreen
 import com.homefolio.app.feature.settings.SettingsScreen
 import com.homefolio.app.feature.summary.SummaryScreen
+import com.homefolio.app.feature.lookthrough.LookThroughScreen
+import com.homefolio.app.feature.reconcile.ReconcileScreen
+import com.homefolio.app.ui.components.AssetBucket
+import com.homefolio.app.ui.shell.AppShell
+import com.homefolio.app.ui.shell.Destination
+import com.homefolio.app.ui.shell.PaletteHolding
+import com.homefolio.app.ui.theme.PassbookTheme
+import com.homefolio.app.ui.theme.ThemeLook
+import com.homefolio.app.ui.theme.ThemeMode
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
 import com.homefolio.app.feature.tax.TaxScreen
 import com.homefolio.app.ui.components.DoubleArchMark
-import com.homefolio.app.ui.components.HfContentWidth
 import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfDialog
-import com.homefolio.app.ui.components.HfTabularFigures
-import com.homefolio.app.ui.components.hfEntrance
-import com.homefolio.app.ui.components.HfIcon
-import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.PrimaryButton
-import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.security.LockScreen
 import com.homefolio.app.security.authenticate
@@ -104,77 +92,102 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.Instant
 
-// Midnight Champagne tokens — no green shades anywhere. Values live in
-// the design system (ui/components/Tokens.kt); these names stay for the shell.
-val InkNavy = HfColors.Background
-val RaisedNavy = HfColors.Raised
-val Champagne = HfColors.Champagne
-val Ivory = HfColors.Ivory
-val MutedSlate = HfColors.MutedSlate
-val Hairline = HfColors.Hairline
-val MutedRose = HfColors.LossRose
-
-private val HomefolioColors = darkColorScheme(
-    primary = Champagne, onPrimary = HfColors.OnChampagne,
-    primaryContainer = HfColors.ChampagneTint,
-    onPrimaryContainer = HfColors.OnChampagneWash,
-    inversePrimary = HfColors.OnChampagne,
-    secondary = HfColors.Secondary, onSecondary = InkNavy,
-    secondaryContainer = HfColors.Higher, onSecondaryContainer = Ivory,
-    tertiary = HfColors.SegmentMauve, onTertiary = InkNavy,
-    tertiaryContainer = HfColors.Higher, onTertiaryContainer = Ivory,
-    background = InkNavy, onBackground = Ivory,
-    surface = RaisedNavy, onSurface = Ivory,
-    surfaceVariant = HfColors.Higher, onSurfaceVariant = HfColors.Secondary,
-    surfaceTint = RaisedNavy,
-    inverseSurface = Ivory, inverseOnSurface = InkNavy,
-    surfaceDim = InkNavy, surfaceBright = HfColors.Higher,
-    surfaceContainerLowest = InkNavy,
-    surfaceContainerLow = RaisedNavy,
-    surfaceContainer = RaisedNavy,
-    surfaceContainerHigh = HfColors.Higher,
-    surfaceContainerHighest = HfColors.Higher,
-    outline = HfColors.Outline, outlineVariant = Hairline,
-    error = MutedRose, onError = InkNavy,
-    errorContainer = HfColors.Higher, onErrorContainer = Ivory,
-    scrim = InkNavy,
-)
-
-private val HomefolioShapes = Shapes(
-    extraSmall = RoundedCornerShape(HfShape.SmallRadius),
-    small = RoundedCornerShape(HfShape.SmallRadius),
-    medium = RoundedCornerShape(HfShape.ControlRadius),
-    large = RoundedCornerShape(HfShape.CardRadius),
-    extraLarge = RoundedCornerShape(HfShape.ArchTopRadius),
-)
-
-// Material defaults (dialogs, menus, fields in every stream) speak the
-// same type scale as the design system instead of Roboto defaults.
-private val HomefolioTypography = Typography(
-    displayLarge = HfTextStyles.DisplayFigure.copy(color = Ivory),
-    displayMedium = HfTextStyles.FigureLarge.copy(color = Ivory),
-    displaySmall = HfTextStyles.ScreenTitle.copy(color = Ivory),
-    headlineLarge = HfTextStyles.ScreenTitle.copy(color = Ivory),
-    headlineMedium = HfTextStyles.ScreenTitle.copy(color = Ivory),
-    headlineSmall = HfTextStyles.SectionTitle.copy(color = Ivory),
-    titleLarge = HfTextStyles.SectionTitle.copy(color = Ivory),
-    titleMedium = HfTextStyles.CardTitle.copy(color = Ivory),
-    titleSmall = HfTextStyles.Input.copy(color = Ivory),
-    bodyLarge = HfTextStyles.Body.copy(color = Ivory),
-    bodyMedium = HfTextStyles.Body.copy(color = Ivory),
-    bodySmall = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-    labelLarge = HfTextStyles.Label.copy(color = Ivory),
-    labelMedium = HfTextStyles.Label.copy(color = Ivory),
-    labelSmall = HfTextStyles.Caption.copy(color = HfColors.Secondary),
-)
+// Passbook tokens live in ui/theme/PassbookTokens.kt; these legacy
+// names are live getters onto the current palette for the shell's
+// startup/lock screens. Never capture them in a top-level val.
+private val InkNavy: Color get() = HfColors.Background
+private val RaisedNavy: Color get() = HfColors.Raised
+private val Champagne: Color get() = HfColors.Champagne
+private val Ivory: Color get() = HfColors.Ivory
+private val MutedSlate: Color get() = HfColors.MutedSlate
+private val HairlineColor: Color get() = HfColors.Hairline
+private val MutedRose: Color get() = HfColors.LossRose
 
 class MainActivity : FragmentActivity() {
+
+    /**
+     * Statement files shared into Homefolio (mail/files share
+     * sheet), held until the app is unlocked and onboarding is
+     * known, then queued exactly like a picker pick. Cleared on
+     * consumption so rotation never re-queues them; a fresh share
+     * while running arrives via [onNewIntent] (singleTop).
+     */
+    private var sharedImportUris by mutableStateOf<List<Uri>>(emptyList())
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val uris = extractSharedImportUris(intent)
+        if (uris.isNotEmpty()) sharedImportUris = uris
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSharedImportUris(intent: Intent?): List<Uri> {
+        if (intent == null) return emptyList()
+        val single: Uri? = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        val multiple: List<Uri> = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableArrayListExtra(
+                Intent.EXTRA_STREAM, Uri::class.java,
+            ).orEmpty()
+        } else {
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                .orEmpty()
+        }
+        return ShareImportIntent.uriStrings(
+            action = intent.action,
+            singleStream = single?.toString(),
+            multipleStreams = multiple.map { it.toString() },
+        ).map { Uri.parse(it) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
+        // Only a fresh launch consumes the share intent; a
+        // recreation (rotation/process death) must not re-queue
+        // files the user already reviewed or cancelled.
+        if (savedInstanceState == null) {
+            sharedImportUris = extractSharedImportUris(intent)
+        }
+        // Passbook mode persists per device (map §2.1); applied
+        // before first paint so there is no light/dark flash.
+        val themePrefs = getSharedPreferences("homefolio_theme", MODE_PRIVATE)
+        val initialMode = runCatching {
+            ThemeMode.valueOf(
+                themePrefs.getString("mode", ThemeMode.System.name)
+                    ?: ThemeMode.System.name,
+            )
+        }.getOrDefault(ThemeMode.System)
+        val initialLook = runCatching {
+            ThemeLook.valueOf(
+                themePrefs.getString("look", ThemeLook.Passbook.name)
+                    ?: ThemeLook.Passbook.name,
+            )
+        }.getOrDefault(ThemeLook.Passbook)
+        val systemDark = (resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        fun applySystemBars(mode: ThemeMode, look: ThemeLook) {
+            val dark = when (mode) {
+                ThemeMode.System -> systemDark
+                ThemeMode.Light -> false
+                ThemeMode.Dark -> true
+            }
+            HfColors.applyPalette(look.palette(dark))
+            val style = if (dark) {
+                SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT,
+                )
+            }
+            enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        }
+        applySystemBars(initialMode, initialLook)
         // Read previous launch's checkpoint BEFORE overwriting it: if the
         // last launch died (even natively) before the first screen, show
         // exactly where it stopped and wait for Continue.
@@ -188,6 +201,22 @@ class MainActivity : FragmentActivity() {
             (previousCheckpoint != null &&
                 previousCheckpoint != StartupCheckpoint.FIRST_SCREEN)
         setContent {
+            var themeMode by remember { mutableStateOf(initialMode) }
+            // Look lives here, not in AppShell, so routes outside
+            // the shell (Detail, ImportReview, lock, startup)
+            // keep the chosen look instead of reverting to
+            // Passbook.
+            var themeLook by remember { mutableStateOf(initialLook) }
+            val onThemeMode: (ThemeMode) -> Unit = { mode ->
+                themeMode = mode
+                themePrefs.edit().putString("mode", mode.name).apply()
+                applySystemBars(mode, themeLook)
+            }
+            val onThemeLook: (ThemeLook) -> Unit = { look ->
+                themeLook = look
+                themePrefs.edit().putString("look", look.name).apply()
+                applySystemBars(themeMode, look)
+            }
             var gateDismissed by remember { mutableStateOf(!stoppedEarly) }
             var state by remember { mutableStateOf<HomefolioStateHolder?>(null) }
             var startupError by remember { mutableStateOf<Throwable?>(null) }
@@ -222,17 +251,21 @@ class MainActivity : FragmentActivity() {
             val error = startupError
             val readyState = state
             when {
-                !gateDismissed -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
+                !gateDismissed -> PassbookTheme(mode = themeMode, look = themeLook) {
                     LastLaunchStoppedScreen(
                         checkpoint = previousCheckpoint ?: "unknown",
                         crashReport = previousCrash,
                     ) { gateDismissed = true }
                 }
-                error != null -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
+                error != null -> PassbookTheme(mode = themeMode, look = themeLook) {
                     StartupErrorScreen(error, liveCheckpoint, onRetry = { startupError = null; retryKey++ })
                 }
-                readyState != null -> HomefolioApp(readyState)
-                else -> MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
+                readyState != null -> HomefolioApp(
+                    readyState, themeMode, onThemeMode, themeLook, onThemeLook,
+                    sharedImportUris = sharedImportUris,
+                    onSharedImportConsumed = { sharedImportUris = emptyList() },
+                )
+                else -> PassbookTheme(mode = themeMode, look = themeLook) {
                     LoadingScreen()
                 }
             }
@@ -240,27 +273,55 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-private enum class Tab(val label: String, val icon: ImageVector) {
-    Summary("Summary", HfIcons.summary),
-    Holdings("Holdings", HfIcons.holdings),
-    Inbox("Inbox", HfIcons.inbox),
-    More("More", HfIcons.more),
-}
-
 private sealed interface Route {
     data object FirstRun : Route
-    data class Main(val tab: Tab) : Route
+    data class Main(val destination: Destination) : Route
     data class Detail(val holdingId: String) : Route
     data object ImportReview : Route
-    data object Tax : Route
     data object Privacy : Route
-    data object Settings : Route
     data object Licences : Route
-    data object DataHealth : Route
 }
 
+/** Route survives rotation/process death as a plain string. */
+private val RouteSaver =
+    androidx.compose.runtime.saveable.Saver<Route, String>(
+        save = { route ->
+            when (route) {
+                Route.FirstRun -> "firstrun"
+                is Route.Main -> "main:${route.destination.name}"
+                is Route.Detail -> "detail:${route.holdingId}"
+                Route.ImportReview -> "import-review"
+                Route.Privacy -> "privacy"
+                Route.Licences -> "licences"
+            }
+        },
+        restore = { saved ->
+            when {
+                saved.startsWith("main:") -> Route.Main(
+                    Destination.entries.firstOrNull {
+                        it.name == saved.removePrefix("main:")
+                    } ?: Destination.Summary,
+                )
+                saved.startsWith("detail:") ->
+                    Route.Detail(saved.removePrefix("detail:"))
+                saved == "import-review" -> Route.ImportReview
+                saved == "privacy" -> Route.Privacy
+                saved == "licences" -> Route.Licences
+                else -> Route.FirstRun
+            }
+        },
+    )
+
 @Composable
-fun HomefolioApp(state: HomefolioStateHolder) {
+fun HomefolioApp(
+    state: HomefolioStateHolder,
+    themeMode: ThemeMode = ThemeMode.System,
+    onThemeMode: (ThemeMode) -> Unit = {},
+    themeLook: ThemeLook = ThemeLook.Passbook,
+    onThemeLook: (ThemeLook) -> Unit = {},
+    sharedImportUris: List<Uri> = emptyList(),
+    onSharedImportConsumed: () -> Unit = {},
+) {
     val appContext = LocalContext.current
     // Async startup failures (Room/SQLCipher/DataStore collectors)
     // land here; show the error screen instead of crashing or
@@ -268,7 +329,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
     val asyncStartupError by state.startupError.collectAsState()
     val liveCheckpoint by StartupCheckpoint.current.collectAsState()
     if (asyncStartupError != null) {
-        MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
+        PassbookTheme(mode = themeMode, look = themeLook) {
             StartupErrorScreen(asyncStartupError!!, liveCheckpoint)
         }
         return
@@ -276,16 +337,27 @@ fun HomefolioApp(state: HomefolioStateHolder) {
     LaunchedEffect(Unit) {
         StartupCheckpoint.write(appContext, StartupCheckpoint.FIRST_SCREEN)
     }
-    MaterialTheme(colorScheme = HomefolioColors, typography = HomefolioTypography, shapes = HomefolioShapes) {
-        var route by remember { mutableStateOf<Route>(Route.FirstRun) }
-        var routed by remember { mutableStateOf(false) }
+    PassbookTheme(mode = themeMode, look = themeLook) {
+        var route by rememberSaveable(stateSaver = RouteSaver) {
+            mutableStateOf<Route>(Route.FirstRun)
+        }
+        var routed by rememberSaveable { mutableStateOf(false) }
+        // Bucket lives here, not per-ShellRoute call site, so it
+        // survives destination/route switches and process death.
+        var bucketOrdinal by rememberSaveable {
+            mutableStateOf(AssetBucket.All.ordinal)
+        }
+        val bucket = AssetBucket.entries.getOrElse(bucketOrdinal) {
+            AssetBucket.All
+        }
+        val onBucket: (AssetBucket) -> Unit = { bucketOrdinal = it.ordinal }
         val onboarded by state.onboarded.collectAsState()
         // Restart restores: onboarded users go straight to Summary;
         // delete-all clears onboarding and returns to first-run.
         LaunchedEffect(onboarded) {
             when (onboarded) {
                 true -> if (!routed) {
-                    route = Route.Main(Tab.Summary)
+                    route = Route.Main(Destination.Summary)
                     routed = true
                 }
                 false -> {
@@ -298,13 +370,18 @@ fun HomefolioApp(state: HomefolioStateHolder) {
         // System Back navigates up the in-app hierarchy instead of
         // closing the app from Detail, Tax, Privacy, Settings, etc.
         val backTarget: Route? = when (val current = route) {
-            is Route.Detail -> Route.Main(Tab.Holdings)
-            Route.ImportReview -> Route.Main(Tab.Inbox)
-            Route.Licences -> Route.Settings
-            Route.Tax, Route.Privacy, Route.Settings, Route.DataHealth ->
-                Route.Main(Tab.More)
-            is Route.Main -> if (current.tab != Tab.Summary) {
-                Route.Main(Tab.Summary)
+            is Route.Detail -> Route.Main(Destination.Holdings)
+            // Cancelling an onboarding import returns to the
+            // first-run doors, not an Inbox the user never
+            // onboarded into.
+            Route.ImportReview -> if (onboarded == true) {
+                Route.Main(Destination.Inbox)
+            } else {
+                Route.FirstRun
+            }
+            Route.Licences, Route.Privacy -> Route.Main(Destination.Settings)
+            is Route.Main -> if (current.destination != Destination.Summary) {
+                Route.Main(Destination.Summary)
             } else {
                 null
             }
@@ -396,6 +473,24 @@ fun HomefolioApp(state: HomefolioStateHolder) {
         LaunchedEffect(locked) {
             if (locked == true) tryUnlock()
         }
+        // Shared statement(s): queue them like a picker pick once
+        // onboarding is known and the app is unlocked (never
+        // import behind the lock screen). Inbox hosts the
+        // password/sheet/mapper prompts and routes the preview
+        // to Import review; a fresh install starts import first
+        // so onboarding completes on commit, as with the picker.
+        LaunchedEffect(sharedImportUris, onboarded, locked) {
+            if (sharedImportUris.isEmpty() || onboarded == null ||
+                locked != false
+            ) {
+                return@LaunchedEffect
+            }
+            if (onboarded == false) state.startImport()
+            route = Route.Main(Destination.Inbox)
+            routed = true
+            state.importPickedFiles(sharedImportUris)
+            onSharedImportConsumed()
+        }
 
         Surface(modifier = Modifier.fillMaxSize(), color = InkNavy) {
             if (locked == null) {
@@ -431,7 +526,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                     BackupRestoreHost(
                         state = state,
                         onRestored = {
-                            route = Route.Main(Tab.Summary)
+                            route = Route.Main(Destination.Summary)
                             routed = true
                         },
                     ) { launchRestore, restoreStatus, _ ->
@@ -440,25 +535,46 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                             onReviewReady = { route = Route.ImportReview },
                             onManualEntry = {
                                 state.startManually()
-                                route = Route.Main(Tab.Holdings)
+                                route = Route.Main(Destination.Holdings)
                                 routed = true
                             },
                         ) { launchPicker ->
+                            val importState by state.importState
+                                .collectAsState()
                             FirstRunScreen(
+                                importBusy = importState.busy,
+                                importProgressStage =
+                                    importState.progressStage,
+                                importStatus = if (
+                                    importState.phase ==
+                                    com.homefolio.app.ui.state
+                                        .ImportPhase.IDLE
+                                ) {
+                                    importState.message
+                                } else {
+                                    null
+                                },
+                                onCancelImport = {
+                                    state.cancelBusyImport()
+                                },
                                 onExploreSample = {
                                     state.exploreSampleData()
-                                    route = Route.Main(Tab.Summary)
+                                    route = Route.Main(Destination.Summary)
                                     routed = true
                                 },
                                 onImportStatement = {
-                                    // Import starts from an empty database, then
-                                    // the system picker chooses the statement.
+                                    // Claim routing before the picker
+                                    // opens: the onboarded effect must
+                                    // never yank this route to Summary
+                                    // mid-pick, uncomposing the picker
+                                    // host and losing the picked file.
+                                    routed = true
                                     state.startImport()
                                     launchPicker()
                                 },
                                 onStartManually = {
                                     state.startManually()
-                                    route = Route.Main(Tab.Summary)
+                                    route = Route.Main(Destination.Summary)
                                     routed = true
                                 },
                                 onRestoreBackup = launchRestore,
@@ -471,66 +587,150 @@ fun HomefolioApp(state: HomefolioStateHolder) {
                     HoldingDetailScreen(
                         state = state,
                         holdingId = r.holdingId,
-                        onBack = { route = Route.Main(Tab.Holdings) },
+                        onBack = { route = Route.Main(Destination.Holdings) },
                     )
                 }
                 Route.ImportReview -> RouteInsets {
                     ImportReviewScreen(
                         state = state,
-                        onBack = { route = Route.Main(Tab.Inbox) },
+                        onBack = {
+                            route = if (onboarded == true) {
+                                Route.Main(Destination.Inbox)
+                            } else {
+                                Route.FirstRun
+                            }
+                        },
                     )
                 }
-                Route.Tax -> ScaffoldWithNav(Tab.More, { route = Route.Main(it) }) {
-                    TaxScreen(state)
-                }
-                Route.Privacy -> ScaffoldWithNav(Tab.More, { route = Route.Main(it) }) {
+                Route.Privacy -> ShellRoute(
+                    state = state,
+                    destination = Destination.Settings,
+                    themeMode = themeMode,
+                    onThemeMode = onThemeMode,
+                    themeLook = themeLook,
+                    onThemeLook = onThemeLook,
+                    onDestination = { route = Route.Main(it) },
+                    onFirstRunOptions = { route = Route.FirstRun },
+                    bucket = bucket,
+                    onBucket = onBucket,
+                ) { _, _ ->
                     PrivacyScreen(state)
                 }
-                Route.Settings -> ScaffoldWithNav(Tab.More, { route = Route.Main(it) }) {
-                    SettingsScreen(
-                        state = state,
-                        onBack = { route = Route.Main(Tab.More) },
-                        onOpenPrivacy = { route = Route.Privacy },
-                        onOpenLicences = { route = Route.Licences },
+                Route.Licences -> ShellRoute(
+                    state = state,
+                    destination = Destination.Settings,
+                    themeMode = themeMode,
+                    onThemeMode = onThemeMode,
+                    themeLook = themeLook,
+                    onThemeLook = onThemeLook,
+                    onDestination = { route = Route.Main(it) },
+                    onFirstRunOptions = { route = Route.FirstRun },
+                    bucket = bucket,
+                    onBucket = onBucket,
+                ) { _, _ ->
+                    LicencesScreen(
+                        onBack = { route = Route.Main(Destination.Settings) },
                     )
                 }
-                Route.Licences -> ScaffoldWithNav(Tab.More, { route = Route.Main(it) }) {
-                    LicencesScreen(onBack = { route = Route.Settings })
-                }
-                Route.DataHealth -> ScaffoldWithNav(Tab.More, { route = Route.Main(it) }) {
-                    DataHealthScreen(
-                        state = state,
-                        onBack = { route = Route.Main(Tab.More) },
-                        onHoldingClick = { route = Route.Detail(it) },
-                        onOpenSettings = { route = Route.Settings },
-                        onOpenHoldings = { route = Route.Main(Tab.Holdings) },
-                    )
-                }
-                is Route.Main -> ScaffoldWithNav(r.tab, { route = Route.Main(it) }) {
-                    when (r.tab) {
-                        Tab.Summary -> SummaryScreen(
+                is Route.Main -> ShellRoute(
+                    state = state,
+                    destination = r.destination,
+                    themeMode = themeMode,
+                    onThemeMode = onThemeMode,
+                    themeLook = themeLook,
+                    onThemeLook = onThemeLook,
+                    onDestination = { route = Route.Main(it) },
+                    onFirstRunOptions = { route = Route.FirstRun },
+                    bucket = bucket,
+                    onBucket = onBucket,
+                    onHoldingClick = { route = Route.Detail(it) },
+                ) { bucket, onBucket ->
+                    when (r.destination) {
+                        Destination.Summary -> SummaryScreen(
                             state = state,
-                            onReviewIncomplete = { route = Route.Main(Tab.Holdings) },
-                            onOpenDataHealth = { route = Route.DataHealth },
+                            bucket = bucket,
+                            onReviewIncomplete = {
+                                route = Route.Main(Destination.Holdings)
+                            },
+                            onOpenDataHealth = {
+                                route = Route.Main(Destination.Quality)
+                            },
+                            onHoldingClick = { route = Route.Detail(it) },
+                            onOpenHoldings = {
+                                route = Route.Main(Destination.Holdings)
+                            },
+                            onOpenTax = { route = Route.Main(Destination.Tax) },
+                            onOpenLookThrough = {
+                                route = Route.Main(Destination.LookThrough)
+                            },
+                            onOpenInbox = { route = Route.Main(Destination.Inbox) },
                         )
-                        Tab.Holdings -> HoldingsScreen(
+                        Destination.Holdings -> HoldingsScreen(
                             state = state,
+                            bucket = bucket,
+                            onBucket = onBucket,
                             onHoldingClick = { route = Route.Detail(it) },
                         )
-                        Tab.Inbox -> InboxScreen(
+                        Destination.Quality -> DataHealthScreen(
+                            state = state,
+                            bucket = bucket,
+                            onBack = { route = Route.Main(Destination.Summary) },
+                            onHoldingClick = { route = Route.Detail(it) },
+                            onOpenSettings = {
+                                route = Route.Main(Destination.Settings)
+                            },
+                            onOpenHoldings = {
+                                route = Route.Main(Destination.Holdings)
+                            },
+                            onOpenBackupSettings = {
+                                route = Route.Main(Destination.Settings)
+                            },
+                            onImportStatements = {
+                                route = Route.Main(Destination.Inbox)
+                            },
+                        )
+                        Destination.LookThrough -> LookThroughScreen(
+                            state = state,
+                            bucket = bucket,
+                            onBack = { route = Route.Main(Destination.Summary) },
+                            onHoldingClick = { route = Route.Detail(it) },
+                            onImportStatements = {
+                                route = Route.Main(Destination.Inbox)
+                            },
+                        )
+                        Destination.Inbox -> InboxScreen(
                             state = state,
                             onReviewReady = { route = Route.ImportReview },
                             onManualEntry = {
-                                route = Route.Main(Tab.Holdings)
+                                route = Route.Main(Destination.Holdings)
                             },
                         )
-                        Tab.More -> MoreScreen(
+                        Destination.Reconcile -> ReconcileScreen(
                             state = state,
-                            onDataHealth = { route = Route.DataHealth },
-                            onSettings = { route = Route.Settings },
-                            onTax = { route = Route.Tax },
-                            onPrivacy = { route = Route.Privacy },
-                            onFirstRunOptions = { route = Route.FirstRun },
+                            bucket = bucket,
+                            onBack = { route = Route.Main(Destination.Summary) },
+                            onHoldingClick = { route = Route.Detail(it) },
+                            onImportStatements = {
+                                route = Route.Main(Destination.Inbox)
+                            },
+                        )
+                        Destination.Tax -> TaxScreen(state, bucket = bucket, onBucket = onBucket)
+                        Destination.Settings -> SettingsScreen(
+                            state = state,
+                            themeMode = themeMode,
+                            onThemeMode = onThemeMode,
+                            onBack = { route = Route.Main(Destination.Summary) },
+                            onOpenPrivacy = { route = Route.Privacy },
+                            onOpenLicences = { route = Route.Licences },
+                            onOpenQuality = {
+                                route = Route.Main(Destination.Quality)
+                            },
+                            onOpenLookThrough = {
+                                route = Route.Main(Destination.LookThrough)
+                            },
+                            onOpenReconcile = {
+                                route = Route.Main(Destination.Reconcile)
+                            },
                         )
                     }
                 }
@@ -544,7 +744,7 @@ fun HomefolioApp(state: HomefolioStateHolder) {
  * ImportReview, Lock, startup): status bar above, gesture/navigation
  * bar below, applied exactly once here in the shell. Screens inside
  * must not add their own statusBarsPadding/navigationBarsPadding.
- * Tab routes get the same guarantee from ScaffoldWithNav instead —
+ * Shell routes get the same guarantee from ShellRoute instead —
  * status inset on its content box, navigation inset on the tab bar —
  * so no route is inset twice and none is missed.
  */
@@ -560,191 +760,118 @@ private fun RouteInsets(content: @Composable () -> Unit) {
     }
 }
 
+/**
+ * Shell-wrapped destination: AppShell chrome (top bar, rail/bottom
+ * nav, sample strip) + status inset once + centred content column.
+ * Summary widens for the margin-notes rail; other screens keep the
+ * 640dp reading column until their own parts widen them. Bucket is
+ * shell state, restored across process death; PAN scope is the
+ * holder's persisted scope. Changing scope/bucket closes any open
+ * holding panel by construction (detail is a separate route).
+ */
 @Composable
-private fun ScaffoldWithNav(tab: Tab, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        // The one status-bar inset for every tab-bar route (Summary,
-        // Holdings, Inbox, More, Tax, Privacy, Settings, Licences,
-        // DataHealth). No navigationBarsPadding here: the content box
-        // ends above the tab bar, which carries that inset itself.
-        // Top/start/end insets only: safeDrawingPadding also added the
-        // bottom nav inset above the tab bar (dead band).
-        Box(
-            Modifier.weight(1f).fillMaxWidth()
-                .windowInsetsPadding(
-                    androidx.compose.foundation.layout.WindowInsets.safeDrawing
-                        .only(
-                            androidx.compose.foundation.layout.WindowInsetsSides.Top +
-                                androidx.compose.foundation.layout.WindowInsetsSides.Horizontal,
-                        ),
+private fun ShellRoute(
+    state: HomefolioStateHolder,
+    destination: Destination,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
+    themeLook: ThemeLook,
+    onThemeLook: (ThemeLook) -> Unit,
+    onDestination: (Destination) -> Unit,
+    onFirstRunOptions: () -> Unit,
+    bucket: AssetBucket,
+    onBucket: (AssetBucket) -> Unit,
+    onHoldingClick: (String) -> Unit = {},
+    content: @Composable (AssetBucket, (AssetBucket) -> Unit) -> Unit,
+) {
+    val data by state.data.collectAsState()
+    val snapshot by state.snapshot.collectAsState()
+    val scopeId by state.scopeId.collectAsState()
+    val amountsHidden by state.amountsHidden.collectAsState()
+    val refresh by state.priceRefresh.collectAsState()
+    val importState by state.importState.collectAsState()
+    Box(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(
+                    WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
                 ),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Box(Modifier.widthIn(max = HfShape.ContentMaxWidth).fillMaxWidth()) { content() }
-        }
-        Hairline()
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(InkNavy)
-                .navigationBarsPadding(),
-        ) {
-            Tab.entries.forEach { t ->
-                val selected = t == tab
-                val tint = if (selected) Champagne else MutedSlate
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .heightIn(min = 56.dp)
-                        .clip(RoundedCornerShape(HfShape.ControlRadius))
-                        .selectable(selected = selected, role = Role.Tab) { onTab(t) }
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = t.label
-                        }
-                        .padding(vertical = HfSpace.Sm, horizontal = HfSpace.Xs),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+            ),
+    ) {
+        AppShell(
+            destination = destination,
+            onDestination = onDestination,
+            scopeOptions = state.scopeOptions(data),
+            scopeId = scopeId,
+            onScope = { state.selectScopeId(it) },
+            bucket = bucket,
+            onBucket = onBucket,
+            amountsHidden = amountsHidden,
+            onTogglePrivacy = { state.toggleAmountsHidden() },
+            themeMode = themeMode,
+            onThemeMode = onThemeMode,
+            look = themeLook,
+            onLook = onThemeLook,
+            isSample = snapshot.isSample,
+            onLeaveSample = { state.startManually() },
+            updating = refresh.running,
+            badges = mapOf(
+                Destination.Quality to snapshot.incompleteCount,
+                Destination.Inbox to if (
+                    importState.phase ==
+                    com.homefolio.app.ui.state.ImportPhase.PREVIEW
                 ) {
-                    HfIcon(icon = t.icon, contentDescription = null, tint = tint)
-                    Spacer(Modifier.height(HfSpace.Xs))
-                    // One line, always: at font_scale 2 "Holdings"
-                    // is wider than its 72dp cell on a 320dp phone and
-                    // previously wrapped mid-word, growing the bar.
-                    Text(
-                        t.label,
-                        textAlign = TextAlign.Center,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = HfTextStyles.Caption.copy(
-                            color = tint,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                    )
+                    importState.needsReview.size
+                } else {
+                    0
+                },
+            ),
+            onFirstRunOptions = onFirstRunOptions,
+            paletteHoldings = snapshot.holdings.map { row ->
+                val instrument = data.instrumentsById[row.instrumentId]
+                val identifier = instrument?.isin ?: instrument?.symbol
+                    ?: instrument?.schemeCode
+                PaletteHolding(
+                    id = state.holdingId(row),
+                    label = row.name,
+                    detail = listOfNotNull(
+                        identifier,
+                        row.assetClass.name.replace('_', ' ').lowercase(),
+                        row.personName,
+                    ).joinToString(" · "),
+                    keywords = listOfNotNull(
+                        identifier, row.accountLabel, row.personName,
+                    ).joinToString(" "),
+                )
+            },
+            onPaletteHolding = onHoldingClick,
+            onSyncFeeds = if (snapshot.isSample) {
+                null
+            } else {
+                { state.refreshPrices() }
+            },
+        ) {
+            Box(
+                Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Box(
+                    Modifier
+                        .widthIn(
+                            max = if (destination == Destination.Summary) {
+                                1280.dp
+                            } else {
+                                HfShape.ContentMaxWidth
+                            },
+                        )
+                        .fillMaxWidth(),
+                ) {
+                    content(bucket, onBucket)
                 }
             }
         }
     }
-}
-
-@Composable
-private fun MoreScreen(
-    state: HomefolioStateHolder,
-    onDataHealth: () -> Unit,
-    onSettings: () -> Unit,
-    onTax: () -> Unit,
-    onPrivacy: () -> Unit,
-    onFirstRunOptions: () -> Unit,
-) {
-    // No statusBarsPadding here: ScaffoldWithNav applies it once for
-    // every tab route, More included.
-    Column(Modifier.fillMaxSize()) {
-        ScreenHeader(title = "More", showArchMark = true)
-        Hairline()
-        // Scrollable so the rows never clip at font_scale 1.3 or in
-        // landscape; the header stays put above the scroll region.
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = HfShape.PageMargin,
-                    end = HfShape.PageMargin,
-                    bottom = HfSpace.Lg,
-                ),
-        ) {
-            DataHealthEntryRow(
-                state = state,
-                onClick = onDataHealth,
-                modifier = Modifier.hfEntrance(),
-            )
-            MoreRow(
-                HfIcons.settings,
-                "Settings",
-                "People, accounts, display, licences, about",
-                onClick = onSettings,
-            )
-            MoreRow(
-                HfIcons.doc,
-                "Tax",
-                "Realised gains, 112A headroom, harvesting",
-                onClick = onTax,
-            )
-            MoreRow(
-                HfIcons.shield,
-                "Privacy centre",
-                "What left this phone, app lock, delete data",
-                onClick = onPrivacy,
-            )
-            MoreRow(
-                HfIcons.refresh,
-                "First-run options",
-                "Sample data, import, manual or restore — your holdings stay",
-                onClick = onFirstRunOptions,
-            )
-        }
-    }
-}
-
-@Composable
-private fun MoreRow(
-    icon: ImageVector,
-    title: String,
-    sub: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(HfShape.ControlRadius))
-            .clickable(role = Role.Button) { onClick() }
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$title. $sub"
-            }
-            // 64dp pitch, matching Settings/Privacy NavRows exactly:
-            // title stack is 40 (CardTitle 20 + Xs + Caption 16, the
-            // same subtitle style NavRow uses — this row previously
-            // used BodySmall, so More subtitles sat a size larger
-            // than every other menu row) plus Md padding top and
-            // bottom. A wrapping sub still grows the row.
-            .padding(vertical = HfSpace.Md),
-        // Tile top aligns with the title and the 20dp chevron box
-        // exactly spans the 20dp CardTitle line, so the chevron
-        // glyph (centred in its box) centres on the title; neither
-        // drifts when the sub wraps.
-        verticalAlignment = Alignment.Top,
-    ) {
-        HfIcon(icon = icon, contentDescription = null, tint = HfColors.Secondary)
-        Spacer(Modifier.width(HfSpace.Lg))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = HfTextStyles.CardTitle.copy(color = Ivory),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(HfSpace.Xs))
-            Text(
-                sub,
-                style = HfTextStyles.Caption.copy(color = MutedSlate),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(HfSpace.Md))
-        // Same −1dp cap-line lift as NavRow/KeyValueRow chevrons;
-        // this one previously sat 3dp lower than NavRow's for the
-        // same title style.
-        HfIcon(
-            icon = HfIcons.chevron,
-            contentDescription = null,
-            modifier = Modifier.offset(y = (-1).dp),
-            tint = MutedSlate,
-        )
-    }
-    Hairline()
 }
 
 @Composable

@@ -10,6 +10,7 @@ import com.homefolio.app.data.model.PortfolioSnapshotBuilder
 import com.homefolio.feeds.FeedConsent
 import com.homefolio.feeds.FeedSource
 import com.homefolio.feeds.RequestLogEntry
+import com.homefolio.ingest.CancelledLegMemory
 import com.homefolio.ingest.ImportPreview
 import com.homefolio.ingest.SourceKind
 import com.homefolio.ledger.AppendResult
@@ -26,6 +27,7 @@ import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 /**
@@ -81,6 +83,12 @@ class DefaultPortfolioRepository(
         source.observe().map { data ->
             PortfolioSnapshotBuilder.build(data, asOf = today(), scope = scope)
         }
+            // Projection/XIRR over the whole ledger is CPU work:
+            // without flowOn it ran in the collector's context —
+            // viewModelScope (Main) in the holder, twice per
+            // emission (scoped + family) — freezing the UI after
+            // a large import commit (ANR "kill app or wait").
+            .flowOn(kotlinx.coroutines.Dispatchers.Default)
 
     override suspend fun snapshot(scope: PanScope): PortfolioSnapshot =
         observeSnapshot(scope).first()
@@ -108,7 +116,17 @@ data class ImportBatch(
     val skippedRows: Int = 0,
     val panMasked: String? = null,
     val fileHash: String? = null,
+    /** Parser version that read the file; null on pre-v5 batches. */
+    val parserVersion: String? = null,
     val undoneAt: Instant? = null,
+    /**
+     * Statement period the file covers, when the parser stated
+     * one (persisted on the import row since v1). Null = not
+     * stated, never guessed from the import date: Quality's
+     * coverage/gap lines use only real periods.
+     */
+    val periodStart: java.time.LocalDate? = null,
+    val periodEnd: java.time.LocalDate? = null,
 )
 
 /** Review decisions carried into commit. */
@@ -154,12 +172,27 @@ data class ImportCommitResult(
      * (ImportRowPlan.supersededIndexes) is the source to fill it from.
      */
     val supersededCount: Int = 0,
+    /** Stored rows removed because the statement cancels them. */
+    val cancelledRemoved: Int = 0,
+    /**
+     * The exact file was already committed (hash + parser
+     * version): nothing was inserted and [batch] is the
+     * original batch (Chavanni commit already_imported).
+     */
+    val alreadyImported: Boolean = false,
     /** Statement closing total vs ledger total after this commit. */
     val reconciliation: ReconciliationSummary? = null,
 )
 
 interface ImportRepository {
     fun observeBatches(): Flow<List<ImportBatch>>
+
+    /**
+     * Cancelled legs remembered by committed folio-CAS batches,
+     * grouped by batch: preview suppresses re-imported copies
+     * of reversed rows instead of resurrecting them.
+     */
+    fun observeCancelledLegMemory(): Flow<List<CancelledLegMemory>>
 
     /** Register a parsed preview. No ledger writes happen here. */
     suspend fun preview(

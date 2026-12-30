@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +45,7 @@ import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
+import com.homefolio.app.ui.components.QuietAction
 import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.hfEntrance
@@ -61,6 +63,12 @@ fun FirstRunScreen(
     onStartManually: () -> Unit,
     onRestoreBackup: (() -> Unit)? = null,
     restoreStatus: String? = null,
+    /** Statement being read/checked after a pick. */
+    importBusy: Boolean = false,
+    importProgressStage: String? = null,
+    /** Failure/cancel message from the last pick, if any. */
+    importStatus: String? = null,
+    onCancelImport: (() -> Unit)? = null,
 ) {
     var busy by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(busy) {
@@ -114,7 +122,7 @@ fun FirstRunScreen(
                     title = "Explore sample data",
                     subtitle = "A made-up family portfolio, nothing of yours",
                     emphasized = false,
-                    enabled = !busy,
+                    enabled = !busy && !importBusy,
                     onClick = { busy = true; onExploreSample() },
                 )
                 FirstRunOption(
@@ -122,7 +130,7 @@ fun FirstRunScreen(
                     title = "Import a statement",
                     subtitle = "CAMS, KFintech, MFCentral, NSDL or CDSL CAS, read on this phone",
                     emphasized = true,
-                    enabled = !busy,
+                    enabled = !busy && !importBusy,
                     onClick = { busy = true; onImportStatement() },
                 )
                 FirstRunOption(
@@ -130,7 +138,7 @@ fun FirstRunScreen(
                     title = "Start manually",
                     subtitle = "Add holdings yourself, one at a time",
                     emphasized = false,
-                    enabled = !busy,
+                    enabled = !busy && !importBusy,
                     onClick = { busy = true; onStartManually() },
                 )
                 if (onRestoreBackup != null) {
@@ -139,10 +147,58 @@ fun FirstRunScreen(
                         title = "Restore from backup",
                         subtitle = "Open an encrypted .hfbackup file from another phone",
                         emphasized = false,
-                        enabled = !busy,
+                        enabled = !busy && !importBusy,
                         onClick = { busy = true; onRestoreBackup() },
                     )
                 }
+            }
+            if (importBusy) {
+                // Animated progress + stage + cancel while the
+                // statement is read/checked off the main thread:
+                // a silent frozen-looking screen read as
+                // "import doesn't work" and invited re-taps.
+                SectionCard {
+                    Text(
+                        text = importProgressStage
+                            ?: "Reading your statement",
+                        style = HfTextStyles.CardTitle
+                            .copy(color = HfColors.Ivory),
+                    )
+                    Spacer(Modifier.height(HfSpace.Md))
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(HfSpace.Xs)
+                            .clip(RoundedCornerShape(HfShape.PillRadius)),
+                        color = HfColors.Champagne,
+                        trackColor = HfColors.Hairline,
+                    )
+                    Spacer(Modifier.height(HfSpace.Sm))
+                    Text(
+                        text = "Large statements can take a while. " +
+                            "Nothing is added until you review it.",
+                        style = HfTextStyles.BodySmall
+                            .copy(color = HfColors.Secondary),
+                    )
+                    if (onCancelImport != null) {
+                        Spacer(Modifier.height(HfSpace.Sm))
+                        QuietAction(
+                            text = "Cancel import",
+                            onClick = onCancelImport,
+                        )
+                    }
+                }
+            }
+            if (!importBusy && importStatus != null) {
+                // Parse failure / cancel used to land in state
+                // nobody on this screen read: the tap looked
+                // like it did nothing.
+                Text(
+                    text = importStatus,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = HfTextStyles.BodySmall
+                        .copy(color = HfColors.LossRose),
+                )
             }
             if (restoreStatus != null) {
                 Text(

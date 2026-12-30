@@ -169,8 +169,10 @@ fun BackupSection(state: HomefolioStateHolder) {
             if (data.isSample) {
                 Spacer(Modifier.height(HfSpace.Sm))
                 MutedText(
-                    "Sample data is on this phone right now. Restoring " +
-                        "with Replace removes it; merging would keep the " +
+                    "Sample data is on this phone right now, so backup " +
+                        "export is off — a sample backup would restore " +
+                        "as a real ledger. Restoring with Replace " +
+                        "removes the sample; merging would keep the " +
                         "sample rows mixed into your ledger.",
                 )
             }
@@ -178,7 +180,7 @@ fun BackupSection(state: HomefolioStateHolder) {
             PrimaryButton(
                 text = if (busy) "Working" else "Save encrypted backup",
                 onClick = { exportDialogShown = true },
-                enabled = !busy,
+                enabled = !busy && !data.isSample,
             )
             Spacer(Modifier.height(HfSpace.Md))
             SecondaryButton(
@@ -309,7 +311,13 @@ fun BackupSection(state: HomefolioStateHolder) {
                                     "ledger ${if (result.newEvents == 1) "entry" else "entries"} " +
                                     "added, ${result.duplicateEvents} already " +
                                     "here and skipped. Your settings were kept."
-                        }
+                        } + (result.postCommitWarning?.let { " $it" } ?: "") +
+                            if (!result.preRestoreSnapshotSaved) {
+                                " No undo snapshot could be saved for " +
+                                    "this restore."
+                            } else {
+                                ""
+                            }
                     } catch (e: BackupException) {
                         status = plainBackupError(e)
                     } catch (e: Exception) {
@@ -617,16 +625,37 @@ private fun RestorePreviewDialog(
             ModeRow(
                 title = "Replace everything",
                 body = "Deletes the ledger, prices and request log " +
-                    "on this phone, then restores the backup exactly, " +
-                    "including its display and app-lock settings. " +
-                    "Price-feed consent resets and must be allowed " +
-                    "again. This cannot be undone.",
+                    "on this phone, then restores the backup. Its " +
+                    "display settings come with it; app lock is " +
+                    "never weakened — the stronger of this phone's " +
+                    "and the backup's lock stays. Price-feed " +
+                    "consent resets and must be allowed again, and " +
+                    "the saved statement password and column " +
+                    "mappings on this phone are cleared. The " +
+                    "ledger now on this phone is kept as a " +
+                    "one-time undo snapshot when it can be saved.",
                 selected = mode == RestoreMode.REPLACE,
                 onSelect = { mode = RestoreMode.REPLACE },
             )
+            if (plan.importConflicts.isNotEmpty()) {
+                MutedText(
+                    "${plan.importConflicts.size} import " +
+                        (if (plan.importConflicts.size == 1) {
+                            "batch in the backup has"
+                        } else {
+                            "batches in the backup have"
+                        }) +
+                        " the same ID as a batch here but a " +
+                        "different owner or file, so merging skips " +
+                        "their rows instead of filing them under " +
+                        "the wrong batch.",
+                )
+            }
             MutedText(
                 "Either way, saved statement passwords are not " +
-                    "restored — they were never in the backup.",
+                    "restored — they were never in the backup. " +
+                    "Merging keeps this phone's saved password " +
+                    "and column mappings; replacing clears them.",
             )
         }
     }
