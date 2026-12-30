@@ -30,6 +30,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,12 +62,13 @@ import com.homefolio.app.data.importing.RowConflictChoice
 import com.homefolio.app.data.importing.StatementIdentityResolver
 import com.homefolio.app.data.importing.maskMapperText
 import com.homefolio.app.data.importing.validateNeedsReviewEdit
-import com.homefolio.app.feature.inbox.ColumnMappingDialog
+import com.homefolio.app.feature.inbox.ImportPromptDialogs
 import com.homefolio.app.ui.components.DoubleArchMark
 import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.EmptyState
 import com.homefolio.app.ui.components.Hairline
+import com.homefolio.app.ui.components.HfDialog
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.QuietAction
@@ -96,6 +100,10 @@ import com.homefolio.ingest.TxType
 import java.math.BigDecimal
 import kotlin.math.roundToInt
 
+/** Bounded first-frame rendering caps (see show-all states). */
+private const val REVIEW_ROW_CAP = 50
+private const val REVIEW_DECISION_CAP = 25
+
 /**
  * Import review, wired to the real ingest pipeline + import repository:
  * counts come from classification, each conflict row carries its own
@@ -116,34 +124,48 @@ fun ImportReviewScreen(
     state: HomefolioStateHolder,
     onBack: () -> Unit,
 ) {
-    val importState by state.importState.collectAsState()
-    val amountsHidden by state.amountsHidden.collectAsState()
-    val mappingPrompt by state.columnMappingPrompt.collectAsState()
     val haptics = LocalHapticFeedback.current
-    // Edit-mapping dialog over the preview (banner below).
-    mappingPrompt?.let { current ->
-        ColumnMappingDialog(
-            current = current,
-            amountsHidden = amountsHidden,
-            onFieldChange = { index, field ->
-                state.updateColumnMappingField(index, field)
-            },
-            onFileKindChange = { state.updateColumnMappingFileKind(it) },
-            onTypeSourceChange = { state.updateColumnMappingTypeSource(it) },
-            onDateOrderChange = { state.updateColumnMappingDateOrder(it) },
-            onAmountBasisChange = { state.updateColumnMappingAmountBasis(it) },
-            onAccountNameChange = { state.updateColumnMappingAccountName(it) },
-            onConfirm = { rememberMapping, acknowledged ->
-                HfHaptics.confirm(haptics)
-                state.submitColumnMapping(rememberMapping, acknowledged)
-            },
-            onManualEntry = {
-                state.abandonImportForManualEntry()
-                onBack()
-            },
-            onDismiss = { state.cancelColumnMapping() },
-        )
+    val importState by state.importState.collectAsState()
+    val importQueue by state.importQueue.collectAsState()
+    val queueWaiting = importQueue.count {
+        it.status ==
+            com.homefolio.app.ui.state.QueuedImportStatus.QUEUED
     }
+    val amountsHidden by state.amountsHidden.collectAsState()
+    var showConsentDialog by remember { mutableStateOf(false) }
+    // Password/sheet/mapping prompts: a queued next file can
+    // demand a password while this screen is showing.
+    ImportPromptDialogs(
+        state = state,
+        onManualEntry = {
+            state.abandonImportForManualEntry()
+            onBack()
+        },
+    )
+    // Bounded rendering: a large statement must not compose
+    // every row on the first frame (ANR). Lists cap with an
+    // explicit Show all; Add and every blocking answer stay
+    // reachable without expanding informational lists.
+    var showAllTransactions by remember(
+        importState.preview?.fileName,
+        importState.preview?.transactions?.size,
+    ) { mutableStateOf(false) }
+    var showAllHoldings by remember(
+        importState.preview?.fileName,
+        importState.preview?.holdings?.size,
+    ) { mutableStateOf(false) }
+    var showAllConflicts by remember(
+        importState.preview?.fileName,
+        importState.preview?.conflictCount,
+    ) { mutableStateOf(false) }
+    var showAllReview by remember(
+        importState.preview?.fileName,
+        importState.needsReview.size,
+    ) { mutableStateOf(false) }
+    var showAllSettled by remember(
+        importState.preview?.fileName,
+        importState.preview?.transactions?.size,
+    ) { mutableStateOf(false) }
     if (importState.preview == null && importState.phase == ImportPhase.IDLE &&
         !importState.busy
     ) {
@@ -181,9 +203,17 @@ fun ImportReviewScreen(
             BackHeader(title = "Review import", onBack = onBack)
             Hairline()
             LedgerLoadingState(
-                message = "Reading your statement",
+                message = importState.progressStage
+                    ?: "Reading your statement",
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
+            if (importState.busy) {
+                SecondaryButton(
+                    text = "Cancel import",
+                    onClick = { state.cancelBusyImport() },
+                    modifier = Modifier.padding(HfShape.PageMargin),
+                )
+            }
         }
         return
     }
@@ -199,6 +229,31 @@ fun ImportReviewScreen(
     ) {
         BackHeader(title = "Review import", onBack = onBack, trailingText = "Step 2/2")
         Hairline()
+        if (importQueue.size > 1) {
+            val doneCount = importQueue.count {
+                it.status ==
+                    com.homefolio.app.ui.state.QueuedImportStatus.DONE
+            }
+            val failedCount = importQueue.count {
+                it.status ==
+                    com.homefolio.app.ui.state.QueuedImportStatus.FAILED ||
+                    it.status ==
+                    com.homefolio.app.ui.state.QueuedImportStatus.SKIPPED
+            }
+            Text(
+                text = "Batch: ${importQueue.size} files · " +
+                    "$doneCount added · $failedCount skipped/failed · " +
+                    "$queueWaiting waiting",
+                modifier = Modifier.padding(
+                    horizontal = HfShape.PageMargin,
+                    vertical = HfSpace.Sm,
+                ),
+                style = HfTextStyles.Caption.copy(
+                    color = HfColors.MutedSlate,
+                ),
+            )
+            Hairline()
+        }
 
         Column(
             modifier = Modifier
@@ -319,7 +374,8 @@ fun ImportReviewScreen(
                         if (result != null &&
                             (result.conflictsKeptBoth > 0 ||
                                 result.conflictsReplaced > 0 ||
-                                result.excludedCount > 0)
+                                result.excludedCount > 0 ||
+                                result.cancelledRemoved > 0)
                         ) {
                             Spacer(Modifier.height(HfSpace.Sm))
                             Text(
@@ -330,6 +386,13 @@ fun ImportReviewScreen(
                                         ?.let { "$it existing rows replaced" },
                                     result.excludedCount.takeIf { it > 0 }
                                         ?.let { "$it rows excluded by you" },
+                                    result.cancelledRemoved.takeIf { it > 0 }
+                                        ?.let {
+                                            "$it stored " +
+                                                (if (it == 1) "row" else "rows") +
+                                                " removed as cancelled " +
+                                                "in the statement"
+                                        },
                                 ).joinToString(". ") + ".",
                                 color = HfColors.MutedSlate,
                                 style = HfTextStyles.BodySmall,
@@ -386,7 +449,32 @@ fun ImportReviewScreen(
                     Column(
                         verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
                     ) {
-                        PrimaryButton(text = "Back to Inbox", onClick = onBack)
+                        if (importState.priceRefreshConsentNeeded) {
+                            SecondaryButton(
+                                text = "Allow price feeds",
+                                onClick = { showConsentDialog = true },
+                                enabled = !importState.busy,
+                            )
+                        }
+                        if (queueWaiting > 0) {
+                            PrimaryButton(
+                                text = "Review next file " +
+                                    "($queueWaiting waiting)",
+                                onClick = {
+                                    state.advanceImportQueue()
+                                },
+                                enabled = !importState.busy,
+                            )
+                            SecondaryButton(
+                                text = "Back to Inbox",
+                                onClick = onBack,
+                            )
+                        } else {
+                            PrimaryButton(
+                                text = "Back to Inbox",
+                                onClick = onBack,
+                            )
+                        }
                         SecondaryButton(
                             text = if (importState.busy) "Undoing import" else "Undo this import",
                             onClick = {
@@ -395,6 +483,33 @@ fun ImportReviewScreen(
                             },
                             enabled = !importState.busy,
                         )
+                    }
+                    if (showConsentDialog) {
+                        HfDialog(
+                            onDismissRequest = { showConsentDialog = false },
+                            title = "Allow price feeds?",
+                            confirmText = "Allow and refresh",
+                            onConfirm = {
+                                showConsentDialog = false
+                                state.allowPriceFeedsAfterImport()
+                            },
+                            dismissText = "Not now",
+                        ) {
+                            Text(
+                                text = "Homefolio downloads public price files from AMFI, " +
+                                    "NSE and BSE — those requests send nothing about you. " +
+                                    "Only when a bulk file has no price for a holding you " +
+                                    "own does it ask mfapi.in (mutual funds) or Yahoo " +
+                                    "Finance (shares), sending only that fund or share " +
+                                    "code — never your PAN, holdings or amounts. You can " +
+                                    "switch those per-holding lookups off in Privacy " +
+                                    "centre, where every request is listed (newest 500 " +
+                                    "kept). NPS prices stay off unless you switch them on.",
+                                style = HfTextStyles.BodySmall.copy(
+                                    color = HfColors.Secondary,
+                                ),
+                            )
+                        }
                     }
                     return@Column
                 }
@@ -420,10 +535,22 @@ fun ImportReviewScreen(
                     Column(
                         verticalArrangement = Arrangement.spacedBy(HfSpace.Lg),
                     ) {
-                        PrimaryButton(
-                            text = "Import another statement",
-                            onClick = { state.resetImport(); onBack() },
-                        )
+                        if (queueWaiting > 0) {
+                            PrimaryButton(
+                                text = "Review next file " +
+                                    "($queueWaiting waiting)",
+                                onClick = {
+                                    state.advanceImportQueue()
+                                },
+                            )
+                        } else {
+                            PrimaryButton(
+                                text = "Import another statement",
+                                onClick = {
+                                    state.resetImport(); onBack()
+                                },
+                            )
+                        }
                         SecondaryButton(text = "Back to Inbox", onClick = onBack)
                     }
                     return@Column
@@ -510,11 +637,26 @@ fun ImportReviewScreen(
                     count = preview.duplicateCount,
                     countColor = HfColors.Secondary,
                 )
+                if (preview.cancelledRemovalCount > 0) {
+                    Hairline()
+                    SummaryRow(
+                        label = "Cancelled in statement",
+                        note = "Stored rows removed when you add " +
+                            "this import; undo restores them",
+                        count = preview.cancelledRemovalCount,
+                        countColor = HfColors.LossRose,
+                    )
+                }
                 if (importState.needsReview.isNotEmpty()) {
                     Hairline()
                     SummaryRow(
                         label = "Needs review",
-                        note = "Fix or exclude these rows below",
+                        note = if (importState.blockingReviewCount > 0) {
+                            "Fix or exclude these rows below"
+                        } else {
+                            "Cannot be added from this statement; " +
+                                "skipped when you add"
+                        },
                         count = importState.needsReview.size,
                         countColor = HfColors.LossRose,
                     )
@@ -804,7 +946,19 @@ fun ImportReviewScreen(
                     SectionCard(
                         contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Sm),
                     ) {
-                        preview.holdings.forEachIndexed { index, holding ->
+                        val txIdentityKeys = remember(preview) {
+                            preview.transactions
+                                .mapNotNull {
+                                    it.transaction.instrument.identityKey()
+                                }
+                                .toSet()
+                        }
+                        val shownHoldings = if (showAllHoldings) {
+                            preview.holdings
+                        } else {
+                            preview.holdings.take(REVIEW_ROW_CAP)
+                        }
+                        shownHoldings.forEachIndexed { index, holding ->
                             if (index > 0) Hairline()
                             Column(
                                 modifier = Modifier
@@ -865,10 +1019,7 @@ fun ImportReviewScreen(
                                         val identity =
                                             holding.instrument.identityKey()
                                         val hasTransactions = identity != null &&
-                                            preview.transactions.any {
-                                                it.transaction.instrument
-                                                    .identityKey() == identity
-                                            }
+                                            identity in txIdentityKeys
                                         append(" · ")
                                         append(
                                             when {
@@ -965,6 +1116,15 @@ fun ImportReviewScreen(
                 }
             }
 
+            if (!showAllHoldings &&
+                preview.holdings.size > REVIEW_ROW_CAP
+            ) {
+                QuietAction(
+                    text = "Show all ${preview.holdings.size} holdings",
+                    onClick = { showAllHoldings = true },
+                )
+            }
+
             if (preview.conflictCount > 0) {
                 SectionBlock("Needs your decision") {
                     Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
@@ -1011,9 +1171,14 @@ fun ImportReviewScreen(
                                 }
                             }
                         }
-                        preview.transactions
+                        val conflictRows = preview.transactions
                             .filter { it.classification is Classification.Conflict }
-                            .forEach { row ->
+                        val shownConflicts = if (showAllConflicts) {
+                            conflictRows
+                        } else {
+                            conflictRows.take(REVIEW_DECISION_CAP)
+                        }
+                        shownConflicts.forEach { row ->
                                 ConflictRowCard(
                                     row = row,
                                     existing = importState.conflictExisting[row.index],
@@ -1028,6 +1193,17 @@ fun ImportReviewScreen(
                             }
                     }
                 }
+            }
+
+            if (!showAllConflicts &&
+                preview.conflictCount > REVIEW_DECISION_CAP
+            ) {
+                QuietAction(
+                    text = "Show all ${preview.conflictCount} " +
+                        "conflict rows (undecided rows keep the " +
+                        "existing ledger row)",
+                    onClick = { showAllConflicts = true },
+                )
             }
 
             // The depository question: a partly-settled row's
@@ -1050,7 +1226,12 @@ fun ImportReviewScreen(
                             color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
                         )
-                        partlySettled.forEach { row ->
+                        val shownSettled = if (showAllSettled) {
+                            partlySettled
+                        } else {
+                            partlySettled.take(REVIEW_DECISION_CAP)
+                        }
+                        shownSettled.forEach { row ->
                             SettledRemainderCard(
                                 row = row,
                                 answer = importState
@@ -1069,21 +1250,41 @@ fun ImportReviewScreen(
                 }
             }
 
+            if (!showAllSettled &&
+                partlySettled.size > REVIEW_DECISION_CAP
+            ) {
+                QuietAction(
+                    text = "Show all ${partlySettled.size} " +
+                        "depository remainder rows",
+                    onClick = { showAllSettled = true },
+                )
+            }
+
             if (importState.needsReview.isNotEmpty()) {
                 SectionBlock("Needs review") {
                     Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
                         Text(
-                            text = "These rows could not be read completely. " +
-                                "Fix the date, quantity or amount and keep the " +
-                                "row included, or exclude it. Nothing here is " +
-                                "added until you add them below.",
+                            text = "Rows that can be fixed: fix the " +
+                                "date, quantity or amount, or exclude " +
+                                "them. Rows that cannot be fixed are " +
+                                "already excluded and never block " +
+                                "adding the rest; they are counted " +
+                                "as skipped and can be added manually.",
                             color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
                         )
-                        if (importState.needsReview.size > 1) {
+                        if (importState.needsReview.any { row ->
+                                (importState.reviewEdits[row.index]
+                                    ?.included ?: row.fixableByEdit)
+                            }
+                        ) {
                             Row {
                                 ApplyAllOption(
-                                        "Exclude all of these rows",
+                                        if (importState.needsReview.size == 1) {
+                                            "Exclude this row"
+                                        } else {
+                                            "Exclude all of these rows"
+                                        },
                                         enabled = !importState.busy,
                                     ) {
                                     HfHaptics.confirm(haptics)
@@ -1091,7 +1292,17 @@ fun ImportReviewScreen(
                                 }
                             }
                         }
-                        importState.needsReview.forEach { reviewRow ->
+                        // Fixable (potentially blocking) rows
+                        // first, so the cap never hides the only
+                        // rows Add is waiting on.
+                        val orderedReview = importState.needsReview
+                            .sortedBy { if (it.fixableByEdit) 0 else 1 }
+                        val shownReview = if (showAllReview) {
+                            orderedReview
+                        } else {
+                            orderedReview.take(REVIEW_DECISION_CAP)
+                        }
+                        shownReview.forEach { reviewRow ->
                             NeedsReviewCard(
                                 reviewRow = reviewRow,
                                 edit = importState.reviewEdits[reviewRow.index]
@@ -1107,14 +1318,33 @@ fun ImportReviewScreen(
                 }
             }
 
+            if (!showAllReview &&
+                importState.needsReview.size > REVIEW_DECISION_CAP
+            ) {
+                QuietAction(
+                    text = "Show all ${importState.needsReview.size} " +
+                        "needs-review rows",
+                    onClick = { showAllReview = true },
+                )
+            }
+
             if (preview.transactions.isNotEmpty()) {
                 SectionBlock("Transactions") {
                     SectionCard(
                         contentPadding = PaddingValues(horizontal = HfSpace.Xl, vertical = HfSpace.Sm),
                     ) {
-                        val reviewIndexes = importState.needsReview
-                            .map { it.index }.toSet()
-                        preview.transactions.forEachIndexed { index, row ->
+                        val reviewIndexes = remember(importState.needsReview) {
+                            importState.needsReview.map { it.index }.toSet()
+                        }
+                        val excludedIndexes = remember(importState) {
+                            importState.excludedIndexes
+                        }
+                        val shownTransactions = if (showAllTransactions) {
+                            preview.transactions
+                        } else {
+                            preview.transactions.take(REVIEW_ROW_CAP)
+                        }
+                        shownTransactions.forEachIndexed { index, row ->
                             if (index > 0) Hairline()
                             TransactionRow(
                                 row = row,
@@ -1127,7 +1357,7 @@ fun ImportReviewScreen(
                                     importState.phase == ImportPhase.PREVIEW &&
                                         row.classification is Classification.New &&
                                         row.index !in reviewIndexes,
-                                excluded = row.index in importState.excludedIndexes,
+                                excluded = row.index in excludedIndexes,
                                 toggleEnabled = !importState.busy,
                                 onToggleExcluded = {
                                     HfHaptics.confirm(haptics)
@@ -1140,7 +1370,7 @@ fun ImportReviewScreen(
                                     importState.settledRemainderAnswers[row.index] == false ->
                                         "Partly settled — skipping remainder" to
                                             HfColors.MutedSlate
-                                    row.index in importState.excludedIndexes ->
+                                    row.index in excludedIndexes ->
                                         "Excluded by you" to HfColors.MutedSlate
                                     row.classification is Classification.Conflict ->
                                         when (importState.conflictChoices[row.index]) {
@@ -1169,36 +1399,23 @@ fun ImportReviewScreen(
 
         }
 
-        if (importState.phase == ImportPhase.PREVIEW) {
-            // Rows editing cannot fix (e.g. negative price/charges)
-            // also block: the state count treats them as fixable, so
-            // without this Add would proceed and skip them.
-            val unfixableIncluded = importState.needsReview.count { row ->
-                val edit = importState.reviewEdits[row.index]
-                    ?: NeedsReviewEdit.from(row.transaction)
-                if (!edit.included) return@count false
-                val unfixable = !row.fixableByEdit ||
-                    row.reasons.any { reason ->
-                        val text = reason.lowercase()
-                        "negative" in text &&
-                            ("price" in text || "charges" in text)
-                    }
-                if (!unfixable) return@count false
-                val classified = preview.transactions
-                    .firstOrNull { it.index == row.index }
-                when (classified?.classification) {
-                    Classification.New -> true
-                    is Classification.Conflict ->
-                        importState.conflictChoices[row.index] ==
-                            RowConflictChoice.KEEP_BOTH ||
-                            importState.conflictChoices[row.index] ==
-                            RowConflictChoice.REPLACE_EXISTING
-                    else -> false
-                }
-            }
-            val blockingCount = maxOf(
-                importState.blockingReviewCount, unfixableIncluded,
+        if (!showAllTransactions &&
+            preview.transactions.size > REVIEW_ROW_CAP &&
+            importState.phase == ImportPhase.PREVIEW
+        ) {
+            QuietAction(
+                text = "Show all ${preview.transactions.size} transactions",
+                onClick = { showAllTransactions = true },
+                modifier = Modifier.padding(horizontal = HfShape.PageMargin),
             )
+        }
+
+        if (importState.phase == ImportPhase.PREVIEW) {
+            // Unfixable rows never block Add: they start
+            // excluded, are skipped on commit, and are counted
+            // in the committed message.
+            val blockingCount = importState.blockingReviewCount
+            val unfixableCount = importState.unfixableReviewCount
             Hairline()
             Spacer(Modifier.height(HfSpace.Xs))
             Hairline()
@@ -1250,6 +1467,18 @@ fun ImportReviewScreen(
                             "Nothing new to add from this statement. " +
                                 "Duplicates, skipped and excluded rows " +
                                 "stay out of your ledger."
+                        unfixableCount > 0 ->
+                            "$unfixableCount " +
+                                (if (unfixableCount == 1) {
+                                    "row cannot"
+                                } else {
+                                    "rows cannot"
+                                }) +
+                                " be added from this statement and " +
+                                "will be skipped; add " +
+                                (if (unfixableCount == 1) "it" else "them") +
+                                " manually later. Nothing else is " +
+                                "added until you tap Add below."
                         else ->
                             "Nothing is added until you tap Add below. " +
                                 "You can undo this import later."
@@ -1261,7 +1490,7 @@ fun ImportReviewScreen(
                 )
                 PrimaryButton(
                     text = if (importState.busy) {
-                        "Adding rows"
+                        importState.progressStage ?: "Adding rows"
                     } else {
                         // Rows, not transactions: the count includes
                         // opening holdings from the statement snapshot.
@@ -1277,10 +1506,15 @@ fun ImportReviewScreen(
                         importState.blockers.isEmpty(),
                 )
                 SecondaryButton(
-                    text = "Cancel import",
+                    text = if (queueWaiting > 0) {
+                        "Skip this file, review next"
+                    } else {
+                        "Cancel import"
+                    },
                     onClick = {
+                        val hadWaiting = queueWaiting > 0
                         state.cancelImport()
-                        onBack()
+                        if (!hadWaiting) onBack()
                     },
                     enabled = !importState.busy,
                 )
@@ -1929,16 +2163,24 @@ private fun NeedsReviewCard(
             Spacer(Modifier.width(HfSpace.Lg))
             Column(horizontalAlignment = Alignment.End) {
                 HomefolioSwitch(
-                    checked = edit.included,
-                    onCheckedChange = if (enabled) {
+                    checked = edit.included && !editCannotFix,
+                    onCheckedChange = if (enabled && !editCannotFix) {
                         { included -> onEdit(edit.copy(included = included)) }
                     } else {
                         null
                     },
-                    contentDescription = "Include this row in the import",
+                    contentDescription = if (editCannotFix) {
+                        "This row cannot be added from this statement"
+                    } else {
+                        "Include this row in the import"
+                    },
                 )
                 Text(
-                    text = if (edit.included) "Included" else "Excluded",
+                    text = if (edit.included && !editCannotFix) {
+                        "Included"
+                    } else {
+                        "Excluded"
+                    },
                     color = HfColors.MutedSlate,
                     style = HfTextStyles.Caption,
                 )
@@ -1947,9 +2189,10 @@ private fun NeedsReviewCard(
         if (editCannotFix) {
             Spacer(Modifier.height(HfSpace.Md))
             Text(
-                text = "Editing the date, quantity or amount cannot " +
-                    "fix this row. Exclude it to continue, and add " +
-                    "it manually later if it belongs in your ledger.",
+                text = "This row cannot be added from this " +
+                    "statement, so it is excluded and does not " +
+                    "block adding the rest. Add it manually " +
+                    "later if it belongs in your ledger.",
                 color = HfColors.Secondary,
                 style = HfTextStyles.BodySmall,
             )
@@ -2329,6 +2572,7 @@ private fun typeLabel(type: TxType?, rawType: String?): String = when (type) {
     TxType.TRANSFER_IN -> "Transfer in"
     TxType.TRANSFER_OUT -> "Transfer out"
     TxType.DIVIDEND -> "Dividend"
+    TxType.DIVIDEND_REINVEST -> "Dividend reinvested"
     TxType.INTEREST -> "Interest"
     TxType.CHARGE -> "Charge"
     TxType.CORPORATE_ACTION -> "Corporate action"

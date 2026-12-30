@@ -38,10 +38,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -75,14 +77,19 @@ import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTabularFigures
 import com.homefolio.app.ui.components.HfTextStyles
+import com.homefolio.app.ui.components.HfChip
 import com.homefolio.app.ui.components.PrimaryButton
-import com.homefolio.app.ui.components.ScreenHeader
+import com.homefolio.app.ui.components.QuietAction
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionBlock
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.ColumnMappingPromptState
 import com.homefolio.app.ui.state.HomefolioStateHolder
+import com.homefolio.app.ui.state.ImportFormatOverride
+import com.homefolio.app.ui.state.QueuedImport
+import com.homefolio.app.ui.state.QueuedImportStatus
+import com.homefolio.app.ui.state.shareText
 import com.homefolio.app.ui.state.ImportPhase
 import com.homefolio.app.ui.state.SheetChoicePromptState
 import com.homefolio.app.ui.state.instantText
@@ -123,20 +130,55 @@ fun StatementImportHost(
     content: @Composable (launchPicker: () -> Unit) -> Unit,
 ) {
     val importState by state.importState.collectAsState()
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) {
+            state.cancelReadAgainExpectation()
+        } else if (uris.size == 1) {
+            state.importPickedFile(uris.single())
+        } else {
+            state.importPickedFiles(uris)
+        }
+    }
+    // Fire only on the transition into PREVIEW: composing
+    // this host with a preview already staged (Back from
+    // review to Inbox/first-run) must not bounce straight
+    // back into review — Inbox offers Open review instead.
+    var previousPhase by remember {
+        mutableStateOf<ImportPhase?>(null)
+    }
+    LaunchedEffect(importState.phase) {
+        if (previousPhase != null &&
+            previousPhase != ImportPhase.PREVIEW &&
+            importState.phase == ImportPhase.PREVIEW
+        ) {
+            onReviewReady()
+        }
+        previousPhase = importState.phase
+    }
+    content { launcher.launch(STATEMENT_MIME_TYPES) }
+    ImportPromptDialogs(state = state, onManualEntry = onManualEntry)
+}
+
+/**
+ * Password / sheet-choice / column-mapping dialogs for the
+ * current import file. Hosted by first-run and Inbox via
+ * [StatementImportHost] AND by Import review: a queued next
+ * file can demand a password while the user is on the review
+ * screen, where previously no host existed and the prompt
+ * never appeared ("Review next file" -> nothing to review).
+ */
+@Composable
+fun ImportPromptDialogs(
+    state: HomefolioStateHolder,
+    onManualEntry: (() -> Unit)? = null,
+) {
     val amountsHidden by state.amountsHidden.collectAsState()
     val prompt by state.passwordPrompt.collectAsState()
     val sheetPrompt by state.sheetChoicePrompt.collectAsState()
     val mappingPrompt by state.columnMappingPrompt.collectAsState()
     val haptics = LocalHapticFeedback.current
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) state.importPickedFile(uri)
-    }
-    LaunchedEffect(importState.phase) {
-        if (importState.phase == ImportPhase.PREVIEW) onReviewReady()
-    }
-    content { launcher.launch(STATEMENT_MIME_TYPES) }
 
     prompt?.let { current ->
         var password by remember(current.fileName) { mutableStateOf("") }
@@ -162,7 +204,13 @@ fun StatementImportHost(
                     // middle-ellipsised so the extension survives; it
                     // must not break mid-token inside the sentence.
                     Text(
-                        text = current.fileName,
+                        // Filenames can carry PAN/account digits:
+                        // masked like every other import prompt,
+                        // so TalkBack never reads them raw either.
+                        text = maskMapperText(
+                            current.fileName,
+                            amountsHidden,
+                        ),
                         color = HfColors.Ivory,
                         style = HfTextStyles.MonoCaption,
                         maxLines = 2,
@@ -239,11 +287,14 @@ fun StatementImportHost(
                 }
                 if (current.error != null) {
                     Text(
-                        text = if (CAS_PASSWORD_HINT in current.error) {
-                            current.error
-                        } else {
-                            "${current.error} $CAS_PASSWORD_HINT"
-                        },
+                        text = maskMapperText(
+                            if (CAS_PASSWORD_HINT in current.error) {
+                                current.error
+                            } else {
+                                "${current.error} $CAS_PASSWORD_HINT"
+                            },
+                            amountsHidden,
+                        ),
                         modifier = Modifier.semantics {
                             liveRegion = LiveRegionMode.Assertive
                         },
@@ -903,7 +954,32 @@ fun InboxScreen(
     val importState by state.importState.collectAsState()
     val batches by state.importBatches.collectAsState()
     val savedMappings by state.savedColumnMappings.collectAsState()
+    val importQueue by state.importQueue.collectAsState()
+    val formatOverride by state.importFormatOverride.collectAsState()
+    val context = LocalContext.current
+    val amountsHidden by state.amountsHidden.collectAsState()
+    val alertsState = rememberInboxAlerts(state)
+    var selectedTabName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedTab = InboxTab.entries
+        .firstOrNull { it.name == selectedTabName }
+    var reversingBatch by remember { mutableStateOf<ImportBatch?>(null) }
     val haptics = LocalHapticFeedback.current
+    val reviewCount = importState.needsReview.size +
+        batches.count { it.status == ImportBatchStatus.PREVIEW } +
+        if (importState.phase == ImportPhase.PREVIEW &&
+            importState.needsReview.isEmpty()
+        ) {
+            1
+        } else {
+            0
+        }
+    // Web default tab (§6): review if pending, else alerts if
+    // active, else Import. Once the user picks a tab it sticks.
+    val effectiveTab = selectedTab ?: when {
+        reviewCount > 0 -> InboxTab.REVIEW
+        alertsState.active.isNotEmpty() -> InboxTab.ALERTS
+        else -> InboxTab.IMPORT
+    }
     val committed = batches.filter { it.status == ImportBatchStatus.COMMITTED }
     val addedTotal = committed.sumOf { it.insertedCount }
 
@@ -917,14 +993,75 @@ fun InboxScreen(
                 .fillMaxSize()
                 .background(HfColors.Background),
         ) {
-            ScreenHeader(title = "Inbox")
-            Hairline()
+            // No screen header: shell top bar shows Inbox.
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
             ) {
+                InboxTabStrip(
+                    selected = effectiveTab,
+                    reviewCount = reviewCount,
+                    alertsCount = alertsState.active.size,
+                    historyCount = batches.size,
+                    onSelect = { selectedTabName = it.name },
+                )
+                // Stale banner (§6): stale statement sources with the
+                // fix one tap away, above every tab except Alerts
+                // (where the same alert is already listed).
+                val staleAlerts = alertsState.active.filter {
+                    it.ruleId ==
+                        com.homefolio.app.feature.healthdepth.Alerts
+                            .RuleId.STATEMENT_STALE
+                }
+                if (staleAlerts.isNotEmpty() &&
+                    effectiveTab != InboxTab.ALERTS
+                ) {
+                    SectionCard {
+                        staleAlerts.forEach { alert ->
+                            Text(
+                                text = alertDisplayTitle(
+                                    alert,
+                                    amountsHidden,
+                                ),
+                                style = HfTextStyles.CardTitle.copy(
+                                    color = HfColors.LossRose,
+                                ),
+                            )
+                            Spacer(Modifier.height(HfSpace.Xs))
+                            Text(
+                                text = alertDisplayBody(
+                                    alert,
+                                    amountsHidden,
+                                ),
+                                color = HfColors.Secondary,
+                                style = HfTextStyles.BodySmall,
+                            )
+                            Spacer(Modifier.height(HfSpace.Sm))
+                        }
+                        SecondaryButton(
+                            text = "Import statement →",
+                            onClick = { selectedTabName = InboxTab.IMPORT.name },
+                        )
+                    }
+                    Spacer(Modifier.height(HfSpace.SectionGap))
+                }
+                when (effectiveTab) {
+                InboxTab.REVIEW -> InboxReviewTab(
+                    state = state,
+                    batches = batches,
+                    amountsHidden = amountsHidden,
+                    onOpenReview = onReviewReady,
+                    onGoImport = { selectedTabName = InboxTab.IMPORT.name },
+                )
+                InboxTab.ALERTS -> InboxAlertsTab(
+                    state = state,
+                    alertsState = alertsState,
+                    amountsHidden = amountsHidden,
+                    onGoImport = { selectedTabName = InboxTab.IMPORT.name },
+                )
+                InboxTab.IMPORT -> Column {
                 HeroCard(modifier = Modifier.hfEntrance()) {
                     DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                     Spacer(Modifier.height(HfSpace.Lg))
@@ -936,11 +1073,12 @@ fun InboxScreen(
                     Spacer(Modifier.height(HfSpace.Sm))
                     Text(
                         text = "CAMS, KFintech or MFCentral CAS, NSDL/CDSL CAS, " +
-                            "a Zerodha, Groww, Kuvera or Upstox export, " +
-                            "any broker CSV/XLSX (columns matched for " +
-                            "you), or a statement-v1 JSON. Read on " +
-                            "this phone; you " +
-                            "review every row before anything is added.",
+                            "a Zerodha, Groww, Kuvera, Upstox or Kotak Neo " +
+                            "export, CDSL Easi, any broker CSV/XLSX " +
+                            "(columns matched for you), a Chavanni CSV " +
+                            "or a statement-v1 JSON. Pick several files " +
+                            "at once — they queue sorted by filename and " +
+                            "you review each one before anything is added.",
                         color = HfColors.Secondary,
                         style = HfTextStyles.BodySmall,
                     )
@@ -949,10 +1087,21 @@ fun InboxScreen(
                         text = if (importState.busy) {
                             "Reading statement"
                         } else {
-                            "Choose statement file"
+                            "Choose statement files"
                         },
                         onClick = launchPicker,
                         enabled = !importState.busy,
+                    )
+                    Spacer(Modifier.height(HfSpace.Md))
+                    Text(
+                        text = "1 Select files → 2 Review changes & " +
+                            "account owners → 3 Add to ledger\n" +
+                            "+ New · ≈ Settles broker trades · " +
+                            "? Needs answer · = Duplicate · " +
+                            "! Conflict — before writing anything " +
+                            "to your ledger",
+                        color = HfColors.MutedSlate,
+                        style = HfTextStyles.Caption,
                     )
                 }
 
@@ -971,6 +1120,65 @@ fun InboxScreen(
                         )
                     }
                 }
+
+                if (importQueue.isNotEmpty()) {
+                    Spacer(Modifier.height(HfSpace.SectionGap))
+                    ImportQueueCard(
+                        queue = importQueue,
+                        amountsHidden = amountsHidden,
+                        busy = importState.busy,
+                        phase = importState.phase,
+                        onRemove = { state.removeQueuedImport(it) },
+                        onClearWaiting = { state.clearQueuedImports() },
+                        onClearFinished = { state.clearFinishedQueue() },
+                        onReviewNext = {
+                            state.advanceImportQueue()
+                            onReviewReady()
+                        },
+                        onOpenReview = onReviewReady,
+                        progressStage = importState.progressStage,
+                        onCancelCurrent = { state.cancelBusyImport() },
+                    )
+                }
+
+                Spacer(Modifier.height(HfSpace.SectionGap))
+                FormatOverrideSelector(
+                    selected = formatOverride,
+                    onSelect = { state.setImportFormatOverride(it) },
+                )
+
+                Spacer(Modifier.height(HfSpace.SectionGap))
+                SectionCard {
+                    Text(
+                        text = "No statement file for it?",
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.CardTitle,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = "Download the Chavanni CSV template for " +
+                            "EPF, PPF, NPS, fixed deposits or bulk " +
+                            "entries, fill it in, then import it here. " +
+                            "Delete the example rows first — they are " +
+                            "made-up figures, not yours.",
+                        color = HfColors.Secondary,
+                        style = HfTextStyles.BodySmall,
+                    )
+                    Spacer(Modifier.height(HfSpace.Md))
+                    SecondaryButton(
+                        text = "Download CSV template",
+                        onClick = {
+                            shareText(
+                                context,
+                                "chavanni_import_template",
+                                CHAVANNI_CSV_TEMPLATE,
+                            )
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(HfSpace.SectionGap))
+                ExportGuideCard()
 
                 if (savedMappings.isNotEmpty()) {
                     SectionBlock("Saved column mappings") {
@@ -995,6 +1203,8 @@ fun InboxScreen(
                     }
                 }
 
+                }
+                InboxTab.HISTORY -> Column {
                 SectionBlock("Import history") {
                     if (batches.isEmpty()) {
                         Column(
@@ -1072,16 +1282,44 @@ fun InboxScreen(
                                 ImportHistoryRow(
                                     batch = batch,
                                     busy = importState.busy,
-                                    onUndo = {
-                                        HfHaptics.confirm(haptics)
-                                        state.undoImportBatch(batch.id)
+                                    amountsHidden = amountsHidden,
+                                    onUndo = { reversingBatch = batch },
+                                    onReadAgain = {
+                                        state.beginReadAgain(batch)
+                                        launchPicker()
                                     },
                                 )
                             }
                         }
                     }
                 }
+                }
+                }
             }
+        }
+    }
+    reversingBatch?.let { batch ->
+        HfDialog(
+            onDismissRequest = { reversingBatch = null },
+            title = "Reverse this import?",
+            confirmText = "Reverse import",
+            onConfirm = {
+                HfHaptics.confirm(haptics)
+                state.undoImportBatch(batch.id)
+                reversingBatch = null
+            },
+            destructive = true,
+            dismissText = "Keep import",
+        ) {
+            Text(
+                text = "The ${batch.insertedCount} transactions this " +
+                    "import added will be reversed. Hand edits you made " +
+                    "to those entries afterwards can be lost, because " +
+                    "the entries they corrected are being removed. " +
+                    "Nothing else in the ledger changes.",
+                color = HfColors.Secondary,
+                style = HfTextStyles.BodySmall,
+            )
         }
     }
 }
@@ -1158,8 +1396,13 @@ internal fun SavedMappingRow(
 private fun ImportHistoryRow(
     batch: ImportBatch,
     busy: Boolean,
+    amountsHidden: Boolean = false,
     onUndo: () -> Unit,
+    onReadAgain: () -> Unit = {},
 ) {
+    var showNotAdded by remember(batch.id) { mutableStateOf(false) }
+    val notAddedCount = batch.duplicateCount + batch.conflictCount +
+        batch.needsReviewCount + batch.skippedRows
     val sourceLabel = StatementIdentityResolver.sourceLabel(batch.source)
     val statusText = when (batch.status) {
         ImportBatchStatus.COMMITTED -> "Added"
@@ -1186,7 +1429,12 @@ private fun ImportHistoryRow(
                 },
         ) {
             Text(
-                text = batch.fileName ?: "$sourceLabel statement",
+                text = if (amountsHidden) {
+                    "$sourceLabel statement"
+                } else {
+                    batch.fileName?.let { maskMapperText(it, false) }
+                        ?: "$sourceLabel statement"
+                },
                 color = HfColors.Ivory,
                 style = HfTextStyles.CardTitle,
                 maxLines = 2,
@@ -1230,18 +1478,94 @@ private fun ImportHistoryRow(
                     color = HfColors.Secondary,
                 ),
             )
+            if (notAddedCount > 0) {
+                Spacer(Modifier.height(HfSpace.Xs))
+                QuietAction(
+                    text = "$notAddedCount " +
+                        (if (notAddedCount == 1) "row" else "rows") +
+                        " not added" +
+                        if (showNotAdded) " — hide" else " — why?",
+                    contentDescription = "Show why $notAddedCount " +
+                        "rows from this import were not added",
+                    onClick = { showNotAdded = !showNotAdded },
+                )
+                if (showNotAdded) {
+                    // Reasons retained per batch are the counts by
+                    // kind; row-level detail lives in the preview
+                    // at import time and is not kept afterwards.
+                    val reasons = buildList {
+                        if (batch.duplicateCount > 0) {
+                            add(
+                                "${batch.duplicateCount} duplicate " +
+                                    "row(s) already in your ledger",
+                            )
+                        }
+                        if (batch.conflictCount > 0) {
+                            add(
+                                "${batch.conflictCount} conflict " +
+                                    "row(s) kept the existing ledger " +
+                                    "row",
+                            )
+                        }
+                        if (batch.needsReviewCount > 0) {
+                            add(
+                                "${batch.needsReviewCount} row(s) " +
+                                    "needed your answer and were " +
+                                    "not added",
+                            )
+                        }
+                        if (batch.skippedRows > 0) {
+                            add(
+                                "${batch.skippedRows} row(s) " +
+                                    "skipped by the statement " +
+                                    "reader (blank, heading or " +
+                                    "unreadable rows)",
+                            )
+                        }
+                    }
+                    reasons.forEach { reason ->
+                        Text(
+                            text = "• $reason",
+                            color = HfColors.MutedSlate,
+                            style = HfTextStyles.BodySmall,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(HfSpace.Xs))
+            QuietAction(
+                text = "Read this file again",
+                contentDescription = "Read this statement file " +
+                    "again; you pick the original file, which is " +
+                    "not kept on this phone",
+                enabled = !busy,
+                onClick = onReadAgain,
+            )
+            Text(
+                text = "The original file is not kept on this " +
+                    "phone; pick it again and Homefolio checks it " +
+                    "is the same file before you review.",
+                color = HfColors.MutedSlate,
+                style = HfTextStyles.Caption,
+            )
         }
         if (batch.status == ImportBatchStatus.COMMITTED) {
             Text(
-                text = "Undo",
+                text = "Reverse",
                 modifier = Modifier
-                    .width(56.dp)
+                    .width(72.dp)
                     .alignByBaseline()
                     .clip(RoundedCornerShape(HfShape.ControlRadius))
                     .clickable(role = Role.Button, enabled = !busy) { onUndo() }
                     .semantics {
-                        contentDescription =
-                            "Undo ${batch.fileName ?: sourceLabel} import"
+                        contentDescription = if (amountsHidden) {
+                            "Reverse $sourceLabel import"
+                        } else {
+                            "Reverse " +
+                                (batch.fileName?.let {
+                                    maskMapperText(it, false)
+                                } ?: sourceLabel) + " import"
+                        }
                     }
                     .padding(
                         start = HfSpace.Md,
@@ -1255,11 +1579,377 @@ private fun ImportHistoryRow(
                 softWrap = false,
             )
         } else {
-            // Same 56dp slot Undo occupies (its width is fixed
+            // Same slot Reverse occupies (its width is fixed
             // above), so the column wrap point is identical
             // whatever the status or font scale.
-            Spacer(Modifier.width(56.dp))
+            Spacer(Modifier.width(72.dp))
         }
     }
 }
 
+
+/**
+ * Batch queue card: every picked file with its state, in the order
+ * they will be read (sorted by filename). Waiting files can be
+ * removed; finished rows keep their outcome until cleared.
+ */
+@Composable
+private fun ImportQueueCard(
+    queue: List<QueuedImport>,
+    amountsHidden: Boolean,
+    busy: Boolean,
+    phase: ImportPhase,
+    onRemove: (java.util.UUID) -> Unit,
+    onClearWaiting: () -> Unit,
+    onClearFinished: () -> Unit,
+    onReviewNext: () -> Unit,
+    onOpenReview: () -> Unit,
+    progressStage: String? = null,
+    onCancelCurrent: (() -> Unit)? = null,
+) {
+    val waiting = queue.count {
+        it.status == QueuedImportStatus.QUEUED
+    }
+    val finished = queue.count {
+        it.status == QueuedImportStatus.DONE ||
+            it.status == QueuedImportStatus.FAILED ||
+            it.status == QueuedImportStatus.SKIPPED
+    }
+    val currentWaiting = queue.any {
+        it.status == QueuedImportStatus.WAITING
+    }
+    SectionCard(
+        contentPadding = PaddingValues(
+            horizontal = HfSpace.Xl,
+            vertical = HfSpace.Sm,
+        ),
+    ) {
+        Text(
+            text = "Queued files (${queue.size}, sorted by filename)",
+            modifier = Modifier.padding(top = HfSpace.Md),
+            color = HfColors.Ivory,
+            style = HfTextStyles.CardTitle,
+        )
+        Spacer(Modifier.height(HfSpace.Xs))
+        Text(
+            text = "Files are read one at a time; you review each " +
+                "before anything is added. A file that fails does " +
+                "not stop the rest.",
+            color = HfColors.Secondary,
+            style = HfTextStyles.BodySmall,
+        )
+        queue.forEach { entry ->
+            Hairline()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = HfSpace.Md),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (amountsHidden) {
+                            "Statement file"
+                        } else {
+                            entry.fileName?.let {
+                                maskMapperText(it, false)
+                            } ?: "Statement file"
+                        },
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.CardTitle,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = buildString {
+                            append(
+                                when (entry.status) {
+                                    QueuedImportStatus.QUEUED ->
+                                        "Waiting"
+                                    QueuedImportStatus.READING ->
+                                        "Reading…"
+                                    QueuedImportStatus.WAITING ->
+                                        "Waiting for your review"
+                                    QueuedImportStatus.DONE -> "Added"
+                                    QueuedImportStatus.FAILED ->
+                                        "Could not be read"
+                                    QueuedImportStatus.SKIPPED ->
+                                        "Skipped"
+                                },
+                            )
+                            entry.sizeBytes?.let { size ->
+                                append(
+                                    " · " +
+                                        if (size < 1024) {
+                                            "$size B"
+                                        } else {
+                                            "${size / 1024} KB"
+                                        },
+                                )
+                            }
+                            if (entry.formatOverride !=
+                                ImportFormatOverride.AUTO
+                            ) {
+                                append(
+                                    " · ${entry.formatOverride.label}",
+                                )
+                            }
+                            if (entry.readAgainBatchId != null) {
+                                append(" · read again")
+                            }
+                        },
+                        color = if (
+                            entry.status == QueuedImportStatus.FAILED
+                        ) {
+                            HfColors.LossRose
+                        } else {
+                            HfColors.Secondary
+                        },
+                        style = HfTextStyles.BodySmall,
+                    )
+                    entry.message?.let { message ->
+                        Spacer(Modifier.height(HfSpace.Xs))
+                        Text(
+                            text = maskMapperText(
+                                message, amountsHidden,
+                            ),
+                            color = HfColors.MutedSlate,
+                            style = HfTextStyles.BodySmall,
+                        )
+                    }
+                }
+                if (entry.status == QueuedImportStatus.QUEUED) {
+                    QuietAction(
+                        text = "Remove",
+                        contentDescription = "Remove queued file " +
+                            (entry.fileName ?: ""),
+                        onClick = { onRemove(entry.id) },
+                    )
+                }
+            }
+        }
+        if (busy && progressStage != null) {
+            Spacer(Modifier.height(HfSpace.Sm))
+            Text(
+                text = progressStage,
+                color = HfColors.Secondary,
+                style = HfTextStyles.BodySmall,
+            )
+            Spacer(Modifier.height(HfSpace.Sm))
+            androidx.compose.material3.LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = HfColors.Champagne,
+                trackColor = HfColors.Hairline,
+            )
+            if (onCancelCurrent != null) {
+                QuietAction(
+                    text = "Cancel current file",
+                    onClick = onCancelCurrent,
+                )
+            }
+        }
+        if (currentWaiting && phase == ImportPhase.PREVIEW) {
+            Spacer(Modifier.height(HfSpace.Sm))
+            PrimaryButton(
+                text = "Open review",
+                onClick = onOpenReview,
+            )
+        } else if (waiting > 0 && !busy &&
+            phase != ImportPhase.PREVIEW
+        ) {
+            Spacer(Modifier.height(HfSpace.Sm))
+            PrimaryButton(
+                text = "Review next file ($waiting waiting)",
+                onClick = onReviewNext,
+            )
+        }
+        Row(
+            modifier = Modifier.padding(vertical = HfSpace.Sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (waiting > 0) {
+                QuietAction(
+                    text = "Clear all waiting",
+                    contentDescription = "Clear all waiting queued files",
+                    onClick = onClearWaiting,
+                )
+                Spacer(Modifier.width(HfSpace.Md))
+            }
+            if (finished > 0) {
+                QuietAction(
+                    text = "Clear finished",
+                    contentDescription = "Clear finished queue rows",
+                    onClick = onClearFinished,
+                )
+            }
+        }
+    }
+}
+
+/** Format override for files picked next (queued files keep theirs). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FormatOverrideSelector(
+    selected: ImportFormatOverride,
+    onSelect: (ImportFormatOverride) -> Unit,
+) {
+    SectionCard {
+        Text(
+            text = "Format override",
+            color = HfColors.Ivory,
+            style = HfTextStyles.CardTitle,
+        )
+        Spacer(Modifier.height(HfSpace.Xs))
+        Text(
+            text = "Applies to files you pick next. Use it when a " +
+                "file is misdetected: the chosen reader reads it, " +
+                "or refuses it — it is never read as another broker.",
+            color = HfColors.Secondary,
+            style = HfTextStyles.BodySmall,
+        )
+        Spacer(Modifier.height(HfSpace.Md))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+            verticalArrangement = Arrangement.spacedBy(HfSpace.Sm),
+        ) {
+            ImportFormatOverride.entries.forEach { option ->
+                HfChip(
+                    label = option.label,
+                    selected = option == selected,
+                    contentDescription = "Format override: " +
+                        "${option.label}. ${option.hint}",
+                    onClick = { onSelect(option) },
+                )
+            }
+        }
+        Spacer(Modifier.height(HfSpace.Sm))
+        Text(
+            text = selected.hint,
+            color = HfColors.MutedSlate,
+            style = HfTextStyles.BodySmall,
+        )
+    }
+}
+
+/** Collapsible export guide (Chavanni InboxUploadTab, adapted). */
+@Composable
+private fun ExportGuideCard() {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val guides = listOf(
+        "CAMS / KFintech / MFCentral (mutual funds)" to
+            "Request a Detailed CAS PDF (not Summary) covering " +
+            "your full transaction history since inception " +
+            "(MFCentral supports Detailed CAS from 1 Jan 2023): " +
+            "a Summary CAS has no dates or prices, so returns " +
+            "and tax cannot be worked out from it. The password " +
+            "is usually your PAN in capital letters.",
+        "Zerodha Console (stocks & ETFs)" to
+            "Console → Reports → Tradebook, Segment: Equity, " +
+            "export XLSX or CSV. Drop several financial-year " +
+            "files at once — they queue sorted by filename and " +
+            "duplicates are marked in review.",
+        "Groww, Kuvera, Upstox & Kotak Neo" to
+            "Groww → Reports → Stocks → Order History; " +
+            "Kuvera → Reports → Transactions (mutual funds); " +
+            "Upstox → Reports → Tradebook → Equity; Kotak Neo " +
+            "trade report CSV/XLSX. If one is misdetected, pick " +
+            "it again with its Format override above.",
+        "Any other broker" to
+            "Choose the broker's CSV or Excel list of trades. " +
+            "If Homefolio does not know it, you say once what " +
+            "each column means, and later files with the same " +
+            "columns are read on their own.",
+        "NSDL / CDSL demat CAS & CDSL Easi" to
+            "Import the monthly NSDL/CDSL consolidated demat " +
+            "CAS PDF, or the CDSL Easi transaction file / " +
+            "transaction-cum-holding CSV, to record closing " +
+            "balances for reconciliation. Credits and debits " +
+            "that match your broker trades settle them instead " +
+            "of adding units; anything else is asked about " +
+            "before adding.",
+        "EPF, PPF & NPS" to
+            "Use the Chavanni CSV template above for bulk " +
+            "imports (including NPS scheme columns), or add " +
+            "contributions and interest directly from Holdings.",
+        "Chavanni CSV & statement-v1 JSON" to
+            "Files in the template format, or a statement-v1 " +
+            "JSON, import directly. If a file was renamed, " +
+            "force it with the Format override above.",
+    )
+    SectionCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(HfShape.ControlRadius))
+                .clickable(role = Role.Button) { open = !open }
+                .semantics {
+                    contentDescription =
+                        "How to export your statements, " +
+                        if (open) "collapse" else "expand"
+                }
+                .padding(vertical = HfSpace.Sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "How to export your statements",
+                modifier = Modifier.weight(1f),
+                color = HfColors.Ivory,
+                style = HfTextStyles.CardTitle,
+            )
+            Text(
+                text = if (open) "Hide" else "Show",
+                color = HfColors.Champagne,
+                style = HfTextStyles.Label,
+            )
+        }
+        if (open) {
+            guides.forEach { (title, body) ->
+                Hairline()
+                Column(
+                    modifier = Modifier.padding(vertical = HfSpace.Md),
+                ) {
+                    Text(
+                        text = title,
+                        color = HfColors.Ivory,
+                        style = HfTextStyles.CardTitle,
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = body,
+                        color = HfColors.Secondary,
+                        style = HfTextStyles.BodySmall,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Chavanni CSV template (same headings the Chavanni CSV reader
+ * accepts), with made-up example rows to delete. Sample PAN only.
+ */
+internal const val CHAVANNI_CSV_TEMPLATE: String =
+    "account,pan,kind,isin,ticker,name,event_type,trade_date," +
+        "currency,quantity,price,amount,fees,scheme_code," +
+        "pension_fund_manager,asset_class,nps_tier," +
+        "employee_amount,employer_amount,voluntary_amount," +
+        "fd_reference,institution,annual_rate_pct,opening_date," +
+        "maturity_date,principal,projected_maturity_value\n" +
+        "ZERODHA,ABCDE1234F,equity,INE040A01034,HDFCBANK," +
+        "HDFC Bank Ltd,BUY,2026-04-10,INR,10,1750.00,17500.00," +
+        "18.00,,,,,,,,,,,,,,\n" +
+        "PPF-SBI,ABCDE1234F,ppf,,,Public Provident Fund," +
+        "CONTRIBUTION,2026-04-05,INR,1,1,150000.00," +
+        ",,,,,,,,,,,,,,\n" +
+        "110000000041,ABCDE1234F,nps,,SM001003," +
+        "SBI NPS Scheme E Tier I,BUY,2026-04-10,INR,10,20.00," +
+        "200.00,,SM001003,SBI Pension Funds,E,I,120,60,20,,,,,,,\n" +
+        "Example Bank,ABCDE1234F,fixed_deposit,,," +
+        "Example Detailed FD,CONTRIBUTION,2026-04-10,INR,,," +
+        "10000.00,,,,,,,,,FD-0001,,,,,,\n" +
+        "Example Bank,ABCDE1234F,fixed_deposit,,," +
+        "Example FD Snapshot,VALUATION,2026-04-10,INR,,," +
+        "10100.00,,,,,,,,,FD-0002,,7.25,2026-03-01," +
+        "2027-03-01,10000.00,10725.00\n"

@@ -576,8 +576,8 @@ fun AddHoldingFormDialog(
         }
 
     FormDialog(
-        title = "Add holding",
-        confirmText = "Add holding",
+        title = "Add manual transaction or asset",
+        confirmText = "Save transaction",
         confirmEnabled = valid,
         onDismiss = onDismiss,
         onConfirm = {
@@ -637,7 +637,8 @@ fun AddHoldingFormDialog(
         },
     ) {
         FormNote(
-            "Unknown stays unknown: leave cost or date blank and it shows " +
+            "Adds a dated transaction you can edit or reverse later. " +
+                "Unknown stays unknown: leave cost or date blank and it shows " +
                 "as —, never ₹0. No price is guessed.",
         )
         FormSection("Who and where")

@@ -91,11 +91,11 @@ import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 
 /**
- * The Homefolio design system. Quiet chrome, one accent, richness only in
- * the moments: the serif figure and the crafted chart. Signature detail is
- * the double arch (from the app icon) with ledger hairlines and serif
- * tabular figures. Everything sits on the 4dp grid; cards 16, controls 12,
- * chips pill and only chips. Copy is sentence case, plain, no exclamation.
+ * The Homefolio design system: Chavanni web Passbook (khadi/indigo/
+ * vermilion/marigold, 2dp corners, ledger rules, serif tabular
+ * figures, uppercase mono eyebrows). Gains are web green; losses
+ * vermilion. Everything sits on the 4dp grid. Touch targets stay
+ * 48dp where web controls are smaller.
  */
 
 // ---------------------------------------------------------------------------
@@ -176,35 +176,47 @@ fun Modifier.hfEntrance(delayMillis: Int = 0): Modifier {
 // ---------------------------------------------------------------------------
 
 /**
- * The double arch with its champagne lamp dot. This is the single
- * implementation (the Privacy/Settings/AppLockGate local copies and the
- * old ArchMark near-twin are merged into it); pass a token size via
- * [modifier], e.g. `Modifier.size(HfShape.ArchMarkMedium)`.
+ * Passbook BrandMark (map §2.4): seal disc — fill-seal, seal-ring
+ * stroke, seal-ink glyph. The glyph is the ledger arch, kept from
+ * the app icon inside the web seal. Legacy name/API retained so
+ * untouched screens keep compiling; [tint] is accepted for source
+ * compatibility and no longer recolours the seal.
  */
 @Composable
 fun DoubleArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champagne) {
+    val palette = HfColors.palette
     Canvas(
         modifier = modifier
             .size(HfShape.ArchMarkSmall)
             .clearAndSetSemantics { }
     ) {
         val stroke = (size.minDimension * 0.055f).coerceAtLeast(1.dp.toPx())
-        fun arch(inset: Float, color: Color) {
-            val path = Path().apply {
-                moveTo(inset, size.height - stroke)
-                lineTo(inset, size.height * 0.44f)
-                quadraticTo(inset, inset, size.width / 2f, inset)
-                quadraticTo(size.width - inset, inset, size.width - inset, size.height * 0.44f)
-                lineTo(size.width - inset, size.height - stroke)
-            }
-            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
-        }
-        arch(stroke, tint)
-        arch(size.width * 0.18f, HfColors.SegmentSlate)
+        drawCircle(color = palette.seal, radius = size.minDimension / 2f)
         drawCircle(
-            color = tint,
-            radius = size.minDimension * 0.07f,
-            center = Offset(size.width / 2f, size.height * 0.60f),
+            color = palette.sealRing,
+            radius = size.minDimension / 2f - stroke,
+            style = Stroke(width = stroke),
+        )
+        val inset = size.width * 0.28f
+        val base = size.height * 0.72f
+        val path = Path().apply {
+            moveTo(inset, base)
+            lineTo(inset, size.height * 0.48f)
+            quadraticTo(inset, size.height * 0.28f, size.width / 2f, size.height * 0.28f)
+            quadraticTo(size.width - inset, size.height * 0.28f, size.width - inset, size.height * 0.48f)
+            lineTo(size.width - inset, base)
+        }
+        drawPath(
+            path,
+            color = palette.sealInk,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawLine(
+            color = palette.brandIcon,
+            start = Offset(size.width * 0.24f, base),
+            end = Offset(size.width * 0.76f, base),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
         )
     }
 }
@@ -214,7 +226,7 @@ fun DoubleArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champag
 // Cards and hairlines
 // ---------------------------------------------------------------------------
 
-/** Standard raised section card, 16dp radius, hairline border, no shadow. */
+/** Web `.cv-card`: surface-raised, 1px rule, 2dp radius, no shadow. */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
@@ -255,7 +267,7 @@ fun SectionCard(
     }
 }
 
-/** Hero card: arch-top corners; content padding 20dp like every card. */
+/** Hero card: same Passbook card geometry (2dp), wider padding. */
 @Composable
 fun HeroCard(
     modifier: Modifier = Modifier,
@@ -651,7 +663,7 @@ fun ScopeChips(
 }
 
 // ---------------------------------------------------------------------------
-// Switch: champagne track + dark knob when on, slate outline + ivory knob off
+// Switch: vermilion check track + check-ink knob when on, rule outline + raised knob off
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -666,11 +678,11 @@ fun HomefolioSwitch(
         onCheckedChange = onCheckedChange,
         modifier = modifier.semantics { this.contentDescription = contentDescription },
         colors = SwitchDefaults.colors(
-            checkedTrackColor = HfColors.Champagne,
-            checkedThumbColor = HfColors.Background,
-            checkedBorderColor = HfColors.Champagne,
+            checkedTrackColor = HfColors.palette.check,
+            checkedThumbColor = HfColors.palette.checkInk,
+            checkedBorderColor = HfColors.palette.checkEdge,
             uncheckedTrackColor = HfColors.Higher,
-            uncheckedThumbColor = HfColors.Ivory,
+            uncheckedThumbColor = HfColors.Raised,
             uncheckedBorderColor = HfColors.MutedSlate
         )
     )
@@ -791,7 +803,7 @@ fun NavRow(
 
 // ---------------------------------------------------------------------------
 // Gain / loss text. Colour is never the only signal: ▲/▼ plus sign always.
-// Gains champagne, losses muted rose, never green.
+// Gains web green, losses vermilion (Passbook; colour never alone).
 // ---------------------------------------------------------------------------
 
 /**
@@ -841,7 +853,7 @@ fun DeltaText(
         style = style.copy(
             color = when {
                 neutral -> HfColors.Ivory
-                isGain -> HfColors.Champagne
+                isGain -> HfColors.Gain
                 else -> HfColors.LossRose
             },
         ),
@@ -1017,7 +1029,7 @@ fun FitText(
     textAlign: TextAlign = TextAlign.Start,
 ) = FitFigure(text = text, style = style, modifier = modifier, textAlign = textAlign)
 
-/** Quiet champagne text action, 48dp target, optional leading icon. */
+/** Quiet accent text action, 48dp target, optional leading icon. */
 @Composable
 fun QuietAction(
     text: String,
@@ -1182,7 +1194,7 @@ fun BackHeader(
 }
 
 // ---------------------------------------------------------------------------
-// Buttons: champagne primary (dark text), raised secondary (hairline).
+// Buttons: vermilion primary (primary-ink text), raised secondary (hairline).
 // Control radius 12, one height, haptic on the primary action.
 // ---------------------------------------------------------------------------
 
@@ -1531,7 +1543,7 @@ fun LedgerLoadingState(message: String, modifier: Modifier = Modifier) {
 }
 
 // ---------------------------------------------------------------------------
-// Range selector (1M / 6M / 1Y / All) and the champagne line chart
+// Range selector (1M / 6M / 1Y / All) and the chart-main line chart
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -1558,7 +1570,7 @@ fun RangeSelector(
 }
 
 /**
- * The crafted chart: one champagne line over a muted ledger grid, a very
+ * The crafted chart: one chart-main line over a muted ledger grid, a very
  * subtle neutral wash beneath it, an ivory-ringed end dot, no glow and no
  * gradient. Draws itself in once, left to right, when the series changes.
  * [points] are normalised 0f..1f values, oldest first, so the chart itself
@@ -1736,7 +1748,7 @@ fun HfChip(
     }
 }
 
-/** The one field colour set: Outline unfocused (1.4.11), champagne focused. */
+/** The one field colour set: Outline unfocused (1.4.11), accent focused. */
 @Composable
 fun hfFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = HfColors.Background,

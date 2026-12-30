@@ -26,20 +26,12 @@ import androidx.compose.ui.unit.dp
  */
 object HfIcons {
 
-    /** Double arch over a ledger baseline — the signature mark as an icon. */
+    /** LayoutDashboard (web Summary nav icon). */
     val summary: ImageVector = hfIcon("summary") {
-        moveTo(4.5f, 20f)
-        verticalLineTo(12f)
-        curveTo(4.5f, 7.5f, 7.5f, 4f, 12f, 4f)
-        curveTo(16.5f, 4f, 19.5f, 7.5f, 19.5f, 12f)
-        verticalLineTo(20f)
-        moveTo(8f, 20f)
-        verticalLineTo(12.5f)
-        curveTo(8f, 9.8f, 9.8f, 7.5f, 12f, 7.5f)
-        curveTo(14.2f, 7.5f, 16f, 9.8f, 16f, 12.5f)
-        verticalLineTo(20f)
-        moveTo(3f, 20f)
-        horizontalLineTo(21f)
+        moveTo(4f, 4f); horizontalLineTo(10.5f); verticalLineTo(10f); horizontalLineTo(4f); close()
+        moveTo(13.5f, 4f); horizontalLineTo(20f); verticalLineTo(13f); horizontalLineTo(13.5f); close()
+        moveTo(4f, 13f); horizontalLineTo(10.5f); verticalLineTo(20f); horizontalLineTo(4f); close()
+        moveTo(13.5f, 16f); horizontalLineTo(20f); verticalLineTo(20f); horizontalLineTo(13.5f); close()
     }
 
     /** Stacked ledger leaves. */
@@ -252,7 +244,54 @@ object HfIcons {
         moveTo(12.8f, 7.2f)
         lineTo(16.8f, 11.2f)
     }
+    /** Activity pulse (web Quality nav icon). */
+    val quality: ImageVector = hfIcon("quality") {
+        moveTo(3f, 12f); horizontalLineTo(7f); lineTo(10f, 5f)
+        lineTo(14f, 19f); lineTo(17f, 12f); horizontalLineTo(21f)
+    }
+
+    /** PieChart (web Look-through nav icon). */
+    val lookThrough: ImageVector = hfIcon("lookThrough") {
+        moveTo(11f, 4f)
+        arcTo(8f, 8f, 0f, true, false, 4f, 15f)
+        arcTo(8f, 8f, 0f, false, false, 11f, 20f)
+        close()
+        moveTo(14.5f, 3.5f)
+        arcTo(8f, 8f, 0f, false, true, 20.5f, 9.5f)
+        horizontalLineTo(14.5f)
+        close()
+    }
+
+    /** ArrowLeftRight (web Reconcile nav icon). */
+    val reconcile: ImageVector = hfIcon("reconcile") {
+        moveTo(4f, 8f); horizontalLineTo(17f)
+        moveTo(13.5f, 4.5f); lineTo(17f, 8f); lineTo(13.5f, 11.5f)
+        moveTo(20f, 16f); horizontalLineTo(7f)
+        moveTo(10.5f, 12.5f); lineTo(7f, 16f); lineTo(10.5f, 19.5f)
+    }
+
+    /** FileSpreadsheet (web Tax nav icon). */
+    val tax: ImageVector = hfIcon("tax") {
+        moveTo(6f, 3.5f); horizontalLineTo(14.5f); lineTo(18.5f, 7.5f)
+        verticalLineTo(20.5f); horizontalLineTo(6f); close()
+        moveTo(14.5f, 3.5f); verticalLineTo(7.5f); horizontalLineTo(18.5f)
+        moveTo(6f, 12.5f); horizontalLineTo(18.5f)
+        moveTo(6f, 16.5f); horizontalLineTo(18.5f)
+        moveTo(12f, 12.5f); verticalLineTo(20.5f)
+    }
+
+    /** SunMoon (web theme menu). */
+    val theme: ImageVector = hfIcon("theme") {
+        moveTo(15.5f, 4.5f)
+        curveTo(11f, 6f, 8.5f, 9f, 8.5f, 12.5f)
+        curveTo(8.5f, 16.5f, 11.5f, 19.5f, 15.5f, 20.5f)
+        curveTo(12.5f, 18f, 11f, 15.5f, 11f, 12.5f)
+        curveTo(11f, 9.5f, 12.5f, 7f, 15.5f, 4.5f)
+        close()
+        circle(18f, 6f, 1.4f)
+    }
 }
+
 
 /** One icon size everywhere; tint follows the neighbouring text role. */
 @Composable

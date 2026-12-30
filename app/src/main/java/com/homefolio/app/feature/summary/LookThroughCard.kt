@@ -36,8 +36,9 @@ import java.math.BigDecimal
  * docs/port-matrix-parts/D-feeds-lookthrough.md). So direct shares are
  * looked through, every fund counts as uncovered with its reason, and no
  * overlap figure is shown until real disclosures exist. The fee audit
- * runs today from scheme names; TER is unknown (no feed fills it), so
- * Regular-plan drag uses the standard 0.75%/yr spread estimate.
+ * runs today from scheme names; expense ratios are not loaded (no
+ * feed fills them), so Regular-plan extra cost is unknown — no
+ * spread over Direct is assumed or shown.
  */
 @Composable
 fun LookThroughCard(
@@ -54,16 +55,36 @@ fun LookThroughCard(
             SectionHeader("Look-through & fees")
             Spacer(Modifier.height(HfSpace.Sm))
             BodyText(
-                "No priced holdings yet, so company exposure and fee " +
-                    "drag cannot be worked out. Add prices or import a " +
-                    "statement first.",
+                "No priced holdings yet, so company exposure cannot " +
+                    "be worked out and Regular-plan extra cost is " +
+                    "unknown. Add prices or import a statement first.",
             )
         }
         return
     }
 
     val notes = remember(report, snapshot.asOf) {
-        runCatching { computeRiskNotes(report, snapshot.asOf) }.getOrDefault(emptyList())
+        runCatching { computeRiskNotes(report, snapshot.asOf) }
+            .getOrDefault(emptyList())
+            .map { note ->
+                // The core note prices Regular-plan drag from an
+                // assumed spread. Expense ratios are not loaded, so
+                // that figure is invented: say unknown instead
+                // (same rewrite as the Look-through screen). The
+                // rewritten body carries no amount, so it stays
+                // readable while amounts are hidden.
+                if (note.noteKey.startsWith("plan:regular_drag")) {
+                    note.copy(
+                        body = "Regular plans are held. Their extra " +
+                            "cost over Direct is unknown — expense " +
+                            "ratios are not loaded on this phone, so " +
+                            "no spread is assumed. See the plan audit " +
+                            "in Look-through.",
+                    )
+                } else {
+                    note
+                }
+            }
     }
 
     Spacer(Modifier.height(HfSpace.Md))
@@ -81,7 +102,8 @@ fun LookThroughCard(
                 "${report.coveredValue.moneyText()} of " +
                     "${report.totalValue.moneyText()} covered"
             },
-            value = if (amountsHidden) "•••••" else report.coveragePct?.let { "$it%" } ?: "—",
+            // Percentages stay visible while amounts are hidden.
+            value = report.coveragePct?.let { "$it%" } ?: "—",
         )
 
         if (report.underlyingStocks.isNotEmpty()) {
@@ -89,14 +111,14 @@ fun LookThroughCard(
             KeyValueRow(
                 label = "Largest company exposure",
                 supporting = report.underlyingStocks.first().name,
-                value = if (amountsHidden) "•••••" else "${report.underlyingStocks.first().totalPct}%",
+                value = "${report.underlyingStocks.first().totalPct}%",
             )
             report.sectorAllocation.firstOrNull()?.let { sector ->
                 Hairline()
                 KeyValueRow(
                     label = "Largest sector",
                     supporting = sector.label,
-                    value = if (amountsHidden) "•••••" else "${sector.pct}%",
+                    value = "${sector.pct}%",
                 )
             }
             report.marketCapAllocation.firstOrNull()?.let { cap ->
@@ -104,7 +126,7 @@ fun LookThroughCard(
                 KeyValueRow(
                     label = "Largest market cap",
                     supporting = cap.label,
-                    value = if (amountsHidden) "•••••" else "${cap.pct}%",
+                    value = "${cap.pct}%",
                 )
             }
             report.effectiveStocks?.let { effective ->
@@ -118,24 +140,29 @@ fun LookThroughCard(
         }
 
         Hairline()
-        if (report.regularPlanValue.signum() > 0) {
-            KeyValueRow(
-                label = "Regular plans",
-                supporting = if (amountsHidden) {
-                    "Estimated extra cost vs Direct plans"
-                } else {
-                    "${report.regularPlanValue.moneyText()} in Regular plans"
-                },
-                value = if (amountsHidden) {
-                    "•••••"
-                } else {
-                    "≈${report.estimatedAnnualCommissionDrag.moneyText()} a year"
-                },
+        when {
+            report.planAudit.isEmpty() -> KeyValueRow(
+                label = "Regular-plan extra cost/yr",
+                supporting = "No mutual funds",
+                value = "—",
             )
-        } else {
-            KeyValueRow(
-                label = "Regular plans",
-                supporting = "No Regular-plan drag detected from scheme names",
+            report.regularPlanValue.signum() > 0 -> KeyValueRow(
+                label = "Regular-plan extra cost/yr",
+                supporting = if (amountsHidden) {
+                    "Unknown — expense ratios are not loaded on " +
+                        "this phone, so no spread over Direct is assumed"
+                } else {
+                    "${report.regularPlanValue.moneyText()} in " +
+                        "Regular plans · extra cost unknown — expense " +
+                        "ratios are not loaded, so no spread over " +
+                        "Direct is assumed"
+                },
+                // Unknown, not hidden and not zero: "—" either way.
+                value = "—",
+            )
+            else -> KeyValueRow(
+                label = "Regular-plan extra cost/yr",
+                supporting = "No Regular plans detected from scheme names",
                 value = "—",
             )
         }
@@ -147,7 +174,7 @@ fun LookThroughCard(
             }
             BodyText(
                 "Plan type could not be read for $unknownPlanText; " +
-                    "their fee drag is unknown, not zero.",
+                    "their extra cost is unknown, not zero.",
             )
             Spacer(Modifier.height(HfSpace.Sm))
         }
@@ -172,7 +199,12 @@ fun LookThroughCard(
                 text = note.title,
                 style = HfTextStyles.BodySmall.copy(color = HfColors.Ivory),
             )
-            if (!amountsHidden) {
+            // Other note bodies carry amounts/names and stay hidden
+            // with amounts; the rewritten Regular-plan body above
+            // carries neither, so it can always be read.
+            if (!amountsHidden ||
+                note.noteKey.startsWith("plan:regular_drag")
+            ) {
                 BodyText(note.body)
             }
             Spacer(Modifier.height(HfSpace.Sm))

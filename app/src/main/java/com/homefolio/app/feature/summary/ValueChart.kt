@@ -59,14 +59,14 @@ import com.homefolio.model.formatIndianCompact
 import java.time.LocalDate
 
 /**
- * Portfolio value chart with honest gaps: the champagne line breaks where
+ * Portfolio value chart with honest gaps: the chart-main line breaks where
  * no stored price values the portfolio, instead of interpolating through
  * invented history. The benchmark proxy (pre-scaled to the portfolio's
  * starting value) is a quiet slate dashed line. X is real date spacing,
  * not point index, so a long gap looks long. Ledger grid, flat colour,
  * no gradient or glow — same language as the shared LineChart.
  *
- * Press and drag horizontally to scrub: a champagne crosshair follows the
+ * Press and drag horizontally to scrub: an accent crosshair follows the
  * nearest point (gap points included — they read "no price stored"), the
  * mono readout above the plot shows date and value on one line and the
  * nearest stored benchmark observation on the line below (a single line
@@ -357,7 +357,7 @@ fun ValueChart(
                     }
                     drawPath(
                         path,
-                        color = HfColors.SegmentSlate,
+                        color = HfColors.ChartCompare,
                         style = Stroke(
                             width = 1.5.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -394,7 +394,7 @@ fun ValueChart(
                             drawPath(wash, color = HfColors.IvoryWash)
                             drawPath(
                                 path,
-                                color = HfColors.Champagne,
+                                color = HfColors.ChartMain,
                                 style = Stroke(
                                     width = 2.dp.toPx(),
                                     cap = StrokeCap.Round,
@@ -403,7 +403,7 @@ fun ValueChart(
                             )
                         }
                         segment.size == 1 -> drawCircle(
-                            color = HfColors.Champagne,
+                            color = HfColors.ChartMain,
                             radius = 2.dp.toPx(),
                             center = segment.single(),
                         )
@@ -424,7 +424,7 @@ fun ValueChart(
                 if (latest != null) {
                     val end = offset(latest.date, latest.knownValue!!.toDouble())
                     drawCircle(
-                        color = HfColors.Champagne,
+                        color = HfColors.ChartMain,
                         radius = HfSpace.Xs.toPx(),
                         center = end,
                     )
@@ -450,7 +450,7 @@ fun ValueChart(
                     )
                     if (displayBenchmark != null) {
                         drawCircle(
-                            color = HfColors.SegmentSlate,
+                            color = HfColors.ChartCompare,
                             radius = 2.dp.toPx(),
                             center = offset(
                                 displayBenchmark.date,
@@ -462,7 +462,7 @@ fun ValueChart(
                     if (scrubValue != null) {
                         val at = offset(scrubbed.date, scrubValue.toDouble())
                         drawCircle(
-                            color = HfColors.Champagne,
+                            color = HfColors.ChartMain,
                             radius = HfSpace.Xs.toPx(),
                             center = at,
                         )

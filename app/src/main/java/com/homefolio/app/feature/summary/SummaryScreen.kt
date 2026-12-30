@@ -1,24 +1,18 @@
 package com.homefolio.app.feature.summary
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,44 +21,40 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.homefolio.app.data.model.AssetMixGroups
+import com.homefolio.app.ui.components.AssetBucket
+import com.homefolio.app.ui.components.ChartCard
 import com.homefolio.app.ui.components.DeltaText
-import com.homefolio.app.ui.components.EmptyState
+import com.homefolio.app.ui.components.Eyebrow
 import com.homefolio.app.ui.components.Hairline
-import com.homefolio.app.ui.components.HeroCard
-import com.homefolio.app.ui.components.HideAmountsIconButton
-import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfDialog
-import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfIcons
-import com.homefolio.app.ui.components.HfMotion
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
 import com.homefolio.app.ui.components.KeyValueRow
+import com.homefolio.app.ui.components.LedgerColumn
+import com.homefolio.app.ui.components.LedgerRowData
+import com.homefolio.app.ui.components.LedgerSegmented
+import com.homefolio.app.ui.components.LedgerTable
 import com.homefolio.app.ui.components.LegendDot
 import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.LineChart
+import com.homefolio.app.ui.components.PassbookInfoTip
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.QuietAction
-import com.homefolio.app.ui.components.RangeSelector
-import com.homefolio.app.ui.components.ScopeChips
-import com.homefolio.app.ui.components.ScreenHeader
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
-import com.homefolio.app.ui.components.SectionHeader
 import com.homefolio.app.ui.components.formatSignedPercent
-import com.homefolio.app.ui.components.formatSignedRupees
-import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.state.HomefolioStateHolder
 import com.homefolio.app.ui.state.dateShortText
 import com.homefolio.app.ui.state.label
@@ -72,205 +62,250 @@ import com.homefolio.app.ui.state.moneyText
 import com.homefolio.app.ui.state.percentPointsText
 import com.homefolio.app.ui.state.percentText
 import com.homefolio.app.ui.state.toLongRupeesOrNull
+import com.homefolio.app.ui.theme.LocalPassbook
 import java.math.BigDecimal
 import java.math.RoundingMode
 
 /**
- * Summary, wired to the repository snapshot for the shared Family/PAN
- * scope. Every figure is derived (FIFO projection + valuation + XIRR);
- * unknown values render as "—" and hidden amounts as masked.
+ * Summary (web Overview, map §4), Passbook. Section order is the
+ * web's: hero → freshness → performance → allocation → top holdings
+ * + monthly cashflows → movers → allocation table → recent activity,
+ * with the margin-notes rail at wide widths. PAN scope and asset
+ * bucket live in the shell top bar; this screen renders the scope it
+ * is given. Unknown figures render "—", never ₹0; hidden amounts
+ * mask every ₹ figure while percents stay visible (web privacy).
  *
- * This is the moment screen: the net-worth serif figure and the crafted
- * champagne chart carry the richness, everything around them stays quiet.
+ * Not ported here, by decision rather than omission: plugin cards
+ * and the update notice are web-server surfaces (⚠ decision in the
+ * map); the equity sector/market-cap breakdown needs the fund
+ * disclosure pipeline that is not loaded on device yet.
  */
 @Composable
 fun SummaryScreen(
     state: HomefolioStateHolder,
     onReviewIncomplete: () -> Unit,
-    // Data Health centre entry from the quality row below. Defaults to
-    // the holdings review so the row is never a dead button before the
-    // shell wires the Data health route.
     onOpenDataHealth: () -> Unit = onReviewIncomplete,
+    bucket: AssetBucket = AssetBucket.All,
+    onHoldingClick: (String) -> Unit = {},
+    onOpenHoldings: () -> Unit = onReviewIncomplete,
+    onOpenTax: () -> Unit = {},
+    onOpenLookThrough: () -> Unit = onOpenDataHealth,
+    onOpenInbox: () -> Unit = {},
 ) {
+    val p = LocalPassbook.current
     val data by state.data.collectAsState()
     val snapshot by state.snapshot.collectAsState()
     val loaded by state.loaded.collectAsState()
     val scope by state.scope.collectAsState()
-    val scopeId by state.scopeId.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
     val privacy by state.privacy.collectAsState()
     val refresh by state.priceRefresh.collectAsState()
     var showConsentDialog by remember { mutableStateOf(false) }
-    var range by remember { mutableStateOf("1Y") }
+    var range by rememberSaveable { mutableStateOf("1Y") }
+    var measure by rememberSaveable { mutableStateOf(0) } // 0 returns, 1 wealth
     var showAddHolding by remember { mutableStateOf(false) }
 
     val scopeName = state.scopeName(data, scope)
-    val series = remember(data, scope, range) { state.investedSeries(data, scope, range) }
-
-    // Value history + TWR + benchmark, derived off the main thread.
-    // Crash-safety: a failure leaves the previous analytics (or the
-    // invested chart fallback) on screen, never a crashed Summary.
-    var analytics by remember { mutableStateOf<SummaryAnalytics?>(null) }
-    LaunchedEffect(data, scope, range, snapshot.asOf) {
-        val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            runCatching {
-                SummaryAnalyticsBuilder.build(data, scope, range, snapshot.asOf)
-            }.getOrNull()
+    val holdings = remember(snapshot, bucket) {
+        bucketHoldings(snapshot.holdings, bucket)
+    }
+    val events = remember(data, scope, bucket) {
+        scopedBucketEvents(data, scope, bucket)
+    }
+    // Bucket figures derive from the same rows the rails show, so
+    // hero and tables can never disagree. All = snapshot figures.
+    val priced = holdings.filter { it.marketValue != null }
+    val netWorth: BigDecimal? = if (bucket == AssetBucket.All) {
+        snapshot.netWorth
+    } else if (priced.isEmpty()) {
+        null
+    } else {
+        priced.fold(BigDecimal.ZERO) { acc, r -> acc + r.marketValue!! }
+    }
+    val knownCost = priced.filter { it.invested != null }
+    val invested: BigDecimal? = if (bucket == AssetBucket.All) {
+        snapshot.invested
+    } else if (knownCost.isEmpty()) {
+        null
+    } else {
+        knownCost.fold(BigDecimal.ZERO) { acc, r -> acc + r.invested!! }
+    }
+    val gain: BigDecimal? = if (bucket == AssetBucket.All) {
+        snapshot.gain
+    } else if (knownCost.isEmpty()) {
+        null
+    } else {
+        knownCost.fold(BigDecimal.ZERO) { acc, r -> acc + (r.gain ?: BigDecimal.ZERO) }
+    }
+    val gainPercent: BigDecimal? = if (bucket == AssetBucket.All) {
+        snapshot.gainPercent
+    } else if (gain != null && invested != null && invested.signum() > 0) {
+        gain.divide(invested, 6, RoundingMode.HALF_UP).multiply(BigDecimal(100))
+    } else {
+        null
+    }
+    val incompleteCount = holdings.count { it.isIncomplete }
+    val unpricedCount = holdings.count { it.marketValue == null }
+    val unknownCostCount = holdings.count {
+        it.invested == null || it.gain == null
+    }
+    val dayChangeAmount: BigDecimal? = if (bucket == AssetBucket.All) {
+        snapshot.dayChangeAmount
+    } else {
+        holdings.mapNotNull { it.dayChangeAmount }
+            .takeIf { it.isNotEmpty() }
+            ?.fold(BigDecimal.ZERO, BigDecimal::add)
+    }
+    val dayChangePercent: BigDecimal? = if (bucket == AssetBucket.All) {
+        snapshot.dayChangePercent
+    } else if (dayChangeAmount != null && netWorth != null) {
+        val previous = netWorth - dayChangeAmount
+        if (previous.signum() > 0) {
+            dayChangeAmount.divide(previous, 6, RoundingMode.HALF_UP)
+        } else {
+            null
         }
-        if (built != null) analytics = built
+    } else {
+        null
     }
 
-    // The figure tweens between scopes in 240ms; first paint shows the
-    // real value at once, and hidden amounts never animate.
-    val reducedMotion = com.homefolio.app.ui.components.hfReducedMotion()
-    var displayedNetWorth by remember { mutableStateOf(snapshot.netWorth) }
-    var hasSnapped by remember { mutableStateOf(false) }
-    LaunchedEffect(snapshot.netWorth, amountsHidden) {
-        if (!hasSnapped) {
-            // First real value snaps in; never count up from zero/empty.
-            displayedNetWorth = snapshot.netWorth
-            if (loaded) hasSnapped = true
-            return@LaunchedEffect
+    // Analytics over bucket-filtered events when a bucket is chosen,
+    // so the chart scopes with the hero instead of contradicting it.
+    val analyticsData = remember(data, bucket, events) {
+        if (bucket == AssetBucket.All) data else data.copy(events = events)
+    }
+    // Keyed + cleared: changing bucket/scope/range/data must never
+    // leave the previous figures on screen while rebuilding (or
+    // forever, if the rebuild fails).
+    val analyticsKey = remember(analyticsData, scope, range, snapshot.asOf) {
+        Any()
+    }
+    var analytics by remember {
+        mutableStateOf<Pair<Any, SummaryAnalytics>?>(null)
+    }
+    LaunchedEffect(analyticsKey) {
+        analytics = null
+        val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                SummaryAnalyticsBuilder.build(analyticsData, scope, range, snapshot.asOf)
+            }.getOrNull()
         }
-        if (amountsHidden) {
-            displayedNetWorth = snapshot.netWorth
-            return@LaunchedEffect
-        }
-        val start = displayedNetWorth
-        val target = snapshot.netWorth
-        if (start.compareTo(target) == 0) return@LaunchedEffect
-        Animatable(0f).animateTo(
-            targetValue = 1f,
-            animationSpec = tween(if (reducedMotion) 0 else HfMotion.DurationMs, easing = HfMotion.Easing),
+        if (built != null) analytics = analyticsKey to built
+    }
+    val perf = analytics?.takeIf { it.first === analyticsKey }?.second
+    // Series over the whole ledger: CPU, off Main like the
+    // analytics build above (after-Add Summary freeze).
+    var series by remember { mutableStateOf<List<Float>>(emptyList()) }
+    LaunchedEffect(analyticsData, scope, range) {
+        series = emptyList()
+        series = kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.Default,
         ) {
-            displayedNetWorth =
-                start + (target - start) * BigDecimal.valueOf(value.toDouble())
+            runCatching {
+                state.investedSeries(analyticsData, scope, range)
+            }.getOrDefault(emptyList())
         }
-        displayedNetWorth = target
+    }
+    val pricesAsOf = state.pricesAsOf(data)
+    val todayIst = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"))
+    val staleDays = pricesAsOf?.let {
+        java.time.temporal.ChronoUnit.DAYS.between(it, todayIst)
+    }
+
+    // Margin notes: derived facts, dismiss/snooze kept on device
+    // (saved state). Settings→General restore is a later part.
+    // Encoded as plain strings so saved-state needs no custom saver:
+    // dismissed = "id,id", snoozed = "id:epochDay,id:epochDay".
+    var dismissedCsv by rememberSaveable { mutableStateOf("") }
+    var snoozedCsv by rememberSaveable { mutableStateOf("") }
+    val dismissed = dismissedCsv.split(",").filter { it.isNotEmpty() }.toSet()
+    val snoozed = snoozedCsv.split(",").mapNotNull { entry ->
+        val parts = entry.split(":")
+        if (parts.size == 2) parts[0] to (parts[1].toLongOrNull() ?: 0L) else null
+    }.toMap()
+    val notes = remember(
+        holdings, incompleteCount, staleDays, snapshot, bucket, dismissedCsv, snoozedCsv,
+    ) {
+        marginNotes(
+            holdings = holdings,
+            netWorth = netWorth,
+            incompleteCount = incompleteCount,
+            staleDays = staleDays,
+            pricesKnown = pricesAsOf != null,
+            xirrLeftOut = if (bucket == AssetBucket.All) snapshot.xirrLeftOut else emptyList(),
+            todayEpochDay = todayIst.toEpochDay(),
+        ).filter { note ->
+            note.id !in dismissed &&
+                (snoozed[note.id] ?: Long.MIN_VALUE) <= todayIst.toEpochDay()
+        }
+    }
+
+    if (showConsentDialog) {
+        ConsentDialog(
+            onDismiss = { showConsentDialog = false },
+            onConfirm = {
+                showConsentDialog = false
+                state.grantConsentAndRefresh()
+            },
+        )
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(HfColors.Background),
+            .background(p.surface)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Lg),
+        verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
     ) {
-        ScreenHeader(
-            title = "Homefolio",
-            trailing = {
-                HideAmountsIconButton(
-                    hidden = amountsHidden,
-                    onToggle = { state.toggleAmountsHidden() },
-                )
-            },
-        )
-        Hairline()
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(top = HfSpace.Lg, bottom = HfSpace.Xl),
-        ) {
-            ScopeChips(
-                options = state.scopeOptions(data),
-                selectedId = scopeId,
-                onSelect = { state.selectScopeId(it) },
-            )
-            Spacer(Modifier.height(HfSpace.Sm))
-            val pricesAsOf = state.pricesAsOf(data)
-            val todayIst = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"))
-            val staleDays = pricesAsOf?.let {
-                java.time.temporal.ChronoUnit.DAYS.between(it, todayIst)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = HfShape.PageMargin),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = buildString {
-                        append(
-                            if (pricesAsOf != null) {
-                                "Latest price: ${pricesAsOf.dateShortText()}"
-                            } else {
-                                "No prices stored yet"
-                            },
-                        )
-                        if (snapshot.isSample) {
-                            append(" · Sample data")
-                        } else if (staleDays != null && staleDays > 1) {
-                            append(" · $staleDays days old")
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                )
-                Spacer(Modifier.width(HfSpace.Md))
-                QuietAction(
-                    text = if (refresh.running) "Refreshing" else "Refresh",
-                    icon = HfIcons.refresh,
-                    enabled = !refresh.running,
-                    contentDescription = "Refresh prices",
-                    onClick = {
-                        if (privacy.feedConsent.state ==
-                            com.homefolio.feeds.ConsentState.GRANTED
-                        ) {
-                            state.refreshPrices()
-                        } else {
-                            showConsentDialog = true
-                        }
-                    },
-                )
-            }
-            if (refresh.message != null && !snapshot.isSample) {
-                Spacer(Modifier.height(HfSpace.Xs))
-                Text(
-                    text = refresh.message!!,
-                    modifier = Modifier.padding(horizontal = HfShape.PageMargin),
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                )
-            }
-            if (showConsentDialog) {
-                HfDialog(
-                    onDismissRequest = { showConsentDialog = false },
-                    title = "Allow price feeds?",
-                    confirmText = "Allow and refresh",
-                    onConfirm = {
-                        showConsentDialog = false
-                        state.grantConsentAndRefresh()
-                    },
-                    dismissText = "Not now",
-                ) {
+        when {
+            !loaded -> LedgerLoadingState("Loading your ledger")
+            snapshot.holdings.isEmpty() && data.events.isEmpty() -> {
+                // Onboarding (web OverviewOnboarding, phone form).
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
                     Text(
-                        text = "Homefolio downloads public price files from AMFI, " +
-                            "NSE and BSE, and asks mfapi.in for mutual fund prices " +
-                            "and Yahoo Finance for share prices. It sends only " +
-                            "the fund or share codes being priced — never your " +
-                            "PAN, holdings or amounts. Every request is listed " +
-                            "in Privacy centre (newest 500 kept).",
-                        style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                        text = "Start with your statements, or explore sample data",
+                        modifier = Modifier.semantics { heading() },
+                        style = HfTextStyles.FigureLarge.copy(color = p.ink),
                     )
-                }
-            }
-
-            Spacer(Modifier.height(HfSpace.Md))
-            if (!loaded) {
-                LedgerLoadingState("Loading your ledger")
-            } else if (snapshot.holdings.isEmpty()) {
-                Column(modifier = Modifier.hfEntrance()) {
-                    EmptyState(
-                        title = "Nothing here yet",
-                        body = "Add a holding by hand, import a statement from the " +
-                            "Inbox, or explore the sample family portfolio. " +
-                            "Everything stays on this phone.",
+                    Text(
+                        text = "Your ledger stays on this phone. Import a CAS or " +
+                            "broker statement and Homefolio builds holdings, " +
+                            "returns and tax from it — no account, no server.",
+                        style = HfTextStyles.Body.copy(color = p.inkMuted),
                     )
-                    Column(
-                        modifier = Modifier.padding(horizontal = HfShape.PageMargin),
-                    ) {
+                    SectionCard {
+                        Eyebrow("Recommended first step")
+                        Spacer(Modifier.height(HfSpace.Sm))
+                        Text(
+                            text = "Import a detailed CAS (KFintech or MFCentral) " +
+                                "for mutual funds, or a broker tradebook for " +
+                                "shares. Detailed statements carry every " +
+                                "transaction; summary statements only carry " +
+                                "closing balances.",
+                            style = HfTextStyles.BodySmall.copy(color = p.inkMuted),
+                        )
+                        Spacer(Modifier.height(HfSpace.Md))
                         PrimaryButton(
+                            text = "Import statements",
+                            onClick = onOpenInbox,
+                        )
+                        Spacer(Modifier.height(HfSpace.Sm))
+                        SecondaryButton(
                             text = "Add a holding manually",
                             onClick = { showAddHolding = true },
+                        )
+                    }
+                    SectionCard {
+                        Text(
+                            text = "Explore with sample data",
+                            style = HfTextStyles.CardTitle.copy(color = p.ink),
+                        )
+                        Spacer(Modifier.height(HfSpace.Xs))
+                        Text(
+                            text = "Try imports, edits, exports and backups safely. " +
+                                "Made-up numbers; your ledger is unchanged.",
+                            style = HfTextStyles.BodySmall.copy(color = p.inkMuted),
                         )
                         Spacer(Modifier.height(HfSpace.Md))
                         SecondaryButton(
@@ -279,650 +314,726 @@ fun SummaryScreen(
                         )
                     }
                 }
-            } else {
-                Column(
-                    modifier = Modifier.padding(horizontal = HfShape.PageMargin),
-                    verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
-                ) {
-                    // Net worth hero: double-arch top, serif figure, one chart.
-                    HeroCard(modifier = Modifier.hfEntrance()) {
-                        Text(
-                            text = "Portfolio value · $scopeName",
-                            style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(HfSpace.Sm))
-                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                            val heroText =
-                                displayedNetWorth.moneyText(hidden = amountsHidden)
-                            Text(
-                                text = heroText,
-                                modifier = Modifier.semantics {
-                                    contentDescription = if (amountsHidden) {
-                                        "Portfolio value hidden"
-                                    } else {
-                                        "Portfolio value ${snapshot.netWorth.moneyText()}"
-                                    }
-                                },
-                                style = rememberFittedTextStyle(
-                                    text = heroText,
-                                    style = HfTextStyles.DisplayFigure.copy(
-                                        color = HfColors.Ivory,
-                                    ),
-                                    maxWidth = maxWidth,
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        if (snapshot.incompleteCount > 0) {
-                            Spacer(Modifier.height(HfSpace.Xs))
-                            Text(
-                                text = "Excludes ${snapshot.incompleteCount} " +
-                                    if (snapshot.incompleteCount == 1) {
-                                        "holding with no price yet"
-                                    } else {
-                                        "holdings with no price yet"
-                                    },
-                                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                            )
-                        }
-                        Spacer(Modifier.height(HfSpace.Sm))
-                        if (snapshot.dayChangeAmount != null) {
-                            // Fitted: "▲ +₹98,76,543 (+1234.5%) today"
-                            // is ~240dp at 14sp and ~312dp at
-                            // font_scale 1.3 in a 240dp card.
-                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                val dayAmount =
-                                    snapshot.dayChangeAmount.toLongRupeesOrNull()
-                                val dayPercent = snapshot.dayChangePercent
-                                    ?.multiply(BigDecimal(100))
-                                    ?.toDouble()
-                                DeltaText(
-                                    amount = dayAmount,
-                                    percent = dayPercent,
-                                    suffix = " since previous prices",
-                                    hidden = amountsHidden,
-                                    style = rememberFittedTextStyle(
-                                        text = deltaPlainText(
-                                            amount = dayAmount,
-                                            percent = dayPercent,
-                                            suffix = " since previous prices",
-                                            hidden = amountsHidden,
-                                        ),
-                                        style = HfTextStyles.FigureSmall,
-                                        maxWidth = maxWidth,
-                                    ),
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = "Change since previous prices —",
-                                style = HfTextStyles.Body.copy(color = HfColors.MutedSlate),
-                            )
-                        }
-                        Spacer(Modifier.height(HfSpace.Md))
-                        // Never show another scope/range's figures while
-                        // the current ones are being derived.
-                        val currentAnalytics = analytics
-                            ?.takeIf { it.scope == scope && it.range == range }
-                        if (currentAnalytics != null && currentAnalytics.hasValueChart) {
-                            ValueChart(
-                                points = currentAnalytics.valuePoints,
-                                benchmark = currentAnalytics.benchmarkScaled,
-                                amountsHidden = amountsHidden,
-                                contentDescription = "Portfolio value over " +
-                                    "${currentAnalytics.range}, " +
-                                    if (amountsHidden) {
-                                        "amounts hidden"
-                                    } else {
-                                        "now ${snapshot.netWorth.moneyText()}"
-                                    } +
-                                    if (currentAnalytics.hasGaps) {
-                                        ". Gaps where no price was stored."
-                                    } else {
-                                        ""
-                                    },
-                            )
-                            Spacer(Modifier.height(HfSpace.Sm))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    LegendDot(HfColors.Champagne)
-                                    Spacer(Modifier.width(HfSpace.Sm))
-                                    Text(
-                                        text = "Your portfolio",
-                                        modifier = Modifier.weight(1f),
-                                        style = HfTextStyles.Caption.copy(
-                                            color = HfColors.Secondary,
-                                        ),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (currentAnalytics.benchmarkScaled.isNotEmpty()) {
-                                    Spacer(Modifier.width(HfSpace.Lg))
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        LegendDot(HfColors.SegmentSlate)
-                                        Spacer(Modifier.width(HfSpace.Sm))
-                                        Text(
-                                            text = "Nifty 50 proxy",
-                                            modifier = Modifier.weight(1f),
-                                            style = HfTextStyles.Caption.copy(
-                                                color = HfColors.Secondary,
-                                            ),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(HfSpace.Xs))
-                            Text(
-                                text = "Portfolio value from stored prices · " +
-                                    "${currentAnalytics.from.dateShortText()} – " +
-                                    "${currentAnalytics.to.dateShortText()}" +
-                                    if (currentAnalytics.hasGaps) {
-                                        " · gaps where no price was stored"
-                                    } else {
-                                        ""
-                                    },
-                                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                            )
-                        } else {
-                            // Not enough stored price history yet: the
-                            // invested line is the honest chart, labelled so.
-                            LineChart(
-                                points = series,
-                                contentDescription = "Invested over $range, " +
-                                    if (amountsHidden) {
-                                        "amounts hidden"
-                                    } else {
-                                        "now ${snapshot.invested.moneyText()} invested"
-                                    },
-                            )
-                            Spacer(Modifier.height(HfSpace.Sm))
-                            Text(
-                                text = "Invested over time · value history builds " +
-                                    "as prices are stored",
-                                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                            )
-                        }
-                        Spacer(Modifier.height(HfSpace.Md))
-                        Hairline()
-                        RangeSelector(
-                            options = SummaryAnalyticsBuilder.RANGES,
-                            selected = range,
-                            onSelect = { range = it },
+            }
+            holdings.isEmpty() -> {
+                // SectionEmpty: scope/bucket with nothing in it.
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Lg)) {
+                    Text(
+                        text = "No ${bucket.emptyLabel} in this view yet",
+                        modifier = Modifier.semantics { heading() },
+                        style = HfTextStyles.ScreenTitle.copy(color = p.ink),
+                    )
+                    Text(
+                        text = "Scope: $scopeName. Nothing here is counted as ₹0 — " +
+                            "this view is simply empty.",
+                        style = HfTextStyles.Body.copy(color = p.inkMuted),
+                    )
+                    if (bucket == AssetBucket.Nps) {
+                        PrimaryButton(
+                            text = "Open NPS in Holdings",
+                            onClick = onOpenHoldings,
                         )
                     }
-
-                    // One ledger sheet: invested/gain/returns, performance
-                    // and asset mix as hairline-separated sections. The
-                    // hero above stays the only arch card; data health
-                    // below keeps its own card (it is an action row).
-                    SectionCard(
-                        
-                        contentPadding = PaddingValues(
-                            horizontal = HfSpace.CardPadding,
-                            vertical = HfSpace.Sm,
-                        ),
+                    SecondaryButton(
+                        text = "Import statements",
+                        onClick = onOpenInbox,
+                    )
+                    SecondaryButton(
+                        text = "Add a holding manually",
+                        onClick = { showAddHolding = true },
+                    )
+                }
+            }
+            else -> {
+                @Composable
+                fun MainColumn() {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
                     ) {
-                        KeyValueRow(
-                            label = "Invested",
-                            supporting = "What you put in, at purchase cost",
-                            value = snapshot.invested.moneyText(hidden = amountsHidden),
-                        )
-                        Hairline()
-                        // Label (sans) and figure (serif) share a baseline,
-                        // not a centre line: their sizes differ. The
-                        // figure ends on the same column as every
-                        // KeyValueRow figure (chevron slot reserved:
-                        // Sm gap + 20dp), and the delta shrinks to fit
-                        // what remains instead of hogging the row and
-                        // squeezing "Gain" to a sliver or wrapping the
-                        // amount: "▲ +₹12,34,56,789 (+1234.5%)" is
-                        // ~190dp at 15sp, ~246dp at font_scale 1.3.
-                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                            val gainLabelWidth = rememberMeasuredTextWidth(
-                                text = "Gain",
-                                style = HfTextStyles.Body,
-                            )
-                            val gainAmount = snapshot.gain?.toLongRupeesOrNull()
-                            val gainPercent = snapshot.gainPercent?.toDouble()
-                            val gainStyle = rememberFittedTextStyle(
-                                text = deltaPlainText(
-                                    amount = gainAmount,
-                                    percent = gainPercent,
-                                    suffix = "",
-                                    hidden = amountsHidden,
-                                ),
-                                style = HfTextStyles.Figure.copy(
-                                    textAlign = TextAlign.End,
-                                ),
-                                maxWidth = maxWidth - gainLabelWidth -
-                                    HfSpace.Lg - HfSpace.Sm - HfShape.IconSize,
-                            )
-                            Row(
-                                modifier = Modifier
+                        // ---- Hero (web OverviewHero) ----
+                        Column {
+                            Box(
+                                Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = HfSpace.Md),
-                            ) {
+                                    .height(2.dp)
+                                    .background(p.ink),
+                            )
+                            Spacer(Modifier.height(HfSpace.Lg))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Eyebrow(
+                                    "Net worth · $scopeName",
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Spacer(Modifier.width(HfSpace.Md))
+                                QualityBadge(incompleteCount, onOpenDataHealth)
+                            }
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val heroText = netWorth.moneyText(hidden = amountsHidden)
                                 Text(
-                                    text = "Gain",
-                                    modifier = Modifier.alignByBaseline(),
-                                    style = HfTextStyles.Body.copy(
-                                        color = HfColors.Secondary,
+                                    text = heroText,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = when {
+                                            netWorth == null ->
+                                                "Net worth unknown"
+                                            amountsHidden -> "Net worth hidden"
+                                            else ->
+                                                "Net worth ${netWorth.moneyText()}"
+                                        }
+                                    },
+                                    style = rememberFittedTextStyle(
+                                        text = heroText,
+                                        style = HfTextStyles.DisplayFigure.copy(color = p.ink),
+                                        maxWidth = maxWidth,
                                     ),
                                     maxLines = 1,
                                     softWrap = false,
                                 )
-                                Spacer(Modifier.width(HfSpace.Lg))
-                                if (snapshot.gain != null) {
-                                    DeltaText(
-                                        amount = gainAmount,
-                                        percent = gainPercent,
-                                        hidden = amountsHidden,
-                                        style = gainStyle,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .alignByBaseline(),
-                                    )
-                                } else {
-                                    Text(
-                                        text = "—",
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .alignByBaseline(),
-                                        style = HfTextStyles.Figure.copy(
-                                            color = HfColors.Ivory,
-                                        ),
-                                        textAlign = TextAlign.End,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                Spacer(Modifier.width(HfSpace.Sm))
-                                Box(
-                                    modifier = Modifier
-                                        .size(HfShape.IconSize)
-                                        .align(Alignment.Top),
+                            }
+                            if (unpricedCount > 0) {
+                                Text(
+                                    text = "Partial total — excludes " +
+                                        "$unpricedCount " +
+                                        if (unpricedCount == 1) {
+                                            "holding with no price yet"
+                                        } else {
+                                            "holdings with no price yet"
+                                        },
+                                    style = HfTextStyles.Caption.copy(color = p.warning),
                                 )
                             }
-                        }
-                        Hairline()
-                        KeyValueRow(
-                            label = "Your money (XIRR)",
-                            supporting = listOfNotNull(
-                                if (!snapshot.xirrAnnualised &&
-                                    snapshot.xirrPercent != null
-                                ) {
-                                    "Return so far — under a year, not annualised"
-                                } else {
-                                    null
-                                },
-                                snapshot.xirrLeftOut.firstOrNull()?.let {
-                                    if (snapshot.xirrLeftOut.size > 1) {
-                                        "$it (+${snapshot.xirrLeftOut.size - 1} more)"
+                            Spacer(Modifier.height(HfSpace.Xs))
+                            if (dayChangeAmount != null) {
+                                DeltaText(
+                                    // Percent stays visible while the
+                                    // amount is masked (web rule).
+                                    amount = if (amountsHidden &&
+                                        dayChangePercent != null
+                                    ) {
+                                        null
                                     } else {
-                                        it
-                                    }
-                                },
-                            ).joinToString(" · ").ifEmpty { null },
-                            value = snapshot.xirrPercent.percentText(
-                                hidden = amountsHidden,
-                                suffix = if (snapshot.xirrAnnualised) {
-                                    " a year"
-                                } else {
-                                    ""
-                                },
-                            ),
-                        )
-                        Hairline()
-                        KeyValueRow(
-                            label = "Holdings",
-                            value = buildString {
-                                append(snapshot.holdings.size)
-                                if (snapshot.incompleteCount > 0) {
-                                    append(" · ${snapshot.incompleteCount} incomplete")
-                                }
-                            },
-                        )
-
-                        // Performance: TWR vs Nifty 50 proxy over the
-                        // selected range, aligned to the same actual
-                        // window. Unknown stays "—" with the reason in
-                        // plain words below.
-                        Hairline()
-                        val perf = analytics
-                            ?.takeIf { it.scope == scope && it.range == range }
-                        val twrRate = perf?.twr?.rate
-                        val benchmarkRate = perf?.benchmark?.rate
-                        val excessRate = perf?.excess
-                        Spacer(Modifier.height(HfSpace.Md))
-                        SectionHeader("Performance · ${perf?.range ?: range}")
-                        KeyValueRow(
-                            label = "Your portfolio (time-weighted)",
-                            supporting = perf?.twr?.annualisedRate?.let {
-                                "${it.multiply(BigDecimal(100))
-                                    .percentPointsText(hidden = amountsHidden)} a year"
-                            },
-                            value = twrRate
-                                ?.multiply(BigDecimal(100))
-                                .percentPointsText(hidden = amountsHidden),
-                            valueColor = when {
-                                twrRate == null -> HfColors.Ivory
-                                twrRate.signum() < 0 -> HfColors.LossRose
-                                twrRate.signum() == 0 -> HfColors.Ivory
-                                else -> HfColors.Champagne
-                            },
-                        )
-                        Hairline()
-                        KeyValueRow(
-                            label = "Nifty 50 proxy",
-                            supporting = perf?.benchmark?.annualisedRate?.let {
-                                "${it.multiply(BigDecimal(100))
-                                    .percentPointsText(hidden = amountsHidden)} a year"
-                            },
-                            value = benchmarkRate
-                                ?.multiply(BigDecimal(100))
-                                .percentPointsText(hidden = amountsHidden),
-                            valueColor = when {
-                                benchmarkRate == null -> HfColors.Ivory
-                                benchmarkRate.signum() < 0 -> HfColors.LossRose
-                                benchmarkRate.signum() == 0 -> HfColors.Ivory
-                                else -> HfColors.Champagne
-                            },
-                        )
-                        Hairline()
-                        KeyValueRow(
-                            label = "Difference",
-                            value = if (amountsHidden) {
-                                "•••••"
-                            } else {
-                                excessRate
-                                    ?.multiply(BigDecimal(100))
-                                    .percentPointsText()
-                                    .let { if (it == "—") it else it.removeSuffix("%") + " percentage points" }
-                            },
-                            valueColor = when {
-                                excessRate == null -> HfColors.Ivory
-                                excessRate.signum() < 0 -> HfColors.LossRose
-                                excessRate.signum() == 0 -> HfColors.Ivory
-                                else -> HfColors.Champagne
-                            },
-                        )
-                        Spacer(Modifier.height(HfSpace.Sm))
-                        Text(
-                            text = performanceCaption(
-                                perf = perf,
-                                consentGranted = privacy.feedConsent.state ==
-                                    com.homefolio.feeds.ConsentState.GRANTED,
-                            ),
-                            style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
-                        )
-                        if (perf != null && perf.benchmark.rate == null &&
-                            privacy.feedConsent.state !=
-                            com.homefolio.feeds.ConsentState.GRANTED
-                        ) {
-                            Spacer(Modifier.height(HfSpace.Sm))
-                            QuietAction(
-                                text = "Allow price feeds",
-                                contentDescription = "Allow price feeds to download " +
-                                    "benchmark history",
-                                onClick = { showConsentDialog = true },
-                            )
-                        }
-                        Spacer(Modifier.height(HfSpace.Md))
-
-                        // Asset mix: one stacked bar (ivory, champagne,
-                        // slate, mauve) with a ranked legend, never a
-                        // second chart.
-                        if (snapshot.assetMix.isNotEmpty()) {
-                            Hairline()
-                            Spacer(Modifier.height(HfSpace.Md))
-                            // Same rhythm as Performance above: hairline,
-                            // 12dp, title, 12dp, content. SectionBlock
-                            // added its own 28dp section gap on top of
-                            // the spacer, putting this title 40dp below
-                            // its hairline against Performance's 12dp.
-                            SectionHeader("Asset mix")
-                            Spacer(Modifier.height(HfSpace.Md))
-                            val segmentColors = listOf(
-                                HfColors.SegmentIvory,
-                                HfColors.Champagne,
-                                HfColors.SegmentSlate,
-                                HfColors.SegmentMauve,
-                                HfColors.SegmentRose,
-                                HfColors.SegmentPlum,
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(HfSpace.Md)
-                                    .clip(RoundedCornerShape(HfShape.BarRadius))
-                                    .semantics {
-                                        contentDescription = "Asset mix: " +
-                                            snapshot.assetMix.joinToString(", ") { slice ->
-                                                "${slice.label} " +
-                                                    "${slice.sharePercent.setScale(0, RoundingMode.HALF_UP)} percent"
-                                            }
+                                        dayChangeAmount.toLongRupeesOrNull()
                                     },
-                                horizontalArrangement = Arrangement.spacedBy(HfSpace.Xs),
-                            ) {
-                                snapshot.assetMix.forEachIndexed { index, slice ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(slice.sharePercent.toFloat().coerceAtLeast(0.1f))
-                                            .height(HfSpace.Md)
-                                            .background(segmentColors[index % segmentColors.size]),
-                                    )
-                                }
+                                    percent = dayChangePercent
+                                        ?.multiply(BigDecimal(100))?.toDouble(),
+                                    suffix = " since previous prices",
+                                    hidden = amountsHidden &&
+                                        dayChangePercent == null,
+                                    style = HfTextStyles.FigureSmall,
+                                )
+                            } else {
+                                Text(
+                                    text = "Change since previous prices —",
+                                    style = HfTextStyles.BodySmall.copy(color = p.inkMuted),
+                                )
+                            }
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "As of " +
+                                        (pricesAsOf?.dateShortText() ?: "no prices stored yet") +
+                                        if (staleDays != null && staleDays > 1) {
+                                            " · $staleDays days old"
+                                        } else {
+                                            ""
+                                        },
+                                    modifier = Modifier.weight(1f),
+                                    style = HfTextStyles.BodySmall.copy(color = p.inkMuted),
+                                )
+                                QuietAction(
+                                    text = when {
+                                        snapshot.isSample -> "Feeds are off with sample data"
+                                        refresh.running -> "Syncing…"
+                                        else -> "Sync feeds"
+                                    },
+                                    icon = HfIcons.refresh,
+                                    enabled = !refresh.running && !snapshot.isSample,
+                                    contentDescription = "Sync feeds",
+                                    onClick = {
+                                        if (privacy.feedConsent.state ==
+                                            com.homefolio.feeds.ConsentState.GRANTED
+                                        ) {
+                                            state.refreshPrices()
+                                        } else {
+                                            showConsentDialog = true
+                                        }
+                                    },
+                                )
+                            }
+                            if (refresh.message != null && !snapshot.isSample) {
+                                Text(
+                                    text = refresh.message!!,
+                                    style = HfTextStyles.BodySmall.copy(color = p.inkMuted),
+                                )
                             }
                             Spacer(Modifier.height(HfSpace.Md))
-                            // Two legend columns only when each half
-                            // can hold a label: at 320dp the halves
-                            // are ~112dp and dot + gaps + % column
-                            // left ~48dp for "Mutual fund", which
-                            // wrapped to two lines and misaligned
-                            // the pair. Narrow / large-font gets
-                            // one column, % on one right edge.
-                            val legendColumns =
-                                if (LocalDensity.current.fontScale > 1.15f) 1 else 2
-                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                val columns =
-                                    if (maxWidth < 260.dp) 1 else legendColumns
-                                Column {
-                                    snapshot.assetMix.chunked(columns).forEach { pair ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement =
-                                                Arrangement.spacedBy(HfSpace.Lg),
-                                        ) {
-                                            pair.forEach { slice ->
-                                                val index =
-                                                    snapshot.assetMix.indexOf(slice)
-                                                Row(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .padding(vertical = HfSpace.Xs),
-                                                    verticalAlignment =
-                                                        Alignment.CenterVertically,
-                                                ) {
-                                                    LegendDot(
-                                                        segmentColors[
-                                                            index % segmentColors.size
-                                                        ],
-                                                    )
-                                                    Spacer(Modifier.width(HfSpace.Sm))
-                                                    Text(
-                                                        text = slice.label,
-                                                        modifier = Modifier.weight(1f),
-                                                        style = HfTextStyles.BodySmall
-                                                            .copy(
-                                                                color = HfColors.Secondary,
-                                                            ),
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    Spacer(Modifier.width(HfSpace.Sm))
-                                                    Text(
-                                                        text = slice.sharePercent
-                                                            .percentPointsText(decimals = 0)
-                                                            .removePrefix("+"),
-                                                        // Minimum-width % column:
-                                                        // the right edge never
-                                                        // raggeds, and the column
-                                                        // grows at large font
-                                                        // scales instead of
-                                                        // wrapping "100%" (46dp
-                                                        // at font_scale 1.3)
-                                                        // inside a fixed 40dp.
-                                                        modifier = Modifier
-                                                            .widthIn(min = 40.dp),
-                                                        style = HfTextStyles.Label.copy(
-                                                            color = HfColors.Ivory,
-                                                        ),
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        textAlign = TextAlign.End,
-                                                    )
+                            Hairline()
+                            // Stat row, divided by rules.
+                            val twrRate = perf?.twr?.rate
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val stats: List<@Composable () -> Unit> = listOf(
+                                    {
+                                        HeroStat(
+                                            label = "Invested Capital",
+                                            value = invested.moneyText(hidden = amountsHidden),
+                                            note = when {
+                                                invested == null ->
+                                                    "Cost unknown"
+                                                unknownCostCount > 0 ->
+                                                    "Partial — $unknownCostCount " +
+                                                        "with unknown cost excluded"
+                                                else ->
+                                                    "Cost basis across active lots"
+                                            },
+                                            tip = "What you put in, at purchase cost, " +
+                                                "for holdings that are priced and " +
+                                                "whose cost is known.",
+                                        )
+                                    },
+                                    {
+                                        HeroStat(
+                                            label = "Unrealized P&L",
+                                            value = gain.moneyText(hidden = amountsHidden) +
+                                                (gainPercent?.let {
+                                                    " (${formatSignedPercent(it.toDouble())})"
+                                                } ?: ""),
+                                            note = when {
+                                                gain == null -> "Cost unknown"
+                                                unknownCostCount > 0 ->
+                                                    "Partial — $unknownCostCount " +
+                                                        "with unknown cost excluded"
+                                                gain.signum() > 0 -> "Above cost"
+                                                gain.signum() < 0 -> "Below cost"
+                                                else -> "At cost"
+                                            },
+                                            tip = "Current value minus invested capital " +
+                                                "for priced holdings with known cost.",
+                                            valueColor = when {
+                                                gain == null -> p.ink
+                                                gain.signum() > 0 -> p.gain
+                                                gain.signum() < 0 -> p.loss
+                                                else -> p.ink
+                                            },
+                                        )
+                                    },
+                                    {
+                                        HeroStat(
+                                            label = "Portfolio TWR",
+                                            value = twrRate?.multiply(BigDecimal(100))
+                                                .percentPointsText(hidden = amountsHidden),
+                                            note = "Time-weighted · $range",
+                                            tip = "Time-weighted return removes the " +
+                                                "effect of when you added or " +
+                                                "withdrew money.",
+                                            valueColor = when {
+                                                twrRate == null -> p.ink
+                                                twrRate.signum() > 0 -> p.gain
+                                                twrRate.signum() < 0 -> p.loss
+                                                else -> p.ink
+                                            },
+                                        )
+                                    },
+                                    {
+                                        HeroStat(
+                                            label = "Your Money (XIRR)",
+                                            value = if (bucket == AssetBucket.All) {
+                                                snapshot.xirrPercent.percentText(
+                                                    hidden = amountsHidden,
+                                                    suffix = if (snapshot.xirrAnnualised) {
+                                                        " p.a."
+                                                    } else {
+                                                        ""
+                                                    },
+                                                )
+                                            } else {
+                                                "—"
+                                            },
+                                            note = if (bucket == AssetBucket.All) {
+                                                if (snapshot.xirrAnnualised) {
+                                                    "Money-weighted"
+                                                } else {
+                                                    "Under a year, not annualised"
                                                 }
-                                            }
-                                            if (pair.size < columns) {
-                                                Spacer(Modifier.weight(1f))
-                                            }
+                                            } else {
+                                                "Whole-portfolio figure; see All"
+                                            },
+                                            tip = "XIRR is the return on your actual " +
+                                                "cashflows, weighted by when money " +
+                                                "went in and out.",
+                                        )
+                                    },
+                                )
+                                if (maxWidth >= 640.dp) {
+                                    Row(Modifier.fillMaxWidth()) {
+                                        stats.forEach { stat ->
+                                            Box(Modifier.weight(1f)) { stat() }
+                                        }
+                                    }
+                                } else {
+                                    Column {
+                                        Row(Modifier.fillMaxWidth()) {
+                                            Box(Modifier.weight(1f)) { stats[0]() }
+                                            Box(Modifier.weight(1f)) { stats[1]() }
+                                        }
+                                        Spacer(Modifier.height(HfSpace.Md))
+                                        Row(Modifier.fillMaxWidth()) {
+                                            Box(Modifier.weight(1f)) { stats[2]() }
+                                            Box(Modifier.weight(1f)) { stats[3]() }
                                         }
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(HfSpace.Md))
+                            val benchmarkRate = perf?.benchmark?.rate
+                            Spacer(Modifier.height(HfSpace.Sm))
+                            Text(
+                                text = when {
+                                    benchmarkRate != null ->
+                                        "Nifty 50 proxy over $range: " +
+                                            benchmarkRate.multiply(BigDecimal(100))
+                                                .percentPointsText(hidden = amountsHidden)
+                                    privacy.feedConsent.state !=
+                                        com.homefolio.feeds.ConsentState.GRANTED ->
+                                        "Sync feeds for Nifty 50"
+                                    else ->
+                                        "No return in this period to compare with Nifty 50"
+                                },
+                                style = HfTextStyles.Caption.copy(color = p.inkMuted),
+                            )
                         }
-                    }
 
-                    // Data-quality note with a Data health action. Always
-                    // shown: tax classification, identifiers and duplicates
-                    // can need review even when every holding is complete.
-                    SectionCard(
-                        
-                        contentPadding = PaddingValues(
-                            horizontal = HfSpace.CardPadding,
-                            vertical = HfSpace.Sm,
-                        ),
-                    ) {
-                        // Narrow / large-font: the action stacks under
-                        // the text, indented to the text edge. Side by
-                        // side at 320dp / font_scale 1.3 the reasons
-                        // text was squeezed into ~107dp beside a
-                        // vertically-centred action floating mid-paragraph.
-                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                            val stackAction = maxWidth < 260.dp ||
-                                LocalDensity.current.fontScale > 1.15f
-                            val qualityText = if (snapshot.incompleteCount > 0) {
-                                val reasons = snapshot.holdings
-                                    .filter { it.isIncomplete }
-                                    .flatMap { it.quality.reasons }
-                                    .distinct()
-                                    .joinToString(", ") { it.label() }
-                                "Incomplete — ${snapshot.incompleteCount} " +
-                                    if (snapshot.incompleteCount == 1) {
-                                        "holding needs attention"
-                                    } else {
-                                        "holdings need attention"
-                                    } +
-                                    if (reasons.isNotEmpty()) " ($reasons)." else "." +
-                                    " Totals exclude unknown values, never count them as ₹0."
-                            } else {
-                                "Complete — every holding has a purchase date, cost and price."
-                            }
-                            if (stackAction) {
-                                Column {
-                                    Row {
-                                        HfIcon(
-                                            icon = HfIcons.shield,
-                                            contentDescription = null,
-                                            tint = if (snapshot.incompleteCount > 0) {
-                                                HfColors.LossRose
-                                            } else {
-                                                HfColors.Secondary
-                                            },
-                                        )
-                                        Spacer(Modifier.width(HfSpace.Md))
-                                        Text(
-                                            text = qualityText,
-                                            modifier = Modifier.weight(1f),
-                                            style = HfTextStyles.BodySmall.copy(
-                                                color = HfColors.Secondary,
-                                            ),
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.padding(
-                                            start = HfShape.IconSize + HfSpace.Md,
-                                        ),
-                                    ) {
-                                        QuietAction(
-                                            text = "Data health",
-                                            contentDescription = "Open data health",
-                                            onClick = onOpenDataHealth,
-                                        )
-                                    }
-                                }
-                            } else {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    HfIcon(
-                                        icon = HfIcons.shield,
-                                        contentDescription = null,
-                                        tint = if (snapshot.incompleteCount > 0) {
-                                            HfColors.LossRose
-                                        } else {
-                                            HfColors.Secondary
-                                        },
-                                    )
-                                    Spacer(Modifier.width(HfSpace.Md))
-                                    Text(
-                                        text = qualityText,
-                                        modifier = Modifier.weight(1f),
-                                        style = HfTextStyles.BodySmall.copy(
-                                            color = HfColors.Secondary,
-                                        ),
-                                    )
-                                    Spacer(Modifier.width(HfSpace.Sm))
-                                    QuietAction(
-                                        text = "Data health",
-                                        contentDescription = "Open data health",
+                        // ---- Freshness strip ----
+                        FreshnessStrip(
+                            chips = listOfNotNull(
+                                FreshnessChip(
+                                    label = "Prices",
+                                    detail = when {
+                                        snapshot.isSample -> "sample data, feeds off"
+                                        pricesAsOf == null -> "no prices stored yet"
+                                        staleDays != null && staleDays > 1 ->
+                                            "${pricesAsOf.dateShortText()} · $staleDays days old"
+                                        else -> pricesAsOf.dateShortText()
+                                    },
+                                    stale = !snapshot.isSample &&
+                                        (pricesAsOf == null || (staleDays ?: 0) > 3),
+                                    onClick = onOpenDataHealth,
+                                ),
+                                if (incompleteCount > 0) {
+                                    val reasons = holdings.filter { it.isIncomplete }
+                                        .flatMap { it.quality.reasons }
+                                        .distinct()
+                                        .joinToString(", ") { it.label() }
+                                    FreshnessChip(
+                                        label = "Quality",
+                                        detail = "$incompleteCount incomplete" +
+                                            if (reasons.isNotEmpty()) " ($reasons)" else "",
+                                        stale = true,
                                         onClick = onOpenDataHealth,
                                     )
+                                } else {
+                                    null
+                                },
+                                if (refresh.running) {
+                                    FreshnessChip(
+                                        label = "Sync",
+                                        detail = "updating…",
+                                        stale = false,
+                                        onClick = {},
+                                    )
+                                } else {
+                                    null
+                                },
+                            ),
+                        )
+
+                        // ---- Performance chart ----
+                        ChartCard(
+                            title = "Performance",
+                            subtitle = "Period: $range · Daily mark-to-market replay",
+                            table = {
+                                LedgerTable(
+                                    columns = listOf(
+                                        LedgerColumn("Date", 104.dp),
+                                        LedgerColumn("Portfolio Value", 128.dp, alignEnd = true),
+                                        LedgerColumn("Unpriced", 84.dp, alignEnd = true),
+                                    ),
+                                    rows = (perf?.valuePoints ?: emptyList()).map { point ->
+                                        LedgerRowData(
+                                            cells = listOf(
+                                                point.date.dateShortText(),
+                                                point.knownValue.moneyText(
+                                                    hidden = amountsHidden,
+                                                ),
+                                                point.unpricedHoldingCount.toString(),
+                                            ),
+                                        )
+                                    },
+                                    compact = true,
+                                    emptyText = "No data points available for this period yet.",
+                                    rowsAtOnce = 15,
+                                )
+                            },
+                            chart = {
+                                LedgerSegmented(
+                                    options = SummaryAnalyticsBuilder.RANGES,
+                                    selectedIndex = SummaryAnalyticsBuilder.RANGES
+                                        .indexOf(range).coerceAtLeast(0),
+                                    onSelect = {
+                                        range = SummaryAnalyticsBuilder.RANGES[it]
+                                    },
+                                    contentDescription = "Performance period",
+                                )
+                                Spacer(Modifier.height(HfSpace.Sm))
+                                LedgerSegmented(
+                                    options = listOf(
+                                        "Returns vs Nifty 50",
+                                        "Wealth Growth (₹)",
+                                    ),
+                                    selectedIndex = measure,
+                                    onSelect = { measure = it },
+                                    contentDescription = "Performance measure",
+                                )
+                                Spacer(Modifier.height(HfSpace.Md))
+                                if (measure == 0) {
+                                    val twr = perf?.twr?.rate
+                                    val bench = perf?.benchmark?.rate
+                                    val excess = perf?.excess
+                                    KeyValueRow(
+                                        label = "Your portfolio (time-weighted)",
+                                        value = twr?.multiply(BigDecimal(100))
+                                            .percentPointsText(hidden = amountsHidden),
+                                        valueColor = when {
+                                            twr == null -> p.ink
+                                            twr.signum() > 0 -> p.gain
+                                            twr.signum() < 0 -> p.loss
+                                            else -> p.ink
+                                        },
+                                    )
+                                    Hairline()
+                                    KeyValueRow(
+                                        label = "Nifty 50 proxy",
+                                        value = bench?.multiply(BigDecimal(100))
+                                            .percentPointsText(hidden = amountsHidden),
+                                        valueColor = when {
+                                            bench == null -> p.ink
+                                            bench.signum() > 0 -> p.gain
+                                            bench.signum() < 0 -> p.loss
+                                            else -> p.ink
+                                        },
+                                    )
+                                    Hairline()
+                                    KeyValueRow(
+                                        label = "Difference",
+                                        value = excess
+                                            ?.multiply(BigDecimal(100))
+                                            .percentPointsText()
+                                            .let {
+                                                if (it == "—") it
+                                                else it.removeSuffix("%") +
+                                                    " percentage points"
+                                            },
+                                        valueColor = when {
+                                            excess == null -> p.ink
+                                            excess.signum() > 0 -> p.gain
+                                            excess.signum() < 0 -> p.loss
+                                            else -> p.ink
+                                        },
+                                    )
+                                } else if (perf != null && perf.hasValueChart) {
+                                    ValueChart(
+                                        points = perf.valuePoints,
+                                        benchmark = perf.benchmarkScaled,
+                                        amountsHidden = amountsHidden,
+                                        contentDescription = "Portfolio value over " +
+                                            "${perf.range}, " +
+                                            if (amountsHidden) {
+                                                "amounts hidden"
+                                            } else {
+                                                "now ${netWorth.moneyText()}"
+                                            } +
+                                            if (perf.hasGaps) {
+                                                ". Gaps where no price was stored."
+                                            } else {
+                                                ""
+                                            },
+                                    )
+                                    Spacer(Modifier.height(HfSpace.Sm))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        LegendDot(p.chartMain)
+                                        Spacer(Modifier.width(HfSpace.Sm))
+                                        Text(
+                                            text = "Your portfolio",
+                                            style = HfTextStyles.Caption.copy(color = p.inkMuted),
+                                        )
+                                        if (perf.benchmarkScaled.isNotEmpty()) {
+                                            Spacer(Modifier.width(HfSpace.Lg))
+                                            LegendDot(p.chartCompare)
+                                            Spacer(Modifier.width(HfSpace.Sm))
+                                            Text(
+                                                text = "Nifty 50 proxy",
+                                                style = HfTextStyles.Caption.copy(
+                                                    color = p.inkMuted,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                } else if (bucket == AssetBucket.All &&
+                                    range in listOf("1M", "6M", "1Y", "ALL")
+                                ) {
+                                    LineChart(
+                                        points = series,
+                                        contentDescription = "Invested over $range, " +
+                                            if (amountsHidden) {
+                                                "amounts hidden"
+                                            } else {
+                                                "now ${invested.moneyText()} invested"
+                                            },
+                                    )
+                                    Spacer(Modifier.height(HfSpace.Sm))
+                                    Text(
+                                        text = "Invested over time · value history " +
+                                            "builds as prices are stored",
+                                        style = HfTextStyles.Caption.copy(color = p.inkMuted),
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Not enough stored price history in " +
+                                            "this bucket yet. History builds as " +
+                                            "prices are stored.",
+                                        style = HfTextStyles.BodySmall.copy(color = p.inkMuted),
+                                    )
+                                }
+                                Spacer(Modifier.height(HfSpace.Sm))
+                                Text(
+                                    text = performanceCaption(
+                                        perf = perf,
+                                        consentGranted = privacy.feedConsent.state ==
+                                            com.homefolio.feeds.ConsentState.GRANTED,
+                                    ),
+                                    style = HfTextStyles.Caption.copy(color = p.inkMuted),
+                                )
+                                if (perf != null && perf.benchmark.rate == null &&
+                                    privacy.feedConsent.state !=
+                                    com.homefolio.feeds.ConsentState.GRANTED
+                                ) {
+                                    QuietAction(
+                                        text = "Allow price feeds",
+                                        contentDescription = "Allow price feeds to " +
+                                            "download benchmark history",
+                                        onClick = { showConsentDialog = true },
+                                    )
+                                }
+                            },
+                        )
+
+                        // ---- Allocation ----
+                        val slices = allocationSlices(holdings, netWorth)
+                        AllocationCard(
+                            slices = slices,
+                            total = netWorth,
+                            amountsHidden = amountsHidden,
+                        )
+
+                        // ---- Top holdings + monthly cashflows ----
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            if (maxWidth >= 760.dp) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(HfSpace.Lg),
+                                ) {
+                                    Box(Modifier.weight(1f)) {
+                                        TopHoldingsCard(
+                                            holdings = holdings,
+                                            netWorth = netWorth,
+                                            amountsHidden = amountsHidden,
+                                            onHoldingClick = onHoldingClick,
+                                            onAllHoldings = onOpenHoldings,
+                                        )
+                                    }
+                                    Box(Modifier.weight(1f)) {
+                                        CashflowsCard(
+                                            events = events,
+                                            asOf = snapshot.asOf,
+                                            amountsHidden = amountsHidden,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(
+                                        HfSpace.SectionGap,
+                                    ),
+                                ) {
+                                    TopHoldingsCard(
+                                        holdings = holdings,
+                                        netWorth = netWorth,
+                                        amountsHidden = amountsHidden,
+                                        onHoldingClick = onHoldingClick,
+                                        onAllHoldings = onOpenHoldings,
+                                    )
+                                    CashflowsCard(
+                                        events = events,
+                                        asOf = snapshot.asOf,
+                                        amountsHidden = amountsHidden,
+                                    )
                                 }
                             }
                         }
+
+                        // ---- Movers ----
+                        MoversCards(
+                            holdings = holdings,
+                            amountsHidden = amountsHidden,
+                            onHoldingClick = onHoldingClick,
+                            onAllHoldings = onOpenHoldings,
+                            onTaxHarvesting = onOpenTax,
+                            onLookThrough = onOpenLookThrough,
+                        )
+
+                        // ---- Allocation table ----
+                        AllocationTableCard(
+                            slices = slices,
+                            amountsHidden = amountsHidden,
+                        )
+
+                        // ---- By PAN (all in one place) ----
+                        // Family scope only, whole-portfolio
+                        // figures: under a bucket or a person
+                        // scope these rows would contradict the
+                        // hero. Tapping a person switches the
+                        // shared PAN scope everywhere.
+                        if (bucket == AssetBucket.All &&
+                            scope == com.homefolio.model.PanScope.Family &&
+                            snapshot.people.size > 1
+                        ) {
+                            SectionCard {
+                                Eyebrow("By PAN")
+                                Spacer(Modifier.height(HfSpace.Sm))
+                                Text(
+                                    text = "Every PAN in one place. Tap a " +
+                                        "person to see only their " +
+                                        "holdings, overview and tax.",
+                                    style = HfTextStyles.BodySmall.copy(
+                                        color = p.inkMuted,
+                                    ),
+                                )
+                                Spacer(Modifier.height(HfSpace.Sm))
+                                snapshot.people.forEachIndexed { index, person ->
+                                    if (index > 0) Hairline()
+                                    KeyValueRow(
+                                        label = listOfNotNull(
+                                            person.displayName,
+                                            person.maskedIdentifier,
+                                        ).joinToString(" · "),
+                                        supporting = buildString {
+                                            append(
+                                                "Invested " +
+                                                    person.invested
+                                                        .moneyText(
+                                                            hidden =
+                                                                amountsHidden,
+                                                        ),
+                                            )
+                                            if (person.incompleteCount > 0) {
+                                                append(
+                                                    " · ${person.incompleteCount}" +
+                                                        " incomplete",
+                                                )
+                                            }
+                                            if (person.isUnattributed) {
+                                                append(
+                                                    " · no PAN assigned yet",
+                                                )
+                                            }
+                                        },
+                                        value = person.netWorth.moneyText(
+                                            hidden = amountsHidden,
+                                        ),
+                                        chevron = !person.isUnattributed,
+                                        onClick = if (person.isUnattributed) {
+                                            null
+                                        } else {
+                                            {
+                                                state.selectScopeId(
+                                                    person.personId.toString(),
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // ---- Recent activity ----
+                        RecentActivityCard(
+                            data = data,
+                            events = events,
+                            amountsHidden = amountsHidden,
+                            onHoldingClick = onHoldingClick,
+                            onOpenLedger = onOpenHoldings,
+                        )
+
+                        // Look-through & income stay whole-scope cards;
+                        // under a bucket they would contradict the hero.
+                        if (bucket == AssetBucket.All) {
+                            LookThroughCard(
+                                data = data,
+                                snapshot = snapshot,
+                                amountsHidden = amountsHidden,
+                            )
+                        }
+                        IncomeCard(
+                            data = if (bucket == AssetBucket.All) {
+                                data
+                            } else {
+                                data.copy(events = events)
+                            },
+                            snapshot = snapshot,
+                            scope = scope,
+                            amountsHidden = amountsHidden,
+                        )
                     }
-                    // Look-through & fees: engine ported, disclosure
-                    // pipeline not loaded yet — the card says so plainly
-                    // instead of showing invented overlap figures.
-                    LookThroughCard(
-                        data = data,
-                        snapshot = snapshot,
-                        amountsHidden = amountsHidden,
-                    )
-                    IncomeCard(
-                        data = data,
-                        snapshot = snapshot,
-                        scope = scope,
-                        amountsHidden = amountsHidden,
+                }
+
+                @Composable
+                fun NotesRail() {
+                    MarginNotesCard(
+                        notes = notes,
+                        onNoteLink = { note ->
+                            when (note.id) {
+                                "incomplete", "stale-prices", "no-prices" ->
+                                    onOpenDataHealth()
+                                "concentration" -> onOpenLookThrough()
+                                else -> onOpenDataHealth()
+                            }
+                        },
+                        onSnooze = { note ->
+                            snoozedCsv = (snoozed +
+                                (note.id to todayIst.toEpochDay() + 14))
+                                .entries.joinToString(",") { "${it.key}:${it.value}" }
+                        },
+                        onDismiss = { note ->
+                            dismissedCsv = (dismissed + note.id).joinToString(",")
+                        },
                     )
                 }
 
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (maxWidth >= 1024.dp) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Box(Modifier.weight(1f)) { MainColumn() }
+                            Box(Modifier.width(264.dp)) { NotesRail() }
+                        }
+                    } else {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
+                        ) {
+                            MainColumn()
+                            NotesRail()
+                        }
+                    }
+                }
             }
         }
     }
@@ -937,36 +1048,137 @@ fun SummaryScreen(
     }
 }
 
+@Composable
+private fun HeroStat(
+    label: String,
+    value: String,
+    note: String,
+    tip: String,
+    valueColor: androidx.compose.ui.graphics.Color? = null,
+) {
+    val p = LocalPassbook.current
+    Column(Modifier.padding(vertical = HfSpace.Md, horizontal = HfSpace.Sm)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Eyebrow(label, modifier = Modifier.weight(1f, fill = false))
+            PassbookInfoTip(term = label, explanation = tip)
+        }
+        Text(
+            text = value,
+            style = HfTextStyles.Figure.copy(color = valueColor ?: p.ink),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = note,
+            style = HfTextStyles.Caption.copy(color = p.inkMuted),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun allocationSlices(
+    holdings: List<com.homefolio.app.data.model.HoldingRow>,
+    netWorth: BigDecimal?,
+): List<AllocationSlice> {
+    val priced = holdings.filter { it.marketValue != null }
+    if (priced.isEmpty() || netWorth == null || netWorth.signum() <= 0) {
+        return emptyList()
+    }
+    val byLabel = priced.groupBy { AssetMixGroups.labelFor(it.assetClass) }
+    return AssetMixGroups.groups.mapNotNull { (label, _) ->
+        val rows = byLabel[label] ?: return@mapNotNull null
+        val value = rows.fold(BigDecimal.ZERO) { acc, r -> acc + r.marketValue!! }
+        val known = rows.filter { it.invested != null }
+        AllocationSlice(
+            label = label,
+            value = value,
+            sharePercent = value.divide(netWorth, 6, RoundingMode.HALF_UP)
+                .multiply(BigDecimal(100)),
+            invested = if (known.size == rows.size) {
+                known.fold(BigDecimal.ZERO) { acc, r -> acc + r.invested!! }
+            } else {
+                null
+            },
+            gain = if (known.size == rows.size &&
+                rows.all { it.gain != null }
+            ) {
+                rows.fold(BigDecimal.ZERO) { acc, r -> acc + r.gain!! }
+            } else {
+                null
+            },
+        )
+    }.sortedByDescending { it.value }
+}
+
+private fun marginNotes(
+    holdings: List<com.homefolio.app.data.model.HoldingRow>,
+    netWorth: BigDecimal?,
+    incompleteCount: Int,
+    staleDays: Long?,
+    pricesKnown: Boolean,
+    xirrLeftOut: List<String>,
+    todayEpochDay: Long,
+): List<MarginNote> {
+    val notes = mutableListOf<MarginNote>()
+    if (incompleteCount > 0) {
+        notes += MarginNote(
+            id = "incomplete",
+            title = "$incompleteCount holding${if (incompleteCount == 1) "" else "s"} incomplete",
+            body = "Totals exclude unknown values, never count them as ₹0. " +
+                "Fix price, cost or date gaps in Quality.",
+            warning = true,
+            linkLabel = "Fix in Quality →",
+        )
+    }
+    if (!pricesKnown) {
+        notes += MarginNote(
+            id = "no-prices",
+            title = "No prices stored yet",
+            body = "Sync feeds to value holdings; until then figures show —.",
+            warning = true,
+            linkLabel = "Open Quality →",
+        )
+    } else if (staleDays != null && staleDays > 3) {
+        notes += MarginNote(
+            id = "stale-prices",
+            title = "Prices are $staleDays days old",
+            body = "Net worth uses the latest stored prices. Sync feeds " +
+                "for current values.",
+            warning = true,
+            linkLabel = "Open Quality →",
+        )
+    }
+    val top = holdings.filter { it.marketValue != null }
+        .maxByOrNull { it.marketValue!! }
+    if (top != null && netWorth != null && netWorth.signum() > 0) {
+        val weight = top.marketValue!!.divide(netWorth, 4, RoundingMode.HALF_UP)
+        if (weight >= BigDecimal("0.30")) {
+            notes += MarginNote(
+                id = "concentration",
+                title = "One holding is ${weight.multiply(BigDecimal(100))
+                    .percentPointsText(decimals = 0).removePrefix("+")} of net worth",
+                body = "${top.name} dominates this scope. Look-through shows " +
+                    "what sits underneath your funds.",
+                warning = false,
+                linkLabel = "Overlap & risk →",
+            )
+        }
+    }
+    xirrLeftOut.firstOrNull()?.let { reason ->
+        notes += MarginNote(
+            id = "xirr-left-out",
+            title = "Left out of XIRR",
+            body = reason,
+            warning = false,
+        )
+    }
+    return notes
+}
+
 internal fun String.toBigDecimalOrNull(): BigDecimal? =
     trim().replace(",", "").takeIf { it.isNotEmpty() }
         ?.let { runCatching { BigDecimal(it) }.getOrNull() }
-
-/**
- * The exact string DeltaText will render, for measuring/fitting its
- * style. Mirrors DeltaText's body rules; if those change, this must
- * change with them or the fitted size drifts.
- */
-private fun deltaPlainText(
-    amount: Long?,
-    percent: Double?,
-    suffix: String,
-    hidden: Boolean,
-): String {
-    val reference = amount?.toDouble() ?: percent
-    val neutral = hidden || reference == null || reference == 0.0
-    val arrow = if (neutral) "" else if ((reference ?: 0.0) > 0) "▲ " else "▼ "
-    val body = when {
-        hidden && amount != null -> "₹ •••••"
-        hidden -> "•••••"
-        amount != null && percent != null ->
-            "${formatSignedRupees(amount)} (${formatSignedPercent(percent)})"
-        amount != null -> formatSignedRupees(amount)
-        percent != null -> formatSignedPercent(percent)
-        else -> "—"
-    }
-    return "$arrow$body$suffix"
-}
-
 
 /**
  * Dividend/interest income for the current FY (core:ledger
@@ -980,6 +1192,7 @@ private fun IncomeCard(
     scope: com.homefolio.model.PanScope,
     amountsHidden: Boolean,
 ) {
+    val p = LocalPassbook.current
     val fyStartYear = if (snapshot.asOf.monthValue >= 4) {
         snapshot.asOf.year
     } else {
@@ -996,17 +1209,36 @@ private fun IncomeCard(
         }.getOrNull()
     } ?: return
     if (report.totalIncome.signum() == 0 &&
-        report.undatedCount == 0 && report.nonInrCount == 0
+        report.undatedCount == 0 && report.nonInrCount == 0 &&
+        report.unknownAmountCount == 0
     ) {
         return
     }
-    Spacer(Modifier.height(HfSpace.Md))
     SectionCard {
-        SectionHeader("Income · ${report.financialYearLabel}")
+        Text(
+            text = "Income · ${report.financialYearLabel}",
+            modifier = Modifier.semantics { heading() },
+            style = HfTextStyles.CardTitle.copy(color = p.ink),
+        )
         Spacer(Modifier.height(HfSpace.Sm))
+        val incomeLeftOut = report.undatedCount + report.nonInrCount +
+            report.unknownAmountCount
         KeyValueRow(
             label = "Dividends",
-            value = report.totalDividend.moneyText(hidden = amountsHidden),
+            supporting = if (incomeLeftOut > 0 &&
+                report.totalDividend.signum() != 0
+            ) {
+                "Partial — see note below"
+            } else {
+                null
+            },
+            value = if (incomeLeftOut > 0 &&
+                report.totalDividend.signum() == 0
+            ) {
+                "—"
+            } else {
+                report.totalDividend.moneyText(hidden = amountsHidden)
+            },
         )
         Hairline()
         KeyValueRow(
@@ -1021,9 +1253,17 @@ private fun IncomeCard(
                 report.otherInterest.takeIf { it.signum() > 0 }
                     ?.let { "Other ${it.moneyText(hidden = amountsHidden)}" },
             ).joinToString(" · ").ifEmpty { null },
-            value = report.grossInterest.moneyText(hidden = amountsHidden),
+            value = if (incomeLeftOut > 0 &&
+                report.grossInterest.signum() == 0
+            ) {
+                "—"
+            } else {
+                report.grossInterest.moneyText(hidden = amountsHidden)
+            },
         )
-        if (report.undatedCount > 0 || report.nonInrCount > 0) {
+        if (report.undatedCount > 0 || report.nonInrCount > 0 ||
+            report.unknownAmountCount > 0
+        ) {
             Spacer(Modifier.height(HfSpace.Sm))
             Text(
                 text = listOfNotNull(
@@ -1031,9 +1271,36 @@ private fun IncomeCard(
                         ?.let { "$it undated income entr${if (it == 1) "y" else "ies"} not in this FY" },
                     report.nonInrCount.takeIf { it > 0 }
                         ?.let { "$it non-rupee income entr${if (it == 1) "y" else "ies"} left out" },
+                    report.unknownAmountCount.takeIf { it > 0 }
+                        ?.let { "$it reinvested dividend${if (it == 1) "" else "s"} with unknown amount left out" },
                 ).joinToString(" · "),
-                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+                style = HfTextStyles.Caption.copy(color = p.inkMuted),
             )
         }
+    }
+}
+
+@Composable
+private fun ConsentDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val p = LocalPassbook.current
+    HfDialog(
+        onDismissRequest = onDismiss,
+        title = "Allow price feeds?",
+        confirmText = "Allow and refresh",
+        onConfirm = onConfirm,
+        dismissText = "Not now",
+    ) {
+        Text(
+            text = "Homefolio downloads public price files from AMFI, " +
+                "NSE and BSE — those requests send nothing about you. " +
+                "Only when a bulk file has no price for a holding you " +
+                "own does it ask mfapi.in (mutual funds) or Yahoo " +
+                "Finance (shares), sending only that fund or share " +
+                "code — never your PAN, holdings or amounts. You can " +
+                "switch those per-holding lookups off in Privacy " +
+                "centre, where every request is listed (newest 500 " +
+                "kept). NPS prices stay off unless you switch them on.",
+            style = HfTextStyles.BodySmall.copy(color = p.inkMuted),
+        )
     }
 }

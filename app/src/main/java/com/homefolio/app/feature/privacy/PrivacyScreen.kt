@@ -134,7 +134,9 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                         "are the only thing that can leave: public files from " +
                         "AMFI, NSE and BSE, plus mfapi.in and Yahoo Finance lookups " +
                         "that send only fund or share codes — never your PAN, " +
-                        "holdings or amounts. Every request is listed below; " +
+                        "holdings or amounts. The Nifty 50 benchmark also " +
+                        "asks mfapi.in for one fixed public fund code, the " +
+                        "same for every user. Every request is listed below; " +
                         "the newest 500 are kept.",
                     color = HfColors.Secondary,
                     style = HfTextStyles.Body,
@@ -261,8 +263,11 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                                 "Homefolio downloads public files from AMFI, " +
                                 "NSE and BSE, and — for per-holding lookups — asks " +
                                 "mfapi.in and Yahoo Finance using only scheme " +
-                                "codes or share symbols. No PAN, holdings or " +
-                                "amounts are sent.",
+                                "codes or share symbols. It also asks mfapi.in " +
+                                "for the Nifty 50 benchmark history using one " +
+                                "fixed public fund code, the same for every " +
+                                "user, nothing about your holdings. No PAN, " +
+                                "holdings or amounts are sent.",
                             color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
                         )
