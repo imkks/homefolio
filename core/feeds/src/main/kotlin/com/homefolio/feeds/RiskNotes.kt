@@ -1,5 +1,7 @@
 package com.homefolio.feeds
 
+import java.util.Locale
+
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.security.MessageDigest
@@ -91,7 +93,7 @@ private fun fingerprint(parts: List<String>): String {
     val payload = parts.sorted().joinToString("\n")
     val digest = MessageDigest.getInstance("SHA-256")
         .digest(payload.toByteArray(Charsets.UTF_8))
-    return digest.joinToString("") { "%02x".format(it) }.take(16)
+    return digest.joinToString("") { String.format(Locale.ROOT, "%02x", it) }.take(16)
 }
 
 private fun band(value: BigDecimal, width: BigDecimal): Long =
@@ -272,7 +274,7 @@ fun computeRiskNotes(
         val first = approachingLtcg.first()
         val parts = approachingLtcg.map { "${it.name}:${it.ltcgDate}" }
         val dateText = first.ltcgDate.format(
-            java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy"),
+            java.time.format.DateTimeFormatter.ofPattern("dd MMM uuuu", Locale.ROOT),
         )
         notes += RiskNote(
             noteKey = "tax:approaching_ltcg:${fingerprint(parts)}",

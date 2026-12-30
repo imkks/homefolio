@@ -41,6 +41,9 @@ enum class RequestPurpose {
     BENCHMARK_HISTORY,
     NPS_NAV_BULK,
     EQUITY_METADATA_BULK,
+    FUND_COSTS_BULK,
+    FX_RATES_BULK,
+    CORPORATE_ACTIONS_BULK,
 }
 
 enum class RequestOutcome { SUCCESS, HTTP_ERROR, NETWORK_ERROR, BLOCKED_NO_CONSENT, BLOCKED_SOURCE_DISABLED, RATE_LIMITED }
@@ -57,6 +60,9 @@ data class RequestLogEntry(
     val responseBytes: Long,
     val outcome: RequestOutcome,
     val httpStatus: Int? = null,
+    /** Host that actually answered (or was blocked on redirect),
+     *  when the transport reports one. Host only, never a URL. */
+    val finalHost: String? = null,
 ) {
     init {
         require(responseBytes >= 0) { "responseBytes must be >= 0" }
@@ -77,7 +83,9 @@ data class RequestLogEntry(
                 is SentIdentifier.Symbol -> "symbol ${it.symbol}"
             }
         }
-        return "$timestamp · ${source.displayName} · sent: $ids · received $responseBytes bytes · $outcome"
+        val host = finalHost?.takeIf { it.isNotBlank() && it != source.host }
+            ?.let { " · answered by $it" }.orEmpty()
+        return "$timestamp · ${source.displayName} · sent: $ids · received $responseBytes bytes · $outcome$host"
     }
 }
 

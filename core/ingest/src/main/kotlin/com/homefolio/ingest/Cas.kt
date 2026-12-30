@@ -36,6 +36,24 @@ fun interface PasswordProvider {
 data class ExtractedText(
     val pages: List<String>,
     val warnings: List<String> = emptyList(),
+    /**
+     * Positioned word-box atoms per page (PdfBox), when the extractor
+     * ran positioned mode. This is the geometry seam for the
+     * casparser CAMS/KFintech port (CamsCasPort.kt); flat-text
+     * extractors leave it empty and the heuristic parser is the
+     * labelled fallback.
+     */
+    val positionedPages: List<List<CasPositionedAtom>> = emptyList(),
+    /**
+     * Issuer evidence preserved from the sorted pass (watermark
+     * markers such as CAMSCASWS/KFINCASWS, MFCentral template
+     * markers, depository issuer names). Positioned extraction
+     * drops vertical watermarks, so without this the source
+     * detection on positioned text loses the decisive marker
+     * and a footer mention can relabel the statement. Marker
+     * tokens only; never holder data.
+     */
+    val sourceEvidence: String = "",
 ) {
     val fullText: String get() = pages.joinToString("\n")
 }
@@ -64,7 +82,7 @@ object CasTextParsers {
     fun detect(text: String): CasTextParser =
         all.maxByOrNull { it.detectionConfidence(text) } ?: MutualFundCasParser
 
-    fun parseText(text: String): ParseResult {
+    fun parseText(text: String, sourceEvidence: String = ""): ParseResult {
         val normalized = normalizeCasText(text)
         // Hybrid statements (e.g. an MFCentral summary that mentions
         // NSDL/DP/holdings) can score higher on header markers for the
@@ -92,12 +110,17 @@ object CasTextParsers {
                     .containsMatchIn(upperText) ||
                 Regex("""DP\s*NAME\s*:[^\n]*(BO\s*ID|DP\s*ID)\s*:""")
                     .containsMatchIn(upperText)
-        val depositoryIssuer = "CENTRAL DEPOSITORY SERVICES" in headText ||
+        val evidenceUpper = sourceEvidence.uppercase()
+        val depositoryIssuer = "CENTRAL DEPOSITORY SERVICES" in evidenceUpper ||
+            "NATIONAL SECURITIES DEPOSITORY" in evidenceUpper ||
+            "CENTRAL DEPOSITORY SERVICES" in headText ||
             "NATIONAL SECURITIES DEPOSITORY" in headText ||
             "NSDL CONSOLIDATED ACCOUNT STATEMENT" in headText ||
             (("CDSL" in headText || "NSDL" in headText) && depositoryLayout)
         val mfIssuer = "CAMSCASWS" in upperText ||
             "KFINCASWS" in upperText ||
+            "CAMSCASWS" in evidenceUpper ||
+            "KFINCASWS" in evidenceUpper ||
             "MFCENTRAL" in headText || "MF CENTRAL" in headText ||
             normalized.lines().take(12).withIndex().any { (index, line) ->
                 val u = line.uppercase()
@@ -111,7 +134,9 @@ object CasTextParsers {
         val mfStructure = mfUnitBalanceStructure ||
             ("FOLIO NO" in upperText && "CONSOLIDATED ACCOUNT STATEMENT" in upperText)
         val fullDepositoryIssuer = "CENTRAL DEPOSITORY SERVICES" in headText ||
-            "NATIONAL SECURITIES DEPOSITORY" in headText
+            "NATIONAL SECURITIES DEPOSITORY" in headText ||
+            "CENTRAL DEPOSITORY SERVICES" in evidenceUpper ||
+            "NATIONAL SECURITIES DEPOSITORY" in evidenceUpper
         // An MF issuer title or unit-balance structure wins even
         // when the MF statement also prints a "Holding Statement
         // as on" section and names CDSL/NSDL for demat folios:
@@ -129,7 +154,7 @@ object CasTextParsers {
                 depositoryIssuer &&
                 depositoryLayout
         val result = if (forcedMf) {
-            MutualFundCasParser.parse(normalized)
+            MutualFundCasParser.parse(normalized, sourceEvidence)
         } else if (forcedDepository) {
             DepositoryCasParser.parse(normalized)
         } else if (scored.size > 1 && scored[0].second >= 0.7 &&
@@ -154,7 +179,13 @@ object CasTextParsers {
                 }
                 return score
             }
-            val candidates = scored.take(2).map { it.first.parse(normalized) }
+            val candidates = scored.take(2).map {
+                if (it.first == MutualFundCasParser) {
+                    MutualFundCasParser.parse(normalized, sourceEvidence)
+                } else {
+                    it.first.parse(normalized)
+                }
+            }
             // Tie keeps the marker winner (first candidate).
             if (rowScore(candidates[1]) > rowScore(candidates[0])) {
                 candidates[1]
@@ -162,7 +193,20 @@ object CasTextParsers {
                 candidates[0]
             }
         } else {
-            scored.first().first.parse(normalized)
+            if (scored.first().first == MutualFundCasParser) {
+                MutualFundCasParser.parse(normalized, sourceEvidence)
+            } else {
+                scored.first().first.parse(normalized)
+            }
+        }
+        // Depository refusal (preview.py:191-240): out-of-range
+        // numbers / over-long fields refuse the whole statement,
+        // exactly as on the MF path; never a partial import.
+        if (result.source in setOf(
+                SourceKind.NSDL_CAS, SourceKind.CDSL_CAS,
+            )
+        ) {
+            refuseOutOfRangeCas(result)
         }
         // Some extractors/viewers return a "password protected" notice page
         // as text instead of failing. Name that explicitly instead of a
@@ -497,13 +541,19 @@ internal fun isinCheckDigitValid(isin: String): Boolean {
  * a minor folio, but must not override the minor's own PAN).
  */
 internal fun isNonHolderPanLine(lowerLine: String): Boolean =
-    "nominee" in lowerLine || "co-holder" in lowerLine ||
+    "nominee" in lowerLine || "advisor" in lowerLine ||
+        "adviser" in lowerLine || "distributor" in lowerLine ||
+        "co-holder" in lowerLine ||
         "coholder" in lowerLine || "co holder" in lowerLine ||
         "second applicant" in lowerLine || "applicant 2" in lowerLine ||
         "second holder" in lowerLine || "holder 2" in lowerLine ||
         "joint holder" in lowerLine || "joint applicant" in lowerLine
 
-/** First holder PAN in the text, skipping nominee/co-holder labels. */
+/**
+ * First holder PAN in the text, skipping nominee/co-holder/
+ * advisor labels. Null when only non-holder PANs are printed:
+ * unknown holder, never a nominee/advisor PAN by fallback.
+ */
 internal fun firstHolderPanMasked(text: String): String? {
     for (rawLine in text.lines()) {
         val line = rawLine.trim()
@@ -512,8 +562,83 @@ internal fun firstHolderPanMasked(text: String): String? {
         if (isNonHolderPanLine(lower)) continue
         findMaskedPan(line)?.let { return it }
     }
-    return findMaskedPan(text)
+    return null
 }
+
+/**
+ * Raw first holder PAN for immediate hashing/masking by the
+ * caller (never stored), same non-holder skipping as
+ * [firstHolderPanMasked].
+ */
+fun firstHolderPanRaw(text: String): String? {
+    for (rawLine in text.lines()) {
+        val line = rawLine.trim()
+        if (line.isEmpty()) continue
+        if (isNonHolderPanLine(line.lowercase())) continue
+        CAS_PAN_TOKEN.find(line)?.value?.let { return it }
+    }
+    return null
+}
+
+private val CAS_PAN_TOKEN = Regex(
+    """(?i)(?<![A-Z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Z0-9])""",
+)
+
+/**
+ * PAN identity hash for the first PAN in [text]. The raw PAN is
+ * hashed immediately (holderIdentityHash) and never stored; two
+ * holders sharing the masked last-four digits stay distinct in
+ * scheme-merge / account identity.
+ */
+internal fun findPanIdentityHash(text: String): String? =
+    CAS_PAN_TOKEN.find(text)?.value?.let(::holderIdentityHash)
+
+/**
+ * Mask raw folio/account numbers in free text (descriptions,
+ * raw fields, warnings): labelled folio/account/client/BO
+ * references and bare 8-11 digit runs (the folio length
+ * range sanitizeRawFields' 12+ digit rule misses). Amounts
+ * with decimals/commas and ISINs are not bare digit runs and
+ * survive.
+ */
+internal fun maskFoliosInText(text: String): String {
+    var out = Regex(
+        """(?i)\b(folio|account|client|bo|dp)\s*(?:no\.?|number|id)?\s*[:\-]?\s*(\d[\d/\-]{5,}\d)""",
+    ).replace(text) { match ->
+        val raw = match.groupValues[2]
+        val masked = maskAccountRef(raw.replace(Regex("[/\\-]"), ""))
+            ?: "XXXX"
+        "${match.groupValues[1]} $masked"
+    }
+    out = Regex("""(?<![0-9A-Za-z.,])\d{8,11}(?![0-9A-Za-z.,])""")
+        .replace(out) { match ->
+            "X".repeat(match.value.length - 4) + match.value.takeLast(4)
+        }
+    return out
+}
+
+/**
+ * Raw-field sanitising for CAS rows: [sanitizeRawFields] plus
+ * folio masking of free-text values (description/narration/
+ * advisor/name/note), where an 8-11 digit folio can hide.
+ * Numeric fields are untouched.
+ */
+internal fun sanitizeCasRawFields(
+    fields: Map<String, String>,
+): Map<String, String> = sanitizeRawFields(
+    fields.mapValues { (key, value) ->
+        val k = key.lowercase()
+        if (listOf(
+                "description", "narration", "advisor", "name",
+                "note", "rawtype", "particular", "line",
+            ).any { it in k }
+        ) {
+            maskFoliosInText(value)
+        } else {
+            value
+        }
+    },
+)
 
 private fun cleanSchemeName(raw: String): String? {
     // Scheme headers carry registrar furniture that is not part of the
@@ -587,38 +712,88 @@ private fun cleanSchemeName(raw: String): String? {
 object MutualFundCasParser : CasTextParser {
     override val source: SourceKind = SourceKind.CAMS_CAS
 
-    fun detectSource(text: String): SourceKind {
+    /**
+     * Source from header/template evidence only
+     * (detect.py:61-77 watermarks; mfcentral_cas.py:241-295
+     * probe + negative guards). A footer/disclaimer mention
+     * of another registrar never relabels the statement:
+     * "schemes serviced by KFintech" in a CAMS footer is not
+     * a KFintech statement. [sourceEvidence] carries the
+     * watermark markers positioned extraction dropped.
+     * MFCentral header evidence wins over registrar names in
+     * the same header area (an MFCentral CAS lists CAMS /
+     * KFintech as registrars); CAMS/KFintech watermarks are
+     * negative guards against MFCentral (oracle order).
+     */
+    fun detectSource(
+        text: String,
+        sourceEvidence: String = "",
+    ): SourceKind {
         val upper = text.uppercase()
-        // Registrar web-service markers are decisive and beat mentions
-        // of the other registrar in disclaimers/footers (the oracle's
-        // negative guards): a CAMS CAS that mentions KFintech in a note
-        // is still CAMS, and an MFCentral-branded reprint of a CAMS
-        // statement is CAMS.
-        if ("CAMSCASWS" in upper) return SourceKind.CAMS_CAS
-        if ("KFINCASWS" in upper) return SourceKind.KFINTECH_CAS
-        // The registrar named in the statement header wins; a footer
-        // mention of another registrar ("schemes serviced by
-        // KFintech...") must not relabel the source.
-        for ((index, rawLine) in text.lines().withIndex()) {
-            if (index > 12) break
+        val evidence = sourceEvidence.uppercase()
+        if ("CAMSCASWS" in evidence || "CAMSCASWS" in upper) {
+            return SourceKind.CAMS_CAS
+        }
+        if ("KFINCASWS" in evidence || "KFINCASWS" in upper) {
+            return SourceKind.KFINTECH_CAS
+        }
+        val lines = text.lines()
+        val headLines = lines.take(30)
+        // MFCentral template markers (mfcentral_cas.py:57-58),
+        // in evidence or the head, beat registrar header names.
+        val mfCentralMarker = Regex(
+            """MFCENTRAL(?:DETAILCAS|CASSUMMARY)""",
+        )
+        if (mfCentralMarker.containsMatchIn(evidence) ||
+            headLines.any { mfCentralMarker.containsMatchIn(it.uppercase()) }
+        ) {
+            return SourceKind.MFCENTRAL_CAS
+        }
+        for ((index, rawLine) in headLines.withIndex()) {
             val line = rawLine.uppercase()
-            val isHeader = index < 3 || "CONSOLIDATED ACCOUNT" in line ||
-                "ACCOUNT STATEMENT" in line || "ACCOUNT SUMMARY" in line
+            if (("MFCENTRAL" in line || "MF CENTRAL" in line) &&
+                (index < 3 || "CONSOLIDATED" in line ||
+                    "ACCOUNT" in line || "STATEMENT" in line ||
+                    "SUMMARY" in line || "DETAIL" in line ||
+                    "AS ON" in line)
+            ) {
+                return SourceKind.MFCENTRAL_CAS
+            }
+        }
+        // Registrar named in a header/template line.
+        for ((index, rawLine) in headLines.withIndex()) {
+            val line = rawLine.uppercase()
+            val isHeader = index < 3 ||
+                "CONSOLIDATED ACCOUNT" in line ||
+                "ACCOUNT STATEMENT" in line ||
+                "ACCOUNT SUMMARY" in line ||
+                (("CAMS" in line || "KFINTECH" in line ||
+                    "KFIN TECHNOLOGIES" in line || "KARVY" in line) &&
+                    ("CAS" in line || "STATEMENT" in line ||
+                        "SUMMARY" in line))
             if (!isHeader) continue
             when {
-                "MFCENTRAL" in line || "MF CENTRAL" in line ->
-                    return SourceKind.MFCENTRAL_CAS
                 "KFINTECH" in line || "KFIN TECHNOLOGIES" in line ||
                     "KARVY" in line -> return SourceKind.KFINTECH_CAS
                 "CAMS" in line -> return SourceKind.CAMS_CAS
             }
         }
-        return when {
-            "MFCENTRAL" in upper || "MF CENTRAL" in upper -> SourceKind.MFCENTRAL_CAS
-            "KFINTECH" in upper || "KFIN TECHNOLOGIES" in upper || "KARVY" in upper ->
-                SourceKind.KFINTECH_CAS
-            else -> SourceKind.CAMS_CAS
+        // Template line anywhere (repeated page header), still
+        // not a bare footer mention.
+        for (rawLine in lines) {
+            val line = rawLine.uppercase()
+            if ("CONSOLIDATED ACCOUNT" !in line) continue
+            when {
+                "KFINTECH" in line || "KFIN TECHNOLOGIES" in line ||
+                    "KARVY" in line -> return SourceKind.KFINTECH_CAS
+                "CAMS" in line -> return SourceKind.CAMS_CAS
+                "MFCENTRAL" in line || "MF CENTRAL" in line ->
+                    return SourceKind.MFCENTRAL_CAS
+            }
         }
+        // No header evidence: default CAMS (the casparser
+        // template family), never the footer registrar.
+        return SourceKind.CAMS_CAS
     }
 
     override fun detectionConfidence(text: String): Double {
@@ -1201,7 +1376,7 @@ object MutualFundCasParser : CasTextParser {
      * same regexes/fallbacks), mapped to Homefolio [TxType] via
      * cas_pdf.py:56-73 TXN_MAP. Model divergences: BONUS ->
      * CORPORATE_ACTION (TXN_MAP BUY; Homefolio nil-cost bonus lot),
-     * DIVIDEND_REINVEST -> PURCHASE, SEGREGATION ->
+     * SEGREGATION ->
      * CORPORATE_ACTION, SWITCH_*_MERGER/GIFT/TRANSMISSION ->
      * TRANSFER_*. Unknown non-zero narration stays type=null for
      * review where Chavanni raises (mfcentral_cas.py:773-776;
@@ -1288,13 +1463,25 @@ object MutualFundCasParser : CasTextParser {
             if (Regex("""\btds\b""").containsMatchIn(low) ||
                 "tax deducted" in low || "withholding tax" in low
             ) {
-                return result("TDS_TAX", TxType.CHARGE)
+                // cas_pdf.py:1083-1084 drops TDS before staging.
+                // Homefolio keeps it visible as a type=null review
+                // copy (unlike MISC, auto-excluded): TDS withheld is a tax
+                // credit, not an expense, so it must never commit
+                // as a CHARGE/Fee. Flagged decision for
+                // Keshav/Shantanu to reverse explicitly.
+                warnings += "TDS withheld is a tax credit, not an " +
+                    "expense; review copy only, not committable " +
+                    "as a charge"
+                return result("TDS_TAX", null)
             }
         }
 
-        // mfcentral_cas.py:675-695 zero-unit administrative rows
+        // mfcentral_cas.py:673-693 zero-unit administrative rows
         // (before SIP/Reversal so SIPCancelled -> MISC, skipped
-        // counted; cas_pdf.py:1010-1011 drops MISC silently).
+        // counted; cas_pdf.py:1083-1084 drops MISC silently).
+        // "Address Updated from KRA" matches "address updated";
+        // a bare KRA/KYC-update row matches "kyc" or falls to the
+        // zero-unit MISC fallback at the end of classifyCas.
         if (zeroUnits && listOf(
                 "sipcancelled", "sip cancelled", "sip canceled",
                 "address updated", "registration of nominee", "nominee",
@@ -1335,14 +1522,19 @@ object MutualFundCasParser : CasTextParser {
                 warnings += "IDCW reinvestment row with amount but no units " +
                     "printed; quantity unknown - verify in review"
             }
-            return result("DIVIDEND_REINVEST", TxType.PURCHASE)
+            return result("DIVIDEND_REINVEST", TxType.DIVIDEND_REINVEST)
         }
 
-        // mfcentral_cas.py:702-706 reversal wording before trade verbs.
+        // mfcentral_cas.py:702-706 reversal wording before trade
+        // verbs, plus casparser _classify.py:60-63 REVERSAL_RE
+        // (mismatch / insufficient balance / payment not received /
+        // dishonoured) — CAMS/KFintech rows use that wording and
+        // must stage as reversals, not fall through to a trade verb.
         if (listOf(
                 "reversal", "reversed", "rejection", "rejected",
                 "dishonour", "bounced",
-            ).any { it in low }
+            ).any { it in low } ||
+            CASPARSER_REVERSAL_RE.containsMatchIn(low)
         ) {
             return result("REVERSAL", null)
         }
@@ -1395,7 +1587,7 @@ object MutualFundCasParser : CasTextParser {
                 "stp-out" in low || Regex("""\bin\b""").containsMatchIn(low)
             if (!explicit) {
                 warnings += "Switch/STP direction inferred from signed units " +
-                    "for narration '${maskPansInText(description.trim())}'; " +
+                    "for this narration; " +
                     "verify in review"
             }
             return if ((signedUnits?.signum() ?: 0) < 0 || hasOutWord ||
@@ -1477,8 +1669,8 @@ object MutualFundCasParser : CasTextParser {
         ) {
             return if (!zeroUnits && (signedUnits?.signum() ?: 0) > 0) {
                 warnings += "IDCW/dividend row credits units; imported as " +
-                    "reinvestment purchase - verify in review"
-                result("DIVIDEND_REINVEST", TxType.PURCHASE)
+                    "dividend reinvestment - verify in review"
+                result("DIVIDEND_REINVEST", TxType.DIVIDEND_REINVEST)
             } else if (!zeroUnits) {
                 warnings += "IDCW/dividend row has negative units; " +
                     "classify manually in review"
@@ -1522,12 +1714,13 @@ object MutualFundCasParser : CasTextParser {
                 TxType.SWITCH_IN -> "SWITCH_IN"
                 TxType.SWITCH_OUT -> "SWITCH_OUT"
                 TxType.DIVIDEND -> "DIVIDEND_PAYOUT"
+                TxType.DIVIDEND_REINVEST -> "DIVIDEND_REINVEST"
                 else -> "UNKNOWN"
             }
             return result(raw, fallback)
         }
 
-        // mfcentral_cas.py:773-776 zero-unit -> MISC (skipped
+        // mfcentral_cas.py:769-770 zero-unit -> MISC (skipped
         // counted); non-zero unknown -> review row, never guessed.
         if (zeroUnits) {
             return Classification(
@@ -1558,14 +1751,25 @@ object MutualFundCasParser : CasTextParser {
         return words.any { Regex("""\b$it\b""").containsMatchIn(lower) }
     }
 
-    override fun parse(text: String): ParseResult {
+    override fun parse(text: String): ParseResult = parse(text, "")
+
+    fun parse(text: String, sourceEvidence: String): ParseResult {
         // Positioned extraction is primary for MF CAS too
         // (casparser/MFCentral positioned atoms in Chavanni): tab
         // cells keep a blank Amount/Units/NAV/Balance column as an
         // explicit dash slot instead of shifting the row. Flat text
         // passes through unchanged.
         val normalized = positionedCellsToLines(normalizeCasText(text))
-        val detectedSource = detectSource(normalized)
+        val detectedSource = detectSource(normalized, sourceEvidence)
+        // Heuristic path label: the casparser port (CamsCasPort.kt)
+        // is primary for CAMS/KFintech whenever positioned atoms
+        // exist; this text parser is the fallback only and scores
+        // below it in StatementImport.parseScore.
+        val parserPath = if (detectedSource == SourceKind.MFCENTRAL_CAS) {
+            "mfcentral-heuristic"
+        } else {
+            "heuristic-fallback"
+        }
         val (periodStart, periodEnd) = parsePeriod(normalized)
         val firstPanMasked = firstHolderPanMasked(normalized)
         val warnings = mutableListOf<String>()
@@ -1585,6 +1789,11 @@ object MutualFundCasParser : CasTextParser {
         // stays the first PAN.
         var currentPanMasked: String? = null
         var blockPanMasked: String? = null
+        // PAN identity hashes (raw PAN never stored): holders who
+        // share masked last-four digits stay distinct.
+        var currentPanIdentityHash: String? = null
+        var blockPanIdentityHash: String? = null
+        val cancelledLegs = mutableListOf<MfCasStaged.CancelledLeg>()
         val pansSeen = linkedSetOf<String>()
         var folioMasked: String? = null
         // Raw folio identity, compared internally only and never
@@ -1643,7 +1852,9 @@ object MutualFundCasParser : CasTextParser {
         // cas_pdf.py:147 _merge_scheme_rows: split scheme blocks for
         // one (folio, ISIN) merge at the end (holdings summed, staged
         // emit re-run over the concatenated transactions).
-        val schemeBlockCounts = mutableMapOf<Pair<String, String>, Int>()
+        // Merge identity: AMC + folio identity + PAN identity + ISIN
+        // (cas_pdf.py:976); mask alone would merge across AMCs/holders.
+        val schemeBlockCounts = mutableMapOf<List<String?>, Int>()
 
         fun resetBlock() {
             openingUnits = null; closingUnits = null; lastBalance = null
@@ -1662,7 +1873,11 @@ object MutualFundCasParser : CasTextParser {
                 (blockTxnCount > 0 || closingUnits != null ||
                     openingUnits != null || valuation != null)
             ) {
-                val key = blockFolio to blockIsin
+                val key = listOf(
+                    canonicalAmcKey(blockAmc),
+                    mfFolioIdentityHash(blockAmc, folioRawKey),
+                    blockFolio, blockIsin, blockPanIdentityHash,
+                )
                 schemeBlockCounts[key] = (schemeBlockCounts[key] ?: 0) + 1
             }
             // Staged emit for this scheme block first: reversal
@@ -1678,7 +1893,10 @@ object MutualFundCasParser : CasTextParser {
                 transactions += staged.transactions
                 warnings += staged.warnings
                 skippedRows += staged.skippedRows
-                blockEmittedCount = staged.transactions.size
+                cancelledLegs += staged.cancelledLegs
+                blockEmittedCount = staged.transactions.count {
+                    it.rawFields["emitDropped"] != "true"
+                }
                 blockFirstTxDate = staged.transactions
                     .mapNotNull { it.tradeDate }.minOrNull()
             } else {
@@ -1695,7 +1913,7 @@ object MutualFundCasParser : CasTextParser {
             ) {
                 warnings += "This statement may be damaged and some " +
                     "transactions may be missing: it has no closing " +
-                    "balance for ${schemeName ?: schemeIsin} " +
+                    "balance for a scheme " +
                     "(folio ${folioMasked ?: "unknown"}). Download it " +
                     "again and compare before you commit."
             }
@@ -1721,20 +1939,24 @@ object MutualFundCasParser : CasTextParser {
                 val running = runningBalance
                 // Opening-lot source gating (cas_pdf.py:1171-1245):
                 // summary CAS with no emitted transactions -> closing
-                // balance is an opening lot; MFCentral detailed ->
-                // period opening balance is an opening lot (distinct
-                // holding below when transactions also emitted).
-                // CAMS/KFintech detailed opening lots are the
-                // Homefolio equivalent of Chavanni's snapshot
-                // shortfall reconcile (closing snapshot alone would
-                // be dropped downstream as covered by transactions).
-                // A holdings-only block (nothing emitted) marks its
-                // closing holding as the opening lot instead of
-                // emitting a second identical holding.
+                // balance is an opening lot; a no-transaction block
+                // likewise; MFCentral detailed -> period opening
+                // balance is an opening lot dated period-start-1
+                // (distinct holding below). CAMS/KFintech detailed
+                // gets NO opening lot: Chavanni emits only the
+                // closing snapshot and reconciles the shortfall
+                // against the ledger, so the distinct holding below
+                // is snapshot-reconcile only (openingLot=false).
+                // Downstream shortfall reconcile is Pipeline/
+                // repository-owned; until it lands the snapshot
+                // holding carries openingUnits for it.
+                // Detailed zero-emitted = snapshot only, no
+                // opening lot (cas_pdf.py:1218-1245 summary-only
+                // gate; MFCentral detailed opening is the
+                // distinct holding below, cas_pdf.py:1268).
                 val closingIsOpeningLot = blockSummaryRow ||
-                    (blockEmittedCount == 0 && (quantity?.signum() ?: 0) > 0 &&
-                        ((opening?.signum() ?: 0) > 0 || noTransactions ||
-                            isSummaryMarker))
+                    (isSummaryMarker && blockEmittedCount == 0 &&
+                        (quantity?.signum() ?: 0) > 0)
                 holdings += ParsedHolding(
                     source = detectedSource,
                     sourceRow = schemeStartLine,
@@ -1751,13 +1973,20 @@ object MutualFundCasParser : CasTextParser {
                             null
                         }
                     },
-                    // cas_pdf.py:1229-1232 summary nav_val falls back
-                    // to cost/close when no NAV is printed.
+                    // cas_pdf.py:1316-1320 summary nav_val falls
+                    // back to cost_amt/close when no NAV is printed,
+                    // where cost_amt is the real cost or, with no
+                    // cost printed, the valuation value. The value
+                    // fallback prices the lot; it does not make the
+                    // cost known (costKnown stays false, costValue
+                    // stays absent — classified divergence from the
+                    // oracle OPENING_LOT amount=value).
                     price = nav ?: if (closingIsOpeningLot &&
-                        (costValue?.signum() ?: 0) > 0 &&
                         quantity != null && quantity.signum() > 0
                     ) {
-                        costValue!!.divide(quantity, 4, RoundingMode.HALF_UP)
+                        (costValue?.takeIf { it.signum() > 0 }
+                            ?: valuation?.takeIf { it.signum() > 0 })
+                            ?.divide(quantity, 4, RoundingMode.HALF_UP)
                     } else {
                         null
                     },
@@ -1770,7 +1999,10 @@ object MutualFundCasParser : CasTextParser {
                         // promote it above the review threshold.
                         schemeIsin != null && !isinCheckDigitValid(schemeIsin!!) -> 0.6
                         blockSummaryRow -> 0.65
-                        closing != null && schemeIsin != null -> 0.9
+                        // cas_pdf.py:1022-1025: ISIN-less scheme
+                        // kept by name/folio at full standing.
+                        closing != null &&
+                            (schemeIsin != null || schemeName != null) -> 0.9
                         else -> 0.65
                     },
                     warnings = buildList {
@@ -1844,11 +2076,10 @@ object MutualFundCasParser : CasTextParser {
                         ) {
                             add("Valuation does not match closing units x NAV; verify columns in review")
                         }
-                        if (schemeIsin == null) {
-                            add("Scheme ISIN not found; identified by name/folio only - verify in review")
-                        }
+                        // No ISIN-not-found warning: oracle keeps
+                        // the scheme by name (cas_pdf.py:1022-1025).
                     }.distinct(),
-                    rawFields = sanitizeRawFields(
+                    rawFields = sanitizeCasRawFields(
                         buildMap {
                             opening?.let { put("openingUnits", it.toPlainString()) }
                             closing?.let { put("closingUnits", it.toPlainString()) }
@@ -1885,16 +2116,29 @@ object MutualFundCasParser : CasTextParser {
                             if (balanceMismatches > 0) {
                                 put("balanceMismatches", balanceMismatches.toString())
                             }
+                            put("parserPath", parserPath)
                         },
-                    ),
+                    ) + buildMap {
+                        mfFolioIdentityHash(blockAmc, folioRawKey)
+                            ?.let { put("mfIdentityHash", it) }
+                        mfFolioIdentityHashLegacy(blockAmc, folioRawKey)
+                            ?.let { put("mfIdentityHashLegacy", it) }
+                        (blockPanIdentityHash ?: currentPanIdentityHash)
+                            ?.let { put("holderIdentityHash", it) }
+                    },
                 )
-                // Opening balance predates the period: emit it as a
-                // distinct opening-lot holding, or the units are lost
-                // downstream (the closing snapshot is dropped as
-                // covered by transactions and rawFields.openingUnits
-                // is never consumed as a lot).
+                // Opening balance predates the period. MFCentral
+                // detailed: distinct opening-lot holding
+                // (cas_pdf.py:1171-1216). CAMS/KFintech detailed:
+                // snapshot-reconcile holding only, never an opening
+                // lot (cas_pdf.py emits the closing snapshot; the
+                // shortfall reconcile is downstream-owned).
+                val mfCentralOpeningLot =
+                    detectedSource == SourceKind.MFCENTRAL_CAS &&
+                        !isSummaryMarker
                 if (opening != null && opening.signum() > 0 &&
-                    blockEmittedCount > 0 && !blockSummaryRow
+                    !blockSummaryRow &&
+                    (blockEmittedCount > 0 || mfCentralOpeningLot)
                 ) {
                     holdings += ParsedHolding(
                         source = detectedSource,
@@ -1909,11 +2153,9 @@ object MutualFundCasParser : CasTextParser {
                         currentValue = null,
                         // cas_pdf.py:1179-1185 MFCentral opening lot
                         // date: period start - 1, else first txn - 1,
-                        // else snapshot date. Other sources keep the
-                        // period start (snapshot-shortfall equivalent).
-                        asOfDate = if (detectedSource ==
-                            SourceKind.MFCENTRAL_CAS && !isSummaryMarker
-                        ) {
+                        // else snapshot date. CAMS/KFintech snapshot
+                        // reconcile keeps the period start.
+                        asOfDate = if (mfCentralOpeningLot) {
                             periodStart?.minusDays(1)
                                 ?: blockFirstTxDate?.minusDays(1)
                                 ?: valuationDate ?: navDate ?: periodEnd
@@ -1930,31 +2172,49 @@ object MutualFundCasParser : CasTextParser {
                         warnings = buildList {
                             addAll(blockWarnings)
                             add(
-                                "Opening lot: opening unit balance ($opening) " +
-                                    "predates the statement period; purchase " +
-                                    "date and cost are unknown - opening lot " +
-                                    "needs review",
+                                if (mfCentralOpeningLot) {
+                                    "Opening lot: opening unit balance " +
+                                        "($opening) predates the statement " +
+                                        "period; purchase date and cost " +
+                                        "are unknown - opening lot " +
+                                        "needs review"
+                                } else {
+                                    "Opening unit balance ($opening) " +
+                                        "predates the statement period; " +
+                                        "snapshot reconcile only for " +
+                                        "CAMS/KFintech detailed CAS - " +
+                                        "opening lot needs review"
+                                },
                             )
-                            if (schemeIsin == null) {
-                                add(
-                                    "Scheme ISIN not found; identified by " +
-                                        "name/folio only - verify in review",
-                                )
-                            }
+                            // ISIN-less scheme kept by name
+                            // (cas_pdf.py:1022-1025); opening-lot
+                            // warning above is the review reason.
                         }.distinct(),
-                        rawFields = sanitizeRawFields(
+                        rawFields = sanitizeCasRawFields(
                             buildMap {
-                                put("holdingKind", "opening")
-                                put("openingLot", "true")
+                                put(
+                                    "holdingKind",
+                                    if (mfCentralOpeningLot) {
+                                        "opening"
+                                    } else {
+                                        "snapshot-reconcile"
+                                    },
+                                )
+                                put(
+                                    "openingLot",
+                                    mfCentralOpeningLot.toString(),
+                                )
+                                if (!mfCentralOpeningLot) {
+                                    put("snapshotReconcile", "true")
+                                    put("committable", "false")
+                                }
                                 put("openingUnits", opening.toPlainString())
                                 if (amcKnown) put("amc", blockAmc)
+                                put("parserPath", parserPath)
                                 // cas_pdf.py:1203-1207 opening quality.
                                 put("costKnown", "false")
                                 put("acquiredKnown", "false")
-                                if (detectedSource ==
-                                    SourceKind.MFCENTRAL_CAS &&
-                                    !isSummaryMarker
-                                ) {
+                                if (mfCentralOpeningLot) {
                                     put("periodOpeningBalance", "true")
                                 }
                                 closing?.let {
@@ -1967,7 +2227,15 @@ object MutualFundCasParser : CasTextParser {
                                     put("periodEnd", it.toString())
                                 }
                             },
-                        ),
+                        ) + buildMap {
+                            mfFolioIdentityHash(blockAmc, folioRawKey)
+                                ?.let { put("mfIdentityHash", it) }
+                            mfFolioIdentityHashLegacy(blockAmc, folioRawKey)
+                                ?.let { put("mfIdentityHashLegacy", it) }
+                            (blockPanIdentityHash
+                                ?: currentPanIdentityHash)
+                                ?.let { put("holderIdentityHash", it) }
+                        },
                     )
                 }
             }
@@ -1987,6 +2255,7 @@ object MutualFundCasParser : CasTextParser {
             schemeIsin = isin
             schemeStartLine = lineNumber
             blockPanMasked = currentPanMasked
+            blockPanIdentityHash = currentPanIdentityHash
             blockAmc = currentAmc
             pendingNameLines = mutableListOf()
             if (isin != null && !isinCheckDigitValid(isin)) {
@@ -2017,23 +2286,52 @@ object MutualFundCasParser : CasTextParser {
             val signedAmount = slotValue(Col.AMOUNT)
             val navRaw = slotValue(Col.NAV)
             val balance = slotValue(Col.BALANCE)
-            val charges = slotValue(Col.CHARGES)?.abs()
-            // Cancelled/rejected/dishonoured trades never happened.
-            // They flip to the opposite leg ONLY when the printed
-            // balance proves units actually moved opposite to the
-            // named trade (e.g. a dishonoured SIP whose credit was
-            // reversed). Without balance proof - no balance column,
-            // unknown running balance, or unchanged balance - skip
-            // counted instead of inventing a disposal/acquisition.
+            // Printed CHARGES column: not `charges` directly. It
+            // restates the stamp duty / STT a same-date tax row may
+            // also print, so MfCasStaged routes it by leg kind and
+            // never adds it on top of an allocation (double-counted
+            // stamp) or folds sell-side STT into fees.
+            val printedCharges = slotValue(Col.CHARGES)?.abs()
+            // Dead-trade gate, narrowed to wording Chavanni does
+            // NOT stage: oracle reversal wording (mfcentral_cas.py:
+            // 702-706 + casparser _classify.py:60-63 REVERSAL_RE:
+            // reversal/reversed/rejection/dishonoured/mismatch/
+            // insufficient balance/payment not received, plus
+            // rejected/bounced) always stages for MfCasStaged
+            // reversal matching (cas_pdf.py:1018-1068) — matched
+            // legs cancel, unmatched stage as non-taxable transfers,
+            // no balance proof or exact prior leg required (the
+            // prior leg may be in an earlier statement). A buy-like
+            // leg with negative signed units likewise stages
+            // (cas_pdf.py:1019-1023). Only bare cancelled/canceled/
+            // cancellation/dishonor wording with no reversal proof
+            // keeps the balance-proof gate: flip only when the
+            // printed balance proves units moved opposite to the
+            // named trade, else skip counted instead of inventing
+            // a disposal/acquisition.
             val descLowerDead = row.description.lowercase()
+            val oracleReversalWording = listOf(
+                "reversal", "reversed", "rejection", "rejected",
+                "dishonour", "bounced",
+            ).any { it in descLowerDead } ||
+                CASPARSER_REVERSAL_RE.containsMatchIn(descLowerDead)
             val deadWording = listOf(
-                "cancelled", "canceled", "cancellation", "rejected",
-                "rejection", "dishonour", "dishonor", "bounced",
+                "cancelled", "canceled", "cancellation", "dishonor",
             ).any { it in descLowerDead }
-            if (deadWording && (signedUnits?.signum() ?: 0) != 0) {
-                val namedType = mapTxType(row.description)
-                val namedDelta = when (namedType) {
+            val namedTypeDead = mapTxType(row.description)
+            val buyLikeNegative = (signedUnits?.signum() ?: 0) < 0 &&
+                namedTypeDead in setOf(
                     TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN,
+                    TxType.DIVIDEND_REINVEST,
+                    TxType.TRANSFER_IN, TxType.CORPORATE_ACTION,
+                )
+            if (deadWording && !oracleReversalWording &&
+                !buyLikeNegative &&
+                (signedUnits?.signum() ?: 0) != 0
+            ) {
+                val namedDelta = when (namedTypeDead) {
+                    TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN,
+                    TxType.DIVIDEND_REINVEST,
                     TxType.TRANSFER_IN, TxType.CORPORATE_ACTION,
                     -> signedUnits!!.abs()
                     TxType.REDEMPTION, TxType.SELL, TxType.SWITCH_OUT,
@@ -2041,53 +2339,23 @@ object MutualFundCasParser : CasTextParser {
                     -> signedUnits!!.abs().negate()
                     else -> null
                 }
-                val balanceDelta = if (balance != null && runningBalance != null) {
+                val balanceDelta = if (balance != null &&
+                    runningBalance != null
+                ) {
                     balance.subtract(runningBalance)
                 } else {
                     null
                 }
-                val provenOpposite = namedDelta != null && balanceDelta != null &&
-                    balanceDelta.add(namedDelta).abs() <= BigDecimal("0.005") &&
+                val provenOpposite = namedDelta != null &&
+                    balanceDelta != null &&
+                    balanceDelta.add(namedDelta).abs() <=
+                    BigDecimal("0.005") &&
                     balanceDelta.signum() != 0
-                // Round 4: an exact opposite leg already staged in
-                // this scheme is its own proof. Chavanni stages a
-                // REVERSAL-wording row (mfcentral_cas.py:702-706) and
-                // cancels the exact prior leg in cas_pdf.py:1027-1055
-                // with no balance column required; skipping it here
-                // kept the original taxable leg. Bypass the gate
-                // only when staged matching would cancel (mirror its
-                // criteria) and the row would stage as a reversal
-                // (oracle reversal wording, or a buy-like leg with
-                // negative units); a bare cancelled redemption with
-                // positive units still skips.
-                val oracleReversalWording = listOf(
-                    "reversal", "reversed", "rejection", "rejected",
-                    "dishonour", "bounced",
-                ).any { it in descLowerDead }
-                val revUnits = signedUnits
-                val exactPriorLeg = revUnits != null &&
-                    (oracleReversalWording || revUnits.signum() < 0) &&
-                    schemeBuffer.any { prev ->
-                        val prevUnits = prev.rawFields["signedUnits"]
-                            ?.let(::parseDecimal)
-                        val prevAmount = prev.rawFields["signedAmount"]
-                            ?.let(::parseDecimal)?.abs()
-                        prev.type != null && prevUnits != null &&
-                            prevUnits.compareTo(revUnits.negate()) == 0 &&
-                            ((prevAmount != null && signedAmount != null &&
-                                prevAmount.compareTo(
-                                    signedAmount.abs(),
-                                ) == 0) ||
-                                (prev.rawFields["mfRawType"] == "BONUS" &&
-                                    (signedAmount == null ||
-                                        signedAmount.signum() == 0)))
-                    }
-                if (!provenOpposite && !exactPriorLeg) {
+                if (!provenOpposite) {
                     skippedRows++
-                    warnings += "Line ${row.lineNumber}: cancelled/rejected/" +
-                        "dishonoured row skipped (no balance proof of an " +
-                        "opposite movement): " +
-                        maskPansInText(row.description.trim()).take(80)
+                    warnings += "Line ${row.lineNumber}: cancelled " +
+                        "row skipped (no balance proof of an " +
+                        "opposite movement)"
                     if (balance != null) {
                         runningBalance = balance
                         lastBalance = balance
@@ -2103,9 +2371,8 @@ object MutualFundCasParser : CasTextParser {
                 classifyCas(row.description, signedUnits, signedAmount)
             if (classification.skipAsAdministrative) {
                 skippedRows++
-                warnings += "Line ${row.lineNumber}: administrative row skipped " +
-                    "(cancelled/admin): " +
-                    maskPansInText(row.description.trim()).take(80)
+                warnings += "Line ${row.lineNumber}: administrative row " +
+                    "skipped (cancelled/admin)"
                 return
             }
             val runningBefore = runningBalance
@@ -2134,9 +2401,8 @@ object MutualFundCasParser : CasTextParser {
                 (duplicateProven || zeroUnitRepeat)
             ) {
                 skippedRows++
-                warnings += "Line ${row.lineNumber}: page-break duplicate " +
-                    "print dropped: " +
-                    maskPansInText(row.description.trim()).take(80)
+                warnings += "Line ${row.lineNumber}: page-break " +
+                    "duplicate print dropped"
                 return
             }
             val isDuplicatePrint = duplicateProven &&
@@ -2217,6 +2483,18 @@ object MutualFundCasParser : CasTextParser {
                 }
             }
             val rowWarnings = classification.warnings.toMutableList()
+            if (signFixed && detectedSource != SourceKind.MFCENTRAL_CAS) {
+                // MFCentral prints unsigned units, so its sign-fix
+                // (mfcentral_cas.py:1015-1028) is silent there.
+                // CAMS/KFintech print signed units: a flip means
+                // the printed sign contradicted the printed
+                // balance movement, which must not pass silently
+                // just because the flip reconciles it.
+                rowWarnings += "Balance check failed: printed units " +
+                    "sign does not match the printed balance " +
+                    "movement; units sign flipped to $signedUnits " +
+                    "to reconcile - verify in review"
+            }
             row.columnWarning?.let { rowWarnings += it }
             if (isDuplicatePrint) {
                 rowWarnings += "Identical row repeated across a page break " +
@@ -2270,15 +2548,15 @@ object MutualFundCasParser : CasTextParser {
                     }
                 }
             }
-            val deltaForType = when (type) {
-                TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN,
-                TxType.TRANSFER_IN, TxType.CORPORATE_ACTION,
-                -> unitsMagnitude
-                TxType.REDEMPTION, TxType.SELL, TxType.SWITCH_OUT,
-                TxType.TRANSFER_OUT,
-                -> unitsMagnitude?.negate()
-                else -> if (type == null) signedUnits else BigDecimal.ZERO
-            }
+            // Running balance from signed units, not from type
+            // (casparser _reconcile_balances: running += units;
+            // cas_pdf.py staged signed_units). Type-derived delta
+            // hid sign errors: a redemption printed with positive
+            // units, or a segregation/gift leg whose type direction
+            // disagrees with the printed sign, reconciled cleanly
+            // against the wrong movement. Unknown units = unknown
+            // delta (balance check skipped, printed balance resyncs).
+            val deltaForType = signedUnits
             // Some layouts print the ISIN inside the transaction row
             // instead of (or as well as) a scheme header.
             val descIsin = ISIN_PATTERN.find(row.description)?.value?.uppercase()
@@ -2377,7 +2655,7 @@ object MutualFundCasParser : CasTextParser {
             var signContradiction = false
             if (type in setOf(
                     TxType.PURCHASE, TxType.BUY, TxType.SWITCH_IN,
-                    TxType.TRANSFER_IN,
+                    TxType.DIVIDEND_REINVEST, TxType.TRANSFER_IN,
                 ) && (signedAmount?.signum() ?: 0) < 0 &&
                 (signedUnits?.signum() ?: 0) > 0
             ) {
@@ -2398,12 +2676,27 @@ object MutualFundCasParser : CasTextParser {
                 rowWarnings += "Transaction date $tradeDate is after the statement " +
                     "period end $periodEnd; verify in review"
             }
-            // IDCW payout / TDS / stamp-duty rows print 0.000 or dash
-            // units: quantity is not-applicable (null), not zero.
-            val units = unitsMagnitude?.takeUnless {
-                it.signum() == 0 && type in setOf(
-                    TxType.DIVIDEND, TxType.CHARGE, TxType.INTEREST,
-                )
+            // IDCW payout rows print 0.000, dash, or no units: the
+            // units column is not applicable, so quantity is
+            // unknown (null), never a fake 0 (the casparser-port
+            // path keeps oracle quantity 0 for its differential;
+            // this heuristic path follows the model rule). A
+            // printed non-zero magnitude is kept. Tax / review /
+            // interest rows likewise keep quantity null when zero
+            // — keyed on raw type so the now type=null TDS copy
+            // does not gain a fake 0 quantity.
+            val units = if (type == TxType.DIVIDEND) {
+                unitsMagnitude?.takeIf { it.signum() > 0 }
+            } else {
+                unitsMagnitude?.takeUnless {
+                    it.signum() == 0 && (
+                        type in setOf(TxType.CHARGE, TxType.INTEREST) ||
+                            classification.rawType in setOf(
+                                "STAMP_DUTY_TAX", "STT_TAX", "TDS_TAX",
+                                "MISC", "UNKNOWN",
+                            )
+                        )
+                }
             }
             blockTxnCount++
             lastTxSignature = row.signature()
@@ -2419,12 +2712,15 @@ object MutualFundCasParser : CasTextParser {
                         TxType.SELL -> TxType.REDEMPTION
                         else -> type
                     },
-                    rawType = row.description.trim().ifEmpty { null },
+                    rawType = maskFoliosInText(
+                            maskPansInText(row.description.trim()),
+                        ).ifEmpty { null },
                     tradeDate = tradeDate,
                     quantity = units,
                     price = navMagnitude?.takeIf { it.signum() > 0 },
                     amount = amountMagnitude,
-                    charges = charges,
+                    // charges/fees are set by MfCasStaged.emit
+                    // (oracle fees: allocated stamp duty or 0).
                     currency = "INR",
                     panMasked = blockPanMasked ?: currentPanMasked,
                     confidence = when {
@@ -2437,6 +2733,7 @@ object MutualFundCasParser : CasTextParser {
                         amountMagnitude?.signum() == 0 && type in setOf(
                             TxType.PURCHASE, TxType.BUY, TxType.REDEMPTION,
                             TxType.SELL, TxType.DIVIDEND, TxType.INTEREST,
+                            TxType.DIVIDEND_REINVEST,
                             TxType.SWITCH_IN, TxType.SWITCH_OUT,
                         ) -> 0.6
                         // Material warnings (inferred direction, reversal
@@ -2445,16 +2742,22 @@ object MutualFundCasParser : CasTextParser {
                         // sorting cannot bury the row.
                         signContradiction || dateOutsidePeriod ||
                             rowWarnings.isNotEmpty() -> 0.65
-                        instrumentIsin != null && type != null -> 0.9
+                        // cas_pdf.py:1022-1025 name identity is
+                        // full standing, same as ISIN identity.
+                        (instrumentIsin != null || schemeName != null) &&
+                            type != null -> 0.9
                         else -> 0.6
                     },
                     warnings = rowWarnings,
-                    rawFields = sanitizeRawFields(
+                    rawFields = sanitizeCasRawFields(
                         buildMap {
                             put("line", row.rawLine)
                             balance?.let { put("balance", it.toPlainString()) }
                             signedUnits?.let { put("signedUnits", it.toPlainString()) }
                             signedAmount?.let { put("signedAmount", it.toPlainString()) }
+                            printedCharges?.let {
+                                put("printedCharges", it.toPlainString())
+                            }
                             row.orderUsed?.let {
                                 put("columnOrder", it.joinToString(",") { c -> c.name })
                             }
@@ -2491,8 +2794,16 @@ object MutualFundCasParser : CasTextParser {
                                 put("costKnown", "false")
                                 put("acquiredKnown", "false")
                             }
+                            put("parserPath", parserPath)
                         },
-                    ),
+                    ) + buildMap {
+                        mfFolioIdentityHash(blockAmc, folioRawKey)
+                            ?.let { put("mfIdentityHash", it) }
+                        mfFolioIdentityHashLegacy(blockAmc, folioRawKey)
+                            ?.let { put("mfIdentityHashLegacy", it) }
+                        (blockPanIdentityHash ?: currentPanIdentityHash)
+                            ?.let { put("holderIdentityHash", it) }
+                    },
                 ),
             )
         }
@@ -2507,8 +2818,8 @@ object MutualFundCasParser : CasTextParser {
             skippedRows++
             unrecognisedTxLines++
             if (unrecognisedTxLines <= 10) {
-                warnings += "Line $lineNumber: transaction-like row not recognised " +
-                    "and not imported: ${maskPansInText(line).take(120)}"
+                warnings += "Line $lineNumber: transaction-like row not " +
+                    "recognised and not imported"
             }
         }
 
@@ -2533,25 +2844,14 @@ object MutualFundCasParser : CasTextParser {
             pendingDated = null
         }
 
-        // Folio identity must survive print variants: leading zeros
-        // ("012345678" at a page break) and spaced digit groups
-        // ("1234 5678") are the same folio as "12345678".
-        fun folioRawKeyOf(token: String): String {
-            val cleaned = token.trim(',', ';')
-            return if (cleaned.all { it.isDigit() }) {
-                cleaned.trimStart('0').ifEmpty { "0" }
-            } else if ('/' in cleaned) {
-                val parts = cleaned.split('/')
-                val head = parts[0]
-                (if (head.all { it.isDigit() }) {
-                    head.trimStart('0').ifEmpty { "0" }
-                } else {
-                    head
-                }) + "/" + parts.drop(1).joinToString("/")
-            } else {
-                cleaned
-            }
-        }
+        // Folio identity preserves leading zeros and does not merge
+        // spaced digit groups: casparser FOLIO_LINE_RE captures one
+        // digit group with optional /suffix (cams_detailed.py:
+        // 223-235), so "012345678" is a different folio from
+        // "12345678" and "1234 5678" is folio 1234. Only whitespace
+        // around '/' collapses (accounts.py normalize_folio).
+        fun folioRawKeyOf(token: String): String =
+            normalizeFolioPreservingZeros(token.trim(',', ';'))
 
         // Mask for a folio token, disambiguated when a different raw
         // folio already claimed the same last-four mask. The raw
@@ -2788,6 +3088,8 @@ object MutualFundCasParser : CasTextParser {
                             found != currentPanMasked -> Unit
                         else -> {
                             currentPanMasked = found
+                            currentPanIdentityHash =
+                                findPanIdentityHash(line)
                             pansSeen += found
                         }
                     }
@@ -2813,6 +3115,7 @@ object MutualFundCasParser : CasTextParser {
                             columnOrder = null; columnOrderUsed = false
                         }
                         blockPanMasked = currentPanMasked
+                    blockPanIdentityHash = currentPanIdentityHash
                         pendingNameLines = mutableListOf()
                     }
                     index++
@@ -2848,16 +3151,10 @@ object MutualFundCasParser : CasTextParser {
                 ) {
                     folioToken += "/" + restTokens[2]
                     consumed = 3
-                } else if (folioToken.all { it.isDigit() }) {
-                    // Spaced digit groups: "1234 5678" is one folio.
-                    while (consumed < restTokens.size && consumed < 4) {
-                        val nextToken = restTokens[consumed]
-                        if (!nextToken.all { it.isDigit() }) break
-                        if (folioToken.length >= 8 && nextToken.length != 4) break
-                        folioToken += nextToken
-                        consumed++
-                    }
                 }
+                // Spaced digit groups are NOT merged ("1234 5678"
+                // is folio 1234, casparser FOLIO_LINE_RE); the next
+                // token stays in afterFolio and is not scheme name.
                 val masked = maskedFolio(folioToken)
                 // Compare raw folio identity internally: folios that
                 // share the same last four digits are different
@@ -2873,9 +3170,11 @@ object MutualFundCasParser : CasTextParser {
                         columnOrder = null; columnOrderUsed = false
                     }
                     blockPanMasked = currentPanMasked
+                    blockPanIdentityHash = currentPanIdentityHash
                     pendingNameLines = mutableListOf()
                 } else if (blockPanMasked == null) {
                     blockPanMasked = currentPanMasked
+                    blockPanIdentityHash = currentPanIdentityHash
                 }
                 val afterFolio = restTokens.drop(consumed).joinToString(" ")
                 val afterFolioIsin = ISIN_PATTERN.find(afterFolio)
@@ -2929,8 +3228,7 @@ object MutualFundCasParser : CasTextParser {
                 expirePendingDated()
                 flushPendingTx()
                 skippedRows++
-                warnings += "Line $lineNumber: totals row skipped: " +
-                    maskPansInText(line).take(80)
+                warnings += "Line $lineNumber: totals row skipped"
                 index++
                 continue
             }
@@ -3103,8 +3401,7 @@ object MutualFundCasParser : CasTextParser {
                     expirePendingDated()
                     flushPendingTx()
                     skippedRows++
-                    warnings += "Line $lineNumber: balance/totals row skipped: " +
-                        maskPansInText(line).take(80)
+                    warnings += "Line $lineNumber: balance/totals row skipped"
                     index++
                     continue
                 }
@@ -3523,13 +3820,13 @@ object MutualFundCasParser : CasTextParser {
                 switchIns.remove(match)
             } else {
                 warnings += "Unmatched switch-out leg on ${out.tradeDate} " +
-                    "(${out.instrument.name ?: out.instrument.isin ?: "unknown scheme"}); " +
+                    "; " +
                     "counterpart switch-in not in this statement - verify in review"
             }
         }
         for (leftover in switchIns) {
             warnings += "Unmatched switch-in leg on ${leftover.tradeDate} " +
-                "(${leftover.instrument.name ?: leftover.instrument.isin ?: "unknown scheme"}); " +
+                "; " +
                 "counterpart switch-out not in this statement - verify in review"
         }
         // Exact duplicate holding blocks (a repeated folio page) must
@@ -3539,12 +3836,31 @@ object MutualFundCasParser : CasTextParser {
             fun sameDecimal(a: BigDecimal?, b: BigDecimal?): Boolean =
                 if (a == null || b == null) a == null && b == null
                 else a.compareTo(b) == 0
+            // Dedup identity includes account/folio identity and
+            // amounts: same scheme/quantity under another AMC,
+            // folio, holder, or at a different cost/value is a
+            // different holding, not a repeated page.
             val duplicate = dedupedHoldings.any { existing ->
                 existing.instrument == holding.instrument &&
+                    existing.accountMasked == holding.accountMasked &&
+                    canonicalAmcKey(existing.rawFields["amc"]) ==
+                    canonicalAmcKey(holding.rawFields["amc"]) &&
+                    existing.rawFields["mfIdentityHash"] ==
+                    holding.rawFields["mfIdentityHash"] &&
+                    existing.rawFields["holderIdentityHash"] ==
+                    holding.rawFields["holderIdentityHash"] &&
                     holding.quantity != null &&
                     sameDecimal(existing.quantity, holding.quantity) &&
                     sameDecimal(existing.currentValue, holding.currentValue) &&
                     sameDecimal(existing.price, holding.price) &&
+                    sameDecimal(existing.averageCost, holding.averageCost) &&
+                    existing.rawFields["costValue"]?.let(::parseDecimal)
+                        ?.let { a ->
+                            holding.rawFields["costValue"]
+                                ?.let(::parseDecimal)?.let { b ->
+                                    a.compareTo(b) == 0
+                                } ?: false
+                        } != false &&
                     existing.asOfDate == holding.asOfDate &&
                     existing.panMasked == holding.panMasked &&
                     existing.rawFields["holdingKind"] ==
@@ -3552,8 +3868,7 @@ object MutualFundCasParser : CasTextParser {
             }
             if (duplicate) {
                 skippedRows++
-                warnings += "Duplicate holding block for " +
-                    "${holding.instrument.name ?: holding.instrument.isin} " +
+                warnings += "Duplicate holding block " +
                     "skipped; identical folio/scheme snapshot already read"
             } else {
                 dedupedHoldings += holding
@@ -3564,7 +3879,8 @@ object MutualFundCasParser : CasTextParser {
             mergeMfSchemeHoldings(dedupedHoldings)
         if (foldedSchemeRows > 0) {
             warnings += "$foldedSchemeRows split scheme row(s) merged " +
-                "by folio + ISIN (units/value summed)"
+                "by AMC + folio identity + PAN identity + ISIN " +
+                "(units/value summed)"
         }
         // Transactions of a merged scheme are concatenated before
         // reversal matching / stamp-STT allocation in Chavanni;
@@ -3574,8 +3890,12 @@ object MutualFundCasParser : CasTextParser {
         for ((key, count) in schemeBlockCounts) {
             if (count < 2) continue
             val indices = transactions.indices.filter { idx ->
-                transactions[idx].instrument.folioMasked == key.first &&
-                    transactions[idx].instrument.isin?.uppercase() == key.second
+                val tx = transactions[idx]
+                canonicalAmcKey(tx.rawFields["amc"]) == key[0] &&
+                    tx.rawFields["mfIdentityHash"] == key[1] &&
+                    tx.instrument.folioMasked == key[2] &&
+                    tx.instrument.isin?.uppercase() == key[3] &&
+                    tx.rawFields["holderIdentityHash"] == key[4]
             }
             if (indices.size < 2) continue
             val subset = indices.map { transactions[it] }
@@ -3589,6 +3909,21 @@ object MutualFundCasParser : CasTextParser {
             transactions.addAll(insertAt, staged.transactions)
             skippedRows += staged.skippedRows
             warnings += staged.warnings
+            // Cross-block reversal pairs only surface in this
+            // merged re-emit; legs each block already produced
+            // must not double-count (occurrence-aware removal in
+            // Pipeline counts legs). Multiset-subtract the legs
+            // already collected, add only the excess.
+            val alreadyCollected = cancelledLegs
+                .groupingBy { it }.eachCount().toMutableMap()
+            for (leg in staged.cancelledLegs) {
+                val seen = alreadyCollected[leg] ?: 0
+                if (seen > 0) {
+                    alreadyCollected[leg] = seen - 1
+                } else {
+                    cancelledLegs += leg
+                }
+            }
         }
         // cas_pdf.py:1247-1253 period-opening warning (MFCentral).
         if (mergedHoldings.any {
@@ -3603,7 +3938,12 @@ object MutualFundCasParser : CasTextParser {
                 "or import an earlier CAMS/KFintech Detailed CAS for " +
                 "full cost basis."
         }
-        return ParseResult(
+        if (cancelledLegs.isNotEmpty()) {
+            warnings += "${cancelledLegs.size} cancelled leg(s) " +
+                "recorded for cross-statement matching; a stored " +
+                "copy will be shown for removal in review"
+        }
+        val result = ParseResult(
             source = detectedSource,
             transactions = transactions,
             holdings = mergedHoldings,
@@ -3612,7 +3952,12 @@ object MutualFundCasParser : CasTextParser {
             periodEnd = periodEnd,
             warnings = warnings,
             skippedRows = skippedRows,
+            cancelled = cancelledLegs.map { it.toModel() },
         )
+        // preview.py:191-240 refusal (out-of-range numbers,
+        // >300-char name/account fields) for MF CAS.
+        refuseOutOfRangeCas(result)
+        return result
     }
 
     private data class SummaryRow(
@@ -4276,7 +4621,8 @@ object DepositoryCasParser : CasTextParser {
                         sourceRow = lineNumber,
                         instrument = InstrumentRef(isin = isin, name = name),
                         type = type,
-                        rawType = tail.take(120).ifEmpty { null },
+                        rawType = maskFoliosInText(maskPansInText(tail))
+                            .take(120).ifEmpty { null },
                         tradeDate = date,
                         quantity = quantity,
                         price = price,
@@ -4291,7 +4637,7 @@ object DepositoryCasParser : CasTextParser {
                         panMasked = currentPanMasked,
                         confidence = if (type != null && quantity != null) 0.85 else 0.6,
                         warnings = rowWarnings,
-                        rawFields = sanitizeRawFields(
+                        rawFields = sanitizeCasRawFields(
                             buildMap {
                                 put("line", line)
                                 balance?.let { put("balance", it.toPlainString()) }
@@ -4311,7 +4657,7 @@ object DepositoryCasParser : CasTextParser {
                 ) {
                     skippedRows++
                     warnings += "Line $lineNumber: transaction row without " +
-                        "an ISIN not imported: ${maskPansInText(line).take(120)}"
+                            "an ISIN not imported"
                 } else if (section == Section.HOLDINGS) {
                     // Possible wrapped security name for the next ISIN row.
                     val words = line.split(Regex("""\s+"""))
@@ -4324,8 +4670,7 @@ object DepositoryCasParser : CasTextParser {
                     ) {
                         skippedRows++
                         warnings += "Line $lineNumber: holdings row without " +
-                            "an ISIN not imported: " +
-                            maskPansInText(line).take(120)
+                            "an ISIN not imported"
                     } else if (words >= 2 && nums.size < 2 &&
                         !upper.startsWith("TOTAL") &&
                         "PAGE" !in upper
@@ -4440,7 +4785,7 @@ object DepositoryCasParser : CasTextParser {
             if (quantity == null && value == null) {
                 skippedRows++
                 warnings += "Line $lineNumber: ISIN row with no quantity/" +
-                    "value not imported: ${maskPansInText(line).take(120)}"
+                            "value not imported"
                 continue
             }
             if (!isinCheckDigitValid(isin)) {
@@ -4471,7 +4816,7 @@ object DepositoryCasParser : CasTextParser {
                     else -> 0.6
                 },
                 warnings = rowWarnings,
-                rawFields = sanitizeRawFields(
+                rawFields = sanitizeCasRawFields(
                     mapOf(
                         "line" to rowLine,
                         // Summary print vs detailed holdings table:

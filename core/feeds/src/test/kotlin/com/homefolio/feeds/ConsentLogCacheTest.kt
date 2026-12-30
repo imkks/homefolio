@@ -14,23 +14,30 @@ class ConsentLogCacheTest {
     private val now: Instant = Instant.parse("2026-12-25T10:00:00Z")
 
     @Test
-    fun `no fetch before consent, yahoo opt-in even after consent`() {
+    fun `no fetch before consent, bulk and per-holding fallback on after grant`() {
         val fresh = FeedConsent()
         FeedSource.entries.forEach { assertFalse(fresh.canFetch(it), "$it before consent") }
 
         val granted = fresh.grant(now)
         assertTrue(granted.canFetch(FeedSource.AMFI_NAV))
-        assertFalse(granted.canFetch(FeedSource.MFAPI_HISTORY)) // per-scheme: explicit opt-in
+        // Per-holding fallback defaults ON under the grant (Chavanni
+        // lookups.py), disclosed in the consent dialog.
+        assertTrue(granted.canFetch(FeedSource.MFAPI_HISTORY))
         assertTrue(granted.canFetch(FeedSource.NSE_BHAVCOPY))
-        assertFalse(granted.canFetch(FeedSource.YAHOO_CHART)) // fallback: separate opt-in
+        assertTrue(granted.canFetch(FeedSource.BSE_BHAVCOPY))
+        assertTrue(granted.canFetch(FeedSource.YAHOO_CHART))
+        // NPS / equity metadata stay off by default.
+        assertFalse(granted.canFetch(FeedSource.NPS_NAV))
+        assertFalse(granted.canFetch(FeedSource.EQUITY_METADATA))
 
-        val yahooOn = granted.withToggle(FeedSource.YAHOO_CHART, true)
-        assertTrue(yahooOn.canFetch(FeedSource.YAHOO_CHART))
+        // ...and the user can switch the fallback off again.
+        val yahooOff = granted.withToggle(FeedSource.YAHOO_CHART, false)
+        assertFalse(yahooOff.canFetch(FeedSource.YAHOO_CHART))
 
         val amfiOff = granted.withToggle(FeedSource.AMFI_NAV, false)
         assertFalse(amfiOff.canFetch(FeedSource.AMFI_NAV))
 
-        val revoked = yahooOn.revoke(now)
+        val revoked = granted.revoke(now)
         FeedSource.entries.forEach { assertFalse(revoked.canFetch(it)) }
     }
 
@@ -38,6 +45,38 @@ class ConsentLogCacheTest {
     fun `toggling alone never grants consent`() {
         val toggled = FeedConsent().withToggle(FeedSource.AMFI_NAV, true)
         assertFalse(toggled.canFetch(FeedSource.AMFI_NAV))
+    }
+
+    @Test
+    fun `single switch grant enables defaults, not only that source`() {
+        // The consent trap: flipping AMFI on from NOT_ASKED used to
+        // write every other source off forever.
+        val granted = FeedConsent().grantEnabling(
+            now, mapOf(FeedSource.AMFI_NAV to true),
+        )
+        assertEquals(ConsentState.GRANTED, granted.state)
+        assertTrue(granted.canFetch(FeedSource.AMFI_NAV))
+        assertTrue(granted.canFetch(FeedSource.NSE_BHAVCOPY))
+        assertTrue(granted.canFetch(FeedSource.BSE_BHAVCOPY))
+        assertTrue(granted.canFetch(FeedSource.MFAPI_HISTORY))
+        assertTrue(granted.canFetch(FeedSource.YAHOO_CHART))
+        assertTrue(granted.canFetch(FeedSource.BENCHMARK_NIFTY50))
+        assertFalse(granted.canFetch(FeedSource.NPS_NAV))
+        assertFalse(granted.canFetch(FeedSource.EQUITY_METADATA))
+
+        // Naming NPS explicitly brings it on, defaults still apply.
+        val npsOn = FeedConsent().grantEnabling(
+            now, mapOf(FeedSource.NPS_NAV to true),
+        )
+        assertTrue(npsOn.canFetch(FeedSource.NPS_NAV))
+        assertTrue(npsOn.canFetch(FeedSource.AMFI_NAV))
+
+        // An explicit pre-grant off toggle is preserved.
+        val preserved = FeedConsent()
+            .withToggle(FeedSource.YAHOO_CHART, false)
+            .grantEnabling(now, mapOf(FeedSource.AMFI_NAV to true))
+        assertFalse(preserved.canFetch(FeedSource.YAHOO_CHART))
+        assertTrue(preserved.canFetch(FeedSource.MFAPI_HISTORY))
     }
 
     @Test

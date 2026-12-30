@@ -5,7 +5,6 @@ import org.junit.jupiter.api.assertThrows
 import java.time.Instant
 import java.time.LocalDate
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** Benchmark proxy fetch: consent gate, fixed identifier, validation. */
@@ -47,11 +46,9 @@ class BenchmarkTest {
     @Test
     fun `benchmark on by default after consent, fixed code only is sent and logged`() {
         // The scheme code is a public constant, identical for every user,
-        // so this source follows the bulk-file default — unlike per-holding
-        // mfapi lookups, which stay opt-in.
+        // so this source follows the bulk-file default.
         val consent = FeedConsent().grant(now)
         assertTrue(consent.canFetch(FeedSource.BENCHMARK_NIFTY50))
-        assertFalse(consent.canFetch(FeedSource.MFAPI_HISTORY))
 
         val fetcher = FakeFetcher(body(120716, "UTI Nifty 50 Index Fund - Direct Plan - Growth"))
         val log = RequestLog()

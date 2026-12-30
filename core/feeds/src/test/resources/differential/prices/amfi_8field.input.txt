@@ -1,0 +1,28 @@
+Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date
+
+Open Ended Schemes(Equity Scheme - Large Cap Fund)
+
+Alpha Mutual Fund
+100001;INFALPA01011;-;Alpha Large Cap Fund;Direct Plan;Growth Option;123.4567;24-Dec-2026
+100002;-;INFALPA01029;Alpha Large Cap Fund;Direct Plan;IDCW Option;45.6789;24-Dec-2026
+100003;INFALPA01037;-;Alpha Large Cap Fund;Regular Plan;Growth Option;120.0000;24-Dec-2026
+100004;INFALPA01045;-;Alpha Missing Nav Fund;Direct Plan;Growth Option;-;24-Dec-2026
+100005;INFALPA01052;-;Alpha Na Nav Fund;Direct Plan;Growth Option;N.A.;24-Dec-2026
+100006;INFALPA01060;-;Alpha Zero Nav Fund;Direct Plan;Growth Option;0.0000;24-Dec-2026
+100007;-;-;Alpha No Isin Fund;Direct Plan;Growth Option;10.5000;24-Dec-2026
+100008;INFALPA01078;-;Alpha Grouped Nav Fund;Direct Plan;Growth Option;1,234.5678;24-Dec-2026
+100009;INFALPA01086;-;Alpha Exponent Nav Fund;Direct Plan;Growth Option;1.25E2;24-Dec-2026
+100010;INFALPA01094;-;Alpha Long Decimal Fund;Direct Plan;Growth Option;10.123456789;24-Dec-2026
+100011;INFALPA01102;-;Alpha Future Nav Fund;Direct Plan;Growth Option;99.9900;04-Jan-2099
+
+Open Ended Schemes(Debt Scheme - Money Market Fund)
+
+Alpha Mutual Fund
+100012;INFALPA01110;-;Alpha Stale Fund;;;14.9782;24-Apr-2020
+
+Open Ended Schemes(Debt Scheme - Liquid Fund)
+
+Beta Mutual Fund
+200001;INFBETA01011;-;Beta Liquid Fund;Direct Plan;Growth Option;376.4321;23-Dec-2026
+OpAlpha Mutual Fund
+100013;INFALPA01128;-;Alpha After Damaged House Fund;Direct Plan;Growth Option;55.5500;24-Dec-2026

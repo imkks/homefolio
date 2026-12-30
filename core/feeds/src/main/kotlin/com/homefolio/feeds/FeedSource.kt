@@ -15,8 +15,11 @@ enum class FeedSource(
     val displayName: String,
     val host: String,
     val identifiersSent: String,
-    /** Default toggle once the user grants overall consent. Yahoo is a
-     *  fallback on an undocumented endpoint, so it stays opt-in separately. */
+    /** Default toggle once the user grants overall consent. Per-holding
+     *  mfapi/Yahoo lookups default ON under that grant (Chavanni
+     *  lookups.py: per_holding_lookups_enabled defaults true, user may
+     *  turn them off); they only run for a held instrument the bulk
+     *  files did not price. NPS/equity-metadata stay off (see below). */
     val enabledByDefaultAfterConsent: Boolean,
 ) {
     AMFI_NAV(
@@ -29,8 +32,9 @@ enum class FeedSource(
         displayName = "mfapi.in NAV history",
         host = "api.mfapi.in",
         identifiersSent = "mutual fund scheme codes only",
-        // Per-scheme lookup: explicit opt-in only. Bulk files are the default.
-        enabledByDefaultAfterConsent = false,
+        // Per-scheme fallback, on under the overall grant (disclosed in
+        // the consent dialog); Privacy centre can switch it off.
+        enabledByDefaultAfterConsent = true,
     ),
     NSE_BHAVCOPY(
         displayName = "NSE end-of-day bhavcopy",
@@ -42,7 +46,9 @@ enum class FeedSource(
         displayName = "Yahoo Finance chart (fallback)",
         host = "query1.finance.yahoo.com",
         identifiersSent = "stock symbols only (e.g. RELIANCE.NS)",
-        enabledByDefaultAfterConsent = false,
+        // Per-symbol fallback, on under the overall grant (disclosed in
+        // the consent dialog); Privacy centre can switch it off.
+        enabledByDefaultAfterConsent = true,
     ),
     BENCHMARK_NIFTY50(
         displayName = "Nifty 50 benchmark (index fund NAV history)",
@@ -68,7 +74,7 @@ enum class FeedSource(
         identifiersSent = "none — one bulk file with every NPS scheme's NAV; nothing about you is in the request",
         // Off by default even after consent: Protean's terms do not
         // clearly permit automatic fetching (see NpsNav.kt). Explicit
-        // opt-in only, like the per-holding lookups.
+        // Explicit opt-in only, unlike the per-holding lookups.
         enabledByDefaultAfterConsent = false,
     ),
     EQUITY_METADATA(
@@ -78,6 +84,30 @@ enum class FeedSource(
         // Bulk file, but the app does not fetch it yet (no sector/cap
         // persistence). Off by default so a future fetch never runs
         // under consent granted before this source was disclosed.
+        enabledByDefaultAfterConsent = false,
+    ),
+    FUND_COSTS(
+        displayName = "Mutual fund expense ratios (TigZig)",
+        host = "api.tigzig.com",
+        identifiersSent = "none — one bulk file with every scheme's ratios; nothing about you is in the request",
+        // Off by default: TigZig licence/terms unknown and no app
+        // persistence yet (see FundCosts.kt hesitation).
+        enabledByDefaultAfterConsent = false,
+    ),
+    SBI_FX(
+        displayName = "SBI USD exchange rates (public archive)",
+        host = "raw.githubusercontent.com",
+        identifiersSent = "none — one bulk file with every day's USD rate; nothing about you is in the request",
+        // Off by default: no foreign vertical/persistence yet, and a
+        // new host must not run under earlier consent.
+        enabledByDefaultAfterConsent = false,
+    ),
+    NSE_CORPORATE_ACTIONS(
+        displayName = "NSE corporate-action announcements (PR file)",
+        host = "nsearchives.nseindia.com",
+        identifiersSent = "none — one bulk file with every announcement; nothing about you is in the request",
+        // Off by default: feed tables/proposer not wired in the app
+        // yet; explicit opt-in only until that lands.
         enabledByDefaultAfterConsent = false,
     ),
 }
@@ -102,6 +132,57 @@ data class FeedConsent(
 
     fun grant(now: Instant): FeedConsent =
         copy(state = ConsentState.GRANTED, decidedAt = now)
+
+    /**
+     * Grant via one Privacy switch: the named [overrides] come on AND
+     * every source default applies to the rest — a single switch must
+     * not write every other source off (the old consent trap, where
+     * AMFI-on silently disabled NSE/BSE/mfapi/Yahoo forever). Explicit
+     * toggles recorded before the grant are preserved; [overrides] win
+     * over both. Sources whose default is off (NPS, equity metadata)
+     * stay off unless named in [overrides].
+     */
+    fun grantEnabling(
+        now: Instant,
+        overrides: Map<FeedSource, Boolean>,
+    ): FeedConsent = copy(
+        state = ConsentState.GRANTED,
+        decidedAt = now,
+        toggles = FeedSource.entries.associateWith {
+            it.enabledByDefaultAfterConsent
+        } + toggles + overrides,
+    )
+
+    /**
+     * Legacy consent-trap signature: GRANTED, exactly one source on,
+     * and every other default-on source explicitly switched off. The
+     * old single-switch grant wrote that pattern (named source on,
+     * all others off), silently disabling the rest forever. A user
+     * who deliberately switched sources off one by one can produce
+     * the same pattern, which is why repair runs only once ever
+     * (persisted flag) and is disclosed, never repeated.
+     */
+    fun hasLegacyConsentTrapSignature(): Boolean {
+        if (state != ConsentState.GRANTED) return false
+        val defaultOn = FeedSource.entries.filter {
+            it.enabledByDefaultAfterConsent
+        }
+        // Every default-on source must carry an explicit toggle: a
+        // missing row means the default applies, so nothing is trapped.
+        if (defaultOn.any { it !in toggles }) return false
+        return FeedSource.entries.count { toggles[it] == true } == 1
+    }
+
+    /**
+     * Repair the trap: default-on sources back on, default-off
+     * sources (NPS, equity metadata) left exactly as they are.
+     * Consent state and decided-at are untouched.
+     */
+    fun repairedLegacyConsentTrap(): FeedConsent = copy(
+        toggles = toggles + FeedSource.entries
+            .filter { it.enabledByDefaultAfterConsent }
+            .associateWith { true },
+    )
 
     /** Toggling a source never implies consent; [canFetch] still gates. */
     fun withToggle(source: FeedSource, enabled: Boolean): FeedConsent =

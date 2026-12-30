@@ -2082,10 +2082,15 @@ object CdslCasParser {
                 val qty = bnd.numBonds?.abs()
                 if (qty == null || qty.signum() <= 0) { zeroQtyRows++; continue }
                 val value = bnd.value?.abs()
-                // Printed market price only; never value/qty.
+                // cas_pdf.py _parse_demat_cas bonds: px = abs(market
+                // price) or value/qty when qty > 0.
                 val price = bnd.marketPrice?.abs()?.takeIf { it.signum() > 0 }
+                    ?: value?.divide(qty, 10, RoundingMode.HALF_UP)
+                        ?.takeIf { it.signum() > 0 }
                 val nameUpper = bnd.name.orEmpty().uppercase()
-                val isSgb = bnd.isin.startsWith("IN0020") ||
+                // tranche_for_isin table, not the IN0020 prefix every
+                // G-Sec shares (is_mislabelled_gold_bond).
+                val isSgb = bnd.isin.uppercase() in SGB_TRANCHE_ISINS ||
                     "SGB" in nameUpper || "SOVEREIGN GOLD" in nameUpper
                 anyOpening = true
                 holdings += ParsedHolding(

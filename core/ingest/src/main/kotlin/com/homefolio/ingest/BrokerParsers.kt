@@ -42,15 +42,73 @@ private class RowReader(
             .map { headers[it] to row.fields.getOrNull(it)?.trim()?.ifEmpty { null } }
 }
 
-private fun derivedAmount(quantity: BigDecimal?, price: BigDecimal?): BigDecimal? =
+private fun derivedAmount(quantity: BigDecimal?, price: BigDecimal?): BigDecimal? {
+    if (quantity == null || price == null) return null
     // Chavanni quantizes qty x price to paise (zerodha.py:770,
-    // mapped.py:1674; Decimal default rounding is half-even).
-    if (quantity != null && price != null) {
-        quantity.multiply(price)
-            .setScale(2, java.math.RoundingMode.HALF_EVEN)
-    } else {
-        null
+    // mapped.py:1674; Decimal default rounding is half-even) and
+    // bounds the derived amount (check_event_decimal_bounds via
+    // mapped.py:1829-1831): two in-bound inputs can still multiply
+    // past 15 integer digits. The bound is checked before
+    // setScale: quantizing a 1E+999999 product would expand it.
+    val product = quantity.multiply(price)
+    if (product.precision() - product.scale() > 15) return null
+    return product.setScale(2, java.math.RoundingMode.HALF_EVEN)
+        .takeUnless(::derivedDecimalOutOfRange)
+}
+
+/**
+ * Derived amount for storage: null plus a warning when qty x price
+ * escapes the 15/8 bounds, never a stored out-of-range amount.
+ */
+private fun boundedDerivedAmount(
+    quantity: BigDecimal?,
+    price: BigDecimal?,
+    warnings: MutableList<String>,
+): BigDecimal? {
+    val derived = derivedAmount(quantity, price)
+    if (derived == null && quantity != null && price != null) {
+        warnings += "Amount derived from quantity x price is out of " +
+            "range (at most 15 digits before the decimal point and " +
+            "8 decimal places); amount left unknown - verify in review"
     }
+    return derived
+}
+
+/**
+ * Derived price (amount / quantity, or holdings value / quantity)
+ * bounded oracle-style (mapped.py:1808-1815 check_event_decimal_bounds
+ * on the 8dp quotient). Null plus a warning when out of range; the
+ * magnitude pre-check keeps a huge-exponent quotient from being
+ * expanded by divide before it can be refused. A quotient that
+ * rounds to zero is returned as zero for the caller to judge.
+ */
+private fun boundedDerivedPrice(
+    amount: BigDecimal,
+    quantity: BigDecimal,
+    scale: Int,
+    warnings: MutableList<String>,
+    amountLabel: String = "amount",
+): BigDecimal? {
+    // amount in [10^(a-1), 10^a), quantity in [10^(q-1), 10^q), so
+    // the quotient is >= 10^(a-q-1): a-q >= 16 proves >15 integer
+    // digits without dividing. Otherwise the quotient has at most
+    // 16 integer digits and divide stays small.
+    val a = amount.precision() - amount.scale()
+    val q = quantity.precision() - quantity.scale()
+    val derived = if (amount.signum() != 0 && a - q >= 16) {
+        null
+    } else {
+        amount.abs().divide(
+            quantity.abs(), scale, java.math.RoundingMode.HALF_UP,
+        ).takeUnless(::derivedDecimalOutOfRange)
+    }
+    if (derived == null) {
+        warnings += "Price derived from $amountLabel / quantity is out of " +
+            "range (at most 15 digits before the decimal point and " +
+            "8 decimal places); price left unknown - verify in review"
+    }
+    return derived
+}
 
 /** In a mutual-fund context BUY/SELL wording means purchase/redemption. */
 private fun mfType(type: TxType?): TxType? = when (type) {
@@ -154,8 +212,12 @@ private fun amountMismatchWarning(
     quantity: BigDecimal?,
     price: BigDecimal?,
 ): String? {
-    val derived = derivedAmount(quantity, price) ?: return null
-    if (stated == null) return null
+    if (stated == null || quantity == null || price == null) return null
+    // An out-of-range product is not stored (derivedAmount), but it
+    // still contradicts a stated amount: compare unquantized rather
+    // than letting the bound suppress the mismatch warning.
+    val derived = derivedAmount(quantity, price)
+        ?: quantity.multiply(price)
     val tolerance = maxOf(BigDecimal("2.00"), stated.abs().multiply(BigDecimal("0.005")))
     if (stated.subtract(derived).abs() <= tolerance) return null
     // Name the likely column confusion instead of a generic mismatch.
@@ -204,7 +266,11 @@ private fun applySignConvention(
         // A negative dividend/interest/charge is a clawback or refund,
         // not income/a charge at the positive magnitude: unclassify it
         // so review decides instead of the mapper importing it as-is.
-        val unclassified = if (type in setOf(TxType.DIVIDEND, TxType.INTEREST, TxType.CHARGE)) {
+        val unclassified = if (type in setOf(
+                TxType.DIVIDEND, TxType.DIVIDEND_REINVEST,
+                TxType.INTEREST, TxType.CHARGE,
+            )
+        ) {
             null
         } else {
             type
@@ -270,7 +336,33 @@ private fun resolveAmounts(
         }
         Triple(quantity, price, statedAmount)
     }
-    else -> Triple(quantity, price, statedAmount ?: derivedAmount(quantity, price))
+    else -> {
+        // mapped.py _evaluate: amount stated, no price column/value
+        // (Groww recipe has none) -> price = amount / quantity at
+        // 8dp ROUND_HALF_UP; a price that rounds to zero while the
+        // amount is positive is an error there, a warned unknown here.
+        var resolvedPrice = price
+        if (resolvedPrice == null && statedAmount != null &&
+            quantity != null && quantity.signum() > 0
+        ) {
+            val derived = boundedDerivedPrice(
+                statedAmount, quantity, 8, warnings,
+            )
+            if (derived != null && derived.signum() == 0 &&
+                statedAmount.signum() != 0
+            ) {
+                warnings += "Price derived from amount / quantity rounds " +
+                    "to zero; price left unknown - verify in review"
+            } else if (derived != null) {
+                resolvedPrice = derived
+                warnings += "Price derived from amount / quantity"
+            }
+        }
+        Triple(
+            quantity, resolvedPrice,
+            statedAmount ?: boundedDerivedAmount(quantity, price, warnings),
+        )
+    }
 }
 
 /**
@@ -591,7 +683,8 @@ private val UPSTOX_RECIPE = BrokerRecipe(
 // before_charges :15; words Buy/Sell :17-19). Total Charges maps to
 // fees and STT/CTT to stt, kept separate; GST/Brokerage/Misc. are
 // recipe "ignore" and are read here only to reconcile Total Charges
-// (see kotakCharges) before STT is added.
+// (see kotakCharges). Oracle event fees = fees_total alone
+// (mapped.py:1897); STT is detail["stt"] only, never added to fees.
 private val KOTAK_NEO_RECIPE = BrokerRecipe(
     id = "kotak_neo_transaction_statement",
     columns = listOf(
@@ -740,13 +833,21 @@ private fun chargesSummed(reader: RowReader, warnings: MutableList<String>): Big
  * accounts in intra-file dedup and rawFields without storing the raw
  * client/folio reference.
  */
-private fun accountHash(kind: String, institution: String, raw: String?): String? {
+internal fun accountHash(kind: String, institution: String, raw: String?): String? {
     val external = raw?.trim()?.uppercase()?.ifEmpty { null } ?: return null
     val payload = "$kind:$institution:$external"
     return MessageDigest.getInstance("SHA-256")
         .digest(payload.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }.take(32)
 }
+
+/**
+ * Hash of the FULL Zerodha client id, taken before masking.
+ * ABC1234 and XYZ1234 mask identically (XXX1234) but hash
+ * differently, so dedup/account matching keeps them apart.
+ */
+internal fun zerodhaAccountHash(rawClientId: String?): String? =
+    accountHash("demat", "Zerodha", rawClientId)
 
 private fun withAccountHash(
     rawFields: Map<String, String>,
@@ -755,278 +856,904 @@ private fun withAccountHash(
     if (hash == null) rawFields else rawFields + ("account_hash" to hash)
 
 /**
- * Intra-file trade-id dedup, Zerodha only, from Chavanni
- * (`parsers/zerodha.py:767-778,895-896`): the key is
- * (exchange, event_type, instrument, trade_date, trade_id) and a
- * repeat is dropped even when quantity/price differ — the first
- * listing wins, there is no corrected-copy exception. Account
- * hash is added to the key (Homefolio files can carry two
- * client ids; Chavanni's account is file-level) so the same
- * trade id in two accounts stays two trades. The mapped/recipe
- * readers (Groww/Kuvera/Upstox) do NOT dedup by transaction_id:
- * repeats get occurrence indexes (`parsers/mapped.py:1713-1722`),
- * so those parsers must not use this class. Only a true trade_id
- * dedups; order_id partial fills stay.
+ * Zerodha tradebook header machinery, transliterated from Chavanni
+ * `parsers/zerodha.py:110-209` (_norm_header, HEADER_ALIASES,
+ * _canonical_headers, _is_tradebook_header) and `:929-966`
+ * (_is_tradebook_csv_head). Header matching is on the underscore
+ * normal form, NOT Homefolio's punctuation-stripping normalizeHeader:
+ * "Avg. Price" -> avg_price -> price, "Buy/Sell" -> buy_sell ->
+ * trade_type, "Qty." -> qty -> quantity.
  */
-private class TradeIdDedup {
-    private val seen = mutableMapOf<String, ParsedTransaction>()
-    var dropped = 0
-        private set
-    var droppedDiffering = 0
-        private set
+internal fun zerodhaNormHeader(cell: String): String =
+    Regex("""[^a-z0-9]+""").replace(cell.trim().lowercase(), "_").trim('_')
 
-    /** True when [tx] repeats a seen trade_id key and must be skipped. */
-    fun isDuplicate(
-        tx: ParsedTransaction,
-        accountHash: String?,
-        exchange: String?,
-    ): Boolean {
-        val externalId = tx.externalId?.trim()?.uppercase()?.ifEmpty { null }
-            ?: return false
-        val key = listOf(
-            accountHash ?: tx.accountMasked ?: tx.instrument.folioMasked ?: "",
-            exchange?.trim()?.uppercase().orEmpty(),
-            tx.type?.name ?: "",
-            tx.instrument.identityKey() ?: "", tx.tradeDate?.toString() ?: "",
-            externalId,
-        ).joinToString("|")
-        val prior = seen[key]
-        if (prior == null) {
-            seen[key] = tx
-            return false
+internal val ZERODHA_HEADER_ALIASES: Map<String, String> = mapOf(
+    "symbol" to "symbol",
+    "scrip" to "symbol",
+    "scrip_name" to "symbol",
+    "trading_symbol" to "symbol",
+    "tradingsymbol" to "symbol",
+    "stock_symbol" to "symbol",
+    "scheme_name" to "symbol",
+    "fund_name" to "symbol",
+    "security" to "symbol",
+    "instrument" to "symbol",
+    "trade_date" to "trade_date",
+    "date" to "trade_date",
+    "execution_date" to "trade_date",
+    "txn_date" to "trade_date",
+    "transaction_date" to "trade_date",
+    "order_date" to "trade_date",
+    "order_execution_time" to "order_execution_time",
+    "execution_time" to "order_execution_time",
+    "trade_time" to "order_execution_time",
+    "order_time" to "order_execution_time",
+    "trade_type" to "trade_type",
+    "type" to "trade_type",
+    "buy_sell" to "trade_type",
+    "transaction_type" to "trade_type",
+    "txn_type" to "trade_type",
+    "action" to "trade_type",
+    "side" to "trade_type",
+    "quantity" to "quantity",
+    "qty" to "quantity",
+    "units" to "quantity",
+    "trade_qty" to "quantity",
+    "traded_qty" to "quantity",
+    "price" to "price",
+    "trade_price" to "price",
+    "avg_price" to "price",
+    "average_price" to "price",
+    "rate" to "price",
+    "nav" to "price",
+    "execution_price" to "price",
+    "isin" to "isin",
+    "isin_code" to "isin",
+    "exchange" to "exchange",
+    "exch" to "exchange",
+    "segment" to "segment",
+    "market_segment" to "segment",
+    "series" to "series",
+    "trade_id" to "trade_id",
+    "trade_no" to "trade_id",
+    "trade_number" to "trade_id",
+    "order_id" to "order_id",
+    "order_no" to "order_id",
+    "order_number" to "order_id",
+)
+
+private val ZERODHA_KNOWN_COLUMNS: Set<String> =
+    ZERODHA_HEADER_ALIASES.values.toSet() + "auction"
+
+/**
+ * zerodha.py:182-195 `_canonical_headers`: first column wins when a
+ * duplicate alias appears later in the sheet (the later column is
+ * blanked), regardless of alias priority.
+ */
+internal fun zerodhaCanonicalHeaders(cells: List<String>): List<String> {
+    val seen = mutableSetOf<String>()
+    return cells.map { cell ->
+        val norm = zerodhaNormHeader(cell)
+        val canon = ZERODHA_HEADER_ALIASES[norm] ?: norm
+        when {
+            canon.isNotEmpty() && canon in seen -> ""
+            else -> {
+                if (canon.isNotEmpty()) seen += canon
+                canon
+            }
         }
-        dropped++
-        fun same(a: BigDecimal?, b: BigDecimal?): Boolean =
-            if (a == null || b == null) a == null && b == null
-            else a.compareTo(b) == 0
-        if (!same(prior.quantity, tx.quantity) ||
-            !same(prior.price, tx.price) || !same(prior.amount, tx.amount)
-        ) {
-            droppedDiffering++
+    }
+}
+
+/** zerodha.py:198-203 `_is_tradebook_header`. */
+internal fun zerodhaIsTradebookHeader(canon: List<String>): Boolean {
+    val cols = canon.filter { it.isNotEmpty() }.toSet()
+    return cols.containsAll(setOf("symbol", "trade_type", "quantity", "price")) &&
+        cols.any { it == "trade_date" || it == "order_execution_time" }
+}
+
+/** zerodha.py:929-942 `_is_tradebook_csv_head` over a lower-cased joined row. */
+internal fun zerodhaIsTradebookCsvHead(head: String): Boolean =
+    ("symbol" in head || "trading symbol" in head || "scrip" in head) &&
+        ("trade_date" in head || "trade date" in head || "trade-date" in head ||
+            "order_execution_time" in head || "execution time" in head) &&
+        ("trade_type" in head || "trade type" in head || "buy/sell" in head) &&
+        ("quantity" in head || "qty" in head) &&
+        "price" in head
+
+private val ZERODHA_CLIENT_ID_FOR_RE = Regex(
+    """(?i)tradebook\s+(?:for|of)\s+((?=[A-Z0-9]*\d)[A-Z]{2,3}[A-Z0-9]{3,5})\b""",
+)
+private val ZERODHA_CLIENT_ID_TOKEN_RE = Regex(
+    """\b((?=[A-Z0-9]*\d)[A-Z]{2,3}[A-Z0-9]{3,5})\b""",
+)
+
+/** zerodha.py:206-223 `_detect_client_id_in_cells` (raw id, upper-cased). */
+internal fun zerodhaDetectClientIdInCells(cells: List<String>): String? {
+    val nonEmpty = cells.map { it.trim() }.filter { it.isNotEmpty() }
+    ZERODHA_CLIENT_ID_FOR_RE.find(nonEmpty.joinToString(" "))
+        ?.let { return it.groupValues[1].uppercase() }
+    for ((idx, cellText) in nonEmpty.withIndex()) {
+        val lower = cellText.lowercase()
+        if ("client id" in lower || "user id" in lower) {
+            ZERODHA_CLIENT_ID_TOKEN_RE.find(cellText)
+                ?.let { return it.groupValues[1].uppercase() }
+            if (idx + 1 < nonEmpty.size) {
+                ZERODHA_CLIENT_ID_TOKEN_RE.find(nonEmpty[idx + 1])
+                    ?.let { return it.groupValues[1].uppercase() }
+            }
         }
-        return true
+    }
+    return null
+}
+
+/**
+ * zerodha.py:402-414 holdings / Tax P&L guidance, over the set of
+ * normalised heading tokens seen above/instead of a tradebook header.
+ */
+internal fun zerodhaHoldingsOrPnlGuidance(tokens: Set<String>): String? = when {
+    tokens.any { it in setOf("quantity_available", "average_price", "unrealized_p_l") } ||
+        ("present_value" in tokens && "unrealized_p_l_pct" in tokens) ->
+        "This file looks like a Zerodha Holdings snapshot rather than a Tradebook. " +
+            "Please export your Tradebook from Zerodha Console → Reports → Tradebook (CSV or XLSX)."
+    ("entry_date" in tokens && "exit_date" in tokens) ||
+        ("buy_value" in tokens && "sell_value" in tokens) ->
+        "This file looks like a Zerodha Tax P&L / P&L report rather than a Tradebook. " +
+            "Please export your Tradebook from Zerodha Console → Reports → Tradebook (CSV or XLSX)."
+    else -> null
+}
+
+/**
+ * csv_guard.py:299-308 `cell_decimal`: commas ignored, plain number
+ * only. Currency symbols, parentheses, units suffixes and null
+ * tokens are NOT numbers here; the row is malformed, as in Chavanni.
+ */
+private fun zerodhaCellDecimal(raw: String?): BigDecimal? {
+    val text = raw?.replace(",", "")?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    // Python Decimal allows underscores only between digits.
+    if ('_' in text && !Regex("""[+-]?(\d(_?\d)*)?(\.\d(_?\d)*)?([eE][+-]?\d(_?\d)*)?""")
+            .matches(text)
+    ) {
+        return null
+    }
+    return try {
+        BigDecimal(text.replace("_", ""))
+    } catch (e: NumberFormatException) {
+        null
     }
 }
 
 /**
- * Chronological order, BUY before SELL at the same timestamp, from
- * Chavanni Zerodha staged sort (`parsers/zerodha.py:822-843`:
- * date, execution time, BUY-first, file order). Zerodha only:
- * the mapped/recipe readers preserve file order
- * (`parsers/mapped.py:1713-1740` appends in row order), so
- * Groww/Kuvera/Upstox/Generic must not sort. Undated rows stay
- * last in file order. Execution time is read back from the raw
- * execution/trade-time field when the export carries one.
+ * zerodha.py:71-96 `_parse_date`, transliterated: mixed-separator
+ * ISO-like first ten chars, then %Y-%m-%d / %d-%m-%Y / %d/%m/%Y /
+ * %Y/%m/%d / %d-%b-%Y over the first 11 chars, then ISO basic/week
+ * forms. No two-digit years, no Excel serials, no other formats.
+ * Returns (date, before1900); a before-1900 date is a hard refusal
+ * in the caller, an unparseable one a malformed-row skip.
  */
-private fun sortBrokerTransactions(
-    transactions: List<ParsedTransaction>,
-): List<ParsedTransaction> {
-    fun execTime(tx: ParsedTransaction): String =
-        tx.rawFields.entries.firstOrNull { (key, _) ->
-            normalizeHeader(key) in setOf(
-                "orderexecutiontime", "executiondateandtime", "tradetime",
-                "executiontime", "ordertime",
-            )
-        }?.value.orEmpty()
-    fun buyFirst(tx: ParsedTransaction): Int = when (tx.type) {
-        TxType.BUY, TxType.PURCHASE, TxType.SWITCH_IN, TxType.TRANSFER_IN -> 0
-        else -> 1
+private fun zerodhaParseDate(raw: String?): Pair<java.time.LocalDate?, Boolean> {
+    val s = raw?.trim().orEmpty()
+    if (s.isEmpty()) return null to false
+    var parsed: java.time.LocalDate? = null
+    if (s.length >= 10 && s[4] in "-/" && s[7] in "-/") {
+        parsed = try {
+            java.time.LocalDate.parse(s.substring(0, 10).replace('/', '-'))
+        } catch (e: RuntimeException) {
+            null
+        }
     }
-    return transactions.withIndex()
-        .sortedWith(
-            compareBy<IndexedValue<ParsedTransaction>>(
-                { it.value.tradeDate ?: java.time.LocalDate.MAX },
-                { execTime(it.value) },
-                { buyFirst(it.value) },
-                { it.index },
-            ),
-        ).map { it.value }
+    if (parsed == null) {
+        val candidate = s.take(11).trim()
+        // Python %Y is four digits and %b three letters; Java's
+        // uuuu/MMM would also read "24" and "April", so the shape
+        // is pinned before parsing.
+        for ((shape, pattern) in listOf(
+            Regex("""\d{4}-\d{1,2}-\d{1,2}""") to "uuuu-M-d",
+            Regex("""\d{1,2}-\d{1,2}-\d{4}""") to "d-M-uuuu",
+            Regex("""\d{1,2}/\d{1,2}/\d{4}""") to "d/M/uuuu",
+            Regex("""\d{4}/\d{1,2}/\d{1,2}""") to "uuuu/M/d",
+            Regex("""\d{1,2}-[A-Za-z]{3}-\d{4}""") to "d-MMM-uuuu",
+        )) {
+            if (!shape.matches(candidate)) continue
+            parsed = try {
+                java.time.LocalDate.parse(
+                    candidate,
+                    java.time.format.DateTimeFormatter.ofPattern(
+                        pattern, java.util.Locale.ENGLISH,
+                    ).withResolverStyle(java.time.format.ResolverStyle.STRICT),
+                )
+            } catch (e: RuntimeException) {
+                null
+            }
+            if (parsed != null) break
+        }
+    }
+    if (parsed == null) {
+        val head = s.take(10)
+        parsed = when {
+            Regex("""\d{8}""").matches(head) -> try {
+                java.time.LocalDate.of(
+                    head.substring(0, 4).toInt(),
+                    head.substring(4, 6).toInt(),
+                    head.substring(6, 8).toInt(),
+                )
+            } catch (e: RuntimeException) {
+                null
+            }
+            else -> Regex("""(\d{4})-W(\d{2})-(\d)""").matchEntire(head)?.let { m ->
+                try {
+                    java.time.LocalDate.of(m.groupValues[1].toInt(), 1, 4)
+                        .with(java.time.temporal.WeekFields.ISO.weekOfWeekBasedYear(), m.groupValues[2].toLong())
+                        .with(java.time.temporal.WeekFields.ISO.dayOfWeek(), m.groupValues[3].toLong())
+                } catch (e: RuntimeException) {
+                    null
+                }
+            }
+        }
+    }
+    if (parsed == null) return null to false
+    return parsed to (parsed < java.time.LocalDate.of(1900, 1, 1))
 }
 
-/** Zerodha Console tradebook (equity/F&O). See README for assumed columns. */
+/** disclosure_rows.py:79-91 `valid_isin` (kind decision only). */
+private fun zerodhaValidIsin(isin: String?): String? {
+    val code = isin?.trim()?.uppercase().orEmpty()
+    if (!Regex("""[A-Z]{2}[A-Z0-9]{9}[0-9]""").matches(code)) return null
+    if (!code.startsWith("IN") && !isinCheckDigitValid(code)) return null
+    return code
+}
+
+private val ZERODHA_KNOWN_ETF_TICKERS = setOf(
+    "MON100", "MOM100", "MAFANG", "MASPTOP50", "MOM50", "MOVALUE",
+    "MOGSEC", "MONQ50", "MONIFTY500", "MOSMALL250", "MOMOMENTUM",
+    "MODEFENCE", "ICICIB22", "HDFCNIFTY", "HDFCSENSEX", "HDFCNIFBAN",
+    "HDFCNIF100", "HDFCNEXT50", "HDFCMID150", "HDFCSML250", "HDFCGOLD",
+    "HDFCSILVER", "HDFCLIQUID", "UTINEXT50", "EBANK", "EGOLD",
+    "ESILVER", "BHARAT22", "GOLDSHARE", "QGOLDHALF", "QNIFTY",
+    "BSLNIFTY", "AXISNIFTY", "AXISGOLD", "AXISILVER", "KOTAKNIFTY",
+    "KOTAKGOLD", "KOTAKNV20", "KOTAKPSUBK", "KOTAKIT", "KOTAKALPHA",
+    "KOTAKMNC", "KOTAKLOVOL", "KOTAKSILV", "TATSILV", "TATAGOLD",
+    "LIQUIDADD", "LIQUIDPLUS", "LIQUID1", "LIQUIDCASE", "GOLDCASE",
+    "SILVERCASE", "TOP100CASE", "MID150CASE", "NIFTYCASE", "LICNMID100",
+    "MANXT50", "MAHKTECH", "EVINDIA", "NIFTY50ADD", "SENSEXADD",
+    "MIDQ50ADD", "NIFTYQLITY", "NV20", "NIFTY1", "BANKNIFTY1",
+    "MAKEINDIA",
+)
+
+/**
+ * ledger/models.py:245-291 `is_etf_instrument` as the Zerodha
+ * parser calls it (name = ticker = symbol, no category): FoF words
+ * veto, an INF ISIN under the equity check is a fund unit, ETF/BEES
+ * words and known/suffixed tickers decide. SGB tranche ISINs are
+ * judged in [zerodhaInstrumentKind] before this equity hint.
+ */
+private fun zerodhaIsEtf(checkKind: String, symbol: String, isin: String?): Boolean {
+    if (Regex("""(?i)\b(?:fof|fund\s+of\s+funds?|fund-of-funds?|feeder)\b""")
+            .containsMatchIn(symbol)
+    ) {
+        return false
+    }
+    if (checkKind == "equity" && isin?.startsWith("INF") == true) return true
+    if (Regex("""(?i)\b(?:etfs?|exchange\s+traded)\b""").containsMatchIn(symbol)) {
+        return true
+    }
+    if (Regex("""(?i)(?:\bbees\b|[a-z0-9]bees\b)""").containsMatchIn(symbol)) {
+        return true
+    }
+    val ticker = symbol.trim().uppercase()
+        .replace(Regex("""(?:-EQ|-BE|\.NS|\.BO)$"""), "")
+    return ticker in ZERODHA_KNOWN_ETF_TICKERS ||
+        ticker.endsWith("BEES") || ticker.endsWith("ETF") ||
+        ticker.endsWith("IETF") || ticker.startsWith("SETF") ||
+        ticker.startsWith("NETF") || ticker.startsWith("EBBETF")
+}
+
+/**
+ * SGB tranche ISINs (Chavanni `sgb_tranches.csv` @82c60bf,
+ * `sgb.py tranche_for_isin`). A tranche ISIN is a sovereign gold
+ * bond whatever the symbol column calls it; without the table a
+ * non-SGB-prefixed symbol fell through to the equity hint.
+ */
+internal val SGB_TRANCHE_ISINS = setOf(
+    "IN0020150085", "IN0020150101", "IN0020150119", "IN0020160027",
+    "IN0020160043", "IN0020160076", "IN0020160126", "IN0020170018",
+    "IN0020170034", "IN0020170059", "IN0020170067", "IN0020170075",
+    "IN0020170083", "IN0020170091", "IN0020170109", "IN0020170117",
+    "IN0020170125", "IN0020170133", "IN0020170141", "IN0020170158",
+    "IN0020170166", "IN0020180033", "IN0020180249", "IN0020180314",
+    "IN0020180389", "IN0020180462", "IN0020180561", "IN0020190073",
+    "IN0020190081", "IN0020190107", "IN0020190115", "IN0020190370",
+    "IN0020190388", "IN0020190461", "IN0020190537", "IN0020190545",
+    "IN0020190552", "IN0020200062", "IN0020200088", "IN0020200104",
+    "IN0020200146", "IN0020200161", "IN0020200195", "IN0020200203",
+    "IN0020200286", "IN0020200377", "IN0020200385", "IN0020200393",
+    "IN0020200427", "IN0020210053", "IN0020210061", "IN0020210087",
+    "IN0020210111", "IN0020210129", "IN0020210145", "IN0020210178",
+    "IN0020210228", "IN0020210236", "IN0020210319", "IN0020220045",
+    "IN0020220078", "IN0020220110", "IN0020220169", "IN0020230069",
+    "IN0020230093", "IN0020230168", "IN0020230184",
+)
+
+/**
+ * instrument_kind.py:74-94 `instrument_kind_for_row` with
+ * file_kind=None, as zerodha.py:766-795 calls it: MF segment ->
+ * mutual_fund (etf when the symbol says so), else sgb / etf /
+ * equity. The SGB tranche-ISIN check (instrument_kind.py:39-52
+ * `sgb_instrument`) runs before the ETF/equity hint, so a gold
+ * bond printed under an equity-like symbol is still `sgb`.
+ */
+private fun zerodhaInstrumentKind(
+    segment: String,
+    symbol: String,
+    isin: String?,
+): String {
+    val code = zerodhaValidIsin(isin)
+    if (segment == "MF") {
+        return if (zerodhaIsEtf("mutual_fund", symbol, code)) {
+            "etf"
+        } else {
+            "mutual_fund"
+        }
+    }
+    val sgb = (code != null && code in SGB_TRANCHE_ISINS) ||
+        symbol.trim().uppercase().startsWith("SGB") ||
+        Regex("""(?i)^\s*(?:sgb|sovereign\s+gold\s+bond)\b""")
+            .containsMatchIn(symbol)
+    if (sgb) return "sgb"
+    if (zerodhaIsEtf("equity", symbol, code)) return "etf"
+    return "equity"
+}
+
+/** zerodha.py `_USED_COLUMNS` + MAX_FIELD_CHARS (models.py:18). */
+private val ZERODHA_USED_COLUMNS = listOf(
+    "symbol", "segment", "trade_type", "type", "quantity", "price",
+    "trade_date", "order_execution_time", "isin", "exchange", "series",
+    "trade_id", "order_id",
+)
+private const val ZERODHA_MAX_FIELD_CHARS = 300
+
+/**
+ * Zerodha Console tradebook (equity/ETF/Coin MF), transliterated
+ * from zerodha.py parse_zerodha_tradebook: canonical first-wins
+ * headers per section (sheet), status judged on trade candidates
+ * only, exact segment allowlist with no synonyms, exact
+ * buy/b/sell/s, quantity > 0 and price >= 0 (negative is a
+ * malformed skip, never a flip or a null-price commit), Chavanni
+ * date formats, empty-symbol rows excluded even with an ISIN,
+ * ISIN upper-cased as-is, no-ISIN identity EXCHANGE:SYMBOL
+ * (default NSE), intra-file trade-id dedup case-sensitive,
+ * charges columns ignored (charges unknown, never summed),
+ * file-level account (preamble/filename client id, else
+ * ZERODHA-PRIMARY; a client_id column is not identity), MF
+ * segment kind carried in InstrumentRef + rawFields["kind"],
+ * chronological BUY-first sort before occurrence indexing, and
+ * coverage period = min/max event date.
+ */
 object ZerodhaTradebookParser : TabularParser, KnownHeaders {
     override val source = SourceKind.ZERODHA_TRADEBOOK
 
-    private val aliases = mapOf(
-        "symbol" to listOf("symbol", "trading symbol", "tradingsymbol", "scrip", "stock symbol", "instrument"),
-        "isin" to listOf("isin", "isin code"),
-        "tradeDate" to listOf("trade_date", "trade date", "date", "txn date", "transaction date", "execution date", "order date"),
-        "exchange" to listOf("exchange", "exch"),
-        "segment" to listOf("segment", "market segment"),
-        "series" to listOf("series"),
-        "type" to listOf("trade_type", "trade type", "type", "buy/sell", "transaction type", "txn type", "action", "side"),
-        "auction" to listOf("auction"),
-        "quantity" to listOf("quantity", "qty", "trade_qty", "traded_qty", "units"),
-        "price" to listOf("price", "trade price", "avg price", "average price", "rate", "nav", "execution price"),
-        "tradeId" to listOf("trade_id", "trade id", "trade_no", "trade number"),
-        "orderId" to listOf("order_id", "order id", "order_no", "order number"),
-        "executionTime" to listOf("order_execution_time", "order execution time", "execution time", "trade time", "order time"),
-        "name" to listOf("instrument name", "security name", "company name"),
-        "status" to listOf("status", "order status", "order state", "order result"),
-        "clientId" to listOf("client_id", "client id", "user_id", "user id"),
-        "expiry" to listOf("expiry_date", "expiry date"),
-        "strike" to listOf("strike_price", "strike price"),
-        "optionType" to listOf("option_type", "option type"),
+    override val knownHeaders: Set<String> =
+        ZERODHA_HEADER_ALIASES.keys +
+            ZERODHA_HEADER_ALIASES.keys.map { it.replace('_', ' ') } +
+            setOf("auction", "status", "order status")
+
+    override fun headerConfidence(headers: List<String>): Double {
+        // Detection is Chavanni's literal signature ONLY
+        // (zerodha.py:929-966 `_is_tradebook_csv_head`): symbol/
+        // scrip + trade_date/order_execution_time + trade_type/
+        // buy/sell + quantity/qty + price as substrings of the
+        // joined heading row. The canonical HEADER_ALIASES are
+        // parse-time only: alias-matching them here (the old
+        // 0.96) misrouted generic, Groww/Kuvera MF, Upstox and
+        // Kotak files whose headings merely alias onto the
+        // tradebook shape (scheme_name/date/type/units/nav,
+        // scrip_name/side, security/transaction_type/rate...).
+        // Coin MF (Scheme Name,ISIN,Date,Type,Units,NAV,Segment)
+        // does NOT satisfy the signature and Chavanni does not
+        // detect it as Zerodha either; it routes elsewhere and
+        // only a forced Zerodha parse reads it via the aliases.
+        // A folio column makes it an MF folio statement
+        // (Groww/Kuvera), never a tradebook: Zerodha has no folio.
+        val folio = headers.any {
+            zerodhaNormHeader(it) in setOf("folio", "folio_number", "folio_no")
+        }
+        if (folio || headers.size < 4) return 0.0
+        return if (zerodhaIsTradebookCsvHead(
+                headers.joinToString(",").lowercase(),
+            )
+        ) {
+            // Below exact broker recipes (1.0) and depository (0.97).
+            0.96
+        } else {
+            0.0
+        }
+    }
+
+    private data class ZRow(
+        val row: TabularRow,
+        val headers: List<String>,
+        val data: Map<String, String>,
+        val trade: Boolean,
     )
 
-    override val knownHeaders: Set<String> =
-        aliases.values.flatten().toSet() + CHARGE_COMPONENT_HEADERS + CHARGE_TOTAL_HEADERS +
-            setOf("trade_id", "order_execution_time", "auction", "series")
-
-    // Distinctive Zerodha columns only: generic quantity/price/trade-date
-    // words also appear in Upstox/Groww exports and must not win detection.
-    override fun headerConfidence(headers: List<String>): Double =
-        signatureConfidence(
-            headers,
-            listOf(
-                "symbol", "trade_type", "trade_id", "order_id",
-                "order_execution_time", "auction", "series", "segment",
-            ),
-        )
-
     override fun parse(data: TabularData): ParseResult {
-        requireBrokerHeaders(
-            "Zerodha tradebook", data.headers, aliases,
-            listOf(
-                "symbol" to listOf("symbol"),
-                "trade_type" to listOf("type"),
-                "quantity" to listOf("quantity"),
-                "price" to listOf("price"),
-                "trade_date/order_execution_time" to
-                    listOf("tradeDate", "executionTime"),
-            ),
-        )
-        val usable = usableRows(data, knownHeaders)
-        val extraStatus = ExtraStatusColumns(data, usable.rows, knownHeaders)
-        var skipped = usable.skipped
-        var statusSkipped = 0
-        val dedup = TradeIdDedup()
-        val segmentSkipped = mutableMapOf<String, Int>()
-        val fileWarnings = data.warnings + usable.warnings
-        val transactions = mutableListOf<ParsedTransaction>()
-        for (row in usable.rows) {
-            val r = RowReader(row.headers ?: data.headers, row, aliases)
-            if (isNonExecuted(r.get("status")) || extraStatus.leaveOut(row)) {
-                skipped++
-                statusSkipped++
-                continue
+        // Sections: consecutive rows sharing one header list (one
+        // per XLSX sheet; CSV is a single section). Rows carry
+        // their section headers; data.headers is the first section.
+        val sections = mutableListOf<Pair<List<String>, MutableList<TabularRow>>>()
+        for (row in data.rows) {
+            val headers = row.headers ?: data.headers
+            if (sections.isEmpty() || sections.last().first != headers) {
+                sections += headers to mutableListOf<TabularRow>()
             }
-            // Delivery segments only (Chavanni's allowlist). An F&O/CDS
-            // row imported as an equity BUY/SELL corrupts holdings and
-            // tax lots; skip it counted and named, never silently.
-            val segment = normalizedSegment(r.get("segment"))
-            if (segment !in ALLOWED_SEGMENTS) {
-                skipped++
-                segmentSkipped[segment] = (segmentSkipped[segment] ?: 0) + 1
-                continue
-            }
-            val warnings = row.repairWarnings.toMutableList()
-            val quantitySigned = decimalCell(r.get("quantity"), warnings)
-            val quantity = quantitySigned?.abs()
-            val price = priceValue(r.get("price"), warnings)
-            val baseType = mapTxType(r.get("type"))
-            val (signedType, signWarnings) = applySignConvention(
-                if (segment == "MF") mfType(baseType) else baseType,
-                r.get("type"), quantitySigned, null,
-            )
-            warnings += signWarnings
-            val statusQ = statusQuestion(r.get("status")) ?: extraStatus.question(row)
-            statusQ?.let { warnings += it }
-            val type = if (statusQ != null) null else signedType
-            val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), warnings)
-            if (r.get("auction")?.lowercase() in setOf("true", "yes", "1")) {
-                warnings += "Auction trade"
-            }
-            val (tradeDate, dateWarning) =
-                dateCell(r.get("tradeDate") ?: r.get("executionTime"))
-            dateWarning?.let { warnings += it }
-            val (resolvedQty, resolvedPrice, amount) =
-                resolveAmounts(type, null, quantity, price, warnings)
-            val charges = chargesSummed(r, warnings)
-            val hash = accountHash("demat", "Zerodha", r.get("clientId"))
-            val notes = listOfNotNull(
-                r.get("exchange")?.let { "Exchange: $it" },
-                r.get("segment")?.let { "Segment: $it" },
-                r.get("series")?.let { "Series: $it" },
-                r.get("expiry")?.let { "Expiry: $it" },
-                r.get("strike")?.let { "Strike: $it" },
-                r.get("optionType")?.let { "Option: $it" },
-            ).joinToString("; ").ifEmpty { null }
-            val tx = finishRow(
-                ParsedTransaction(
-                    source = source,
-                    sourceRow = row.lineNumber,
-                    externalId = r.get("tradeId") ?: r.get("orderId"),
-                    instrument = InstrumentRef(isin = isin, symbol = symbol, name = r.get("name")),
-                    type = type,
-                    rawType = r.get("type"),
-                    tradeDate = tradeDate,
-                    quantity = resolvedQty,
-                    price = resolvedPrice,
-                    amount = amount,
-                    charges = charges,
-                    currency = "INR",
-                    accountMasked = maskAccountRef(r.get("clientId"))
-                        ?: data.preambleAccountMasked,
-                    panMasked = data.preamblePanMasked,
-                    notes = notes,
-                    warnings = warnings,
-                    rawFields = withAccountHash(
-                        rawFieldMap(row.headers ?: data.headers, row), hash,
-                    ),
-                ),
-            )
-            // Only a true trade_id dedups; order_id partial fills stay.
-            // Blank exchange is NSE (zerodha.py:764-778 defaults the
-            // exchange before keying dedup), so a blank-exchange row
-            // and its explicit-NSE twin are one trade, not two.
-            if (r.get("tradeId") != null &&
-                dedup.isDuplicate(tx, hash, r.get("exchange") ?: "NSE")
-            ) {
-                skipped++
-                continue
-            }
-            transactions += tx
+            sections.last().second += row
         }
+        if (sections.isEmpty()) {
+            sections += data.headers to mutableListOf<TabularRow>()
+        }
+        val anyTradebook = sections.any { (headers, _) ->
+            zerodhaIsTradebookHeader(zerodhaCanonicalHeaders(headers))
+        }
+        if (!anyTradebook) {
+            val tokens = sections.flatMap { (headers, _) ->
+                headers.map(::zerodhaNormHeader)
+            }.toSet()
+            throw CsvException(
+                zerodhaHoldingsOrPnlGuidance(tokens)
+                    ?: "Zerodha tradebook header row not found (expected columns: symbol, " +
+                    "trade_date/order_execution_time, trade_type, quantity, price)",
+            )
+        }
+
+        val accountMasked = data.preambleAccountMasked ?: "ZERODHA-PRIMARY"
+        // Hash of the FULL client id, captured before masking in
+        // the preamble/filename scan; hashing the masked form
+        // would collide ABC1234 with XYZ1234 (both XXX1234).
+        // The masked-form fallback only covers a TabularData built
+        // without the identity scan (legacy/direct construction).
+        val hash = data.preambleAccountHash
+            ?: zerodhaAccountHash(accountMasked)
+
+        val warnings = data.warnings.toMutableList()
+        var skipped = 0
+        var malformedRows = 0
+        var intraDups = 0
+        var zeroPriceRows = 0
+        val skippedSegments = linkedMapOf<String, MutableList<Int>>()
+        val statusSkips = linkedMapOf<String, Pair<String, MutableList<Int>>>()
+        val emptyStatusRows = mutableListOf<Pair<Int, String>>()
+        val missingIsinSymbols = sortedSetOf<String>()
+        val seenTradeKeys = mutableSetOf<List<String>>()
+        // First accepted file row wins per instrument (zerodha.py
+        // instruments dict, :782-795): a later row for the same
+        // inst_key under another segment does not re-kind it.
+        val firstKindByInstKey = mutableMapOf<String, Pair<String, String>>()
+        // Staged for the chronological sort: (date, execTime,
+        // buyFirst, fileIndex, tx). fileIndex counts symbol rows
+        // in file order, as zerodha.py enumerates parse_rows.
+        val staged = mutableListOf<
+            Tuple5<java.time.LocalDate, String, Int, Int, ParsedTransaction>
+            >()
+        var parseIndex = 0
+
+        for ((headers, sectionRows) in sections) {
+            val canon = zerodhaCanonicalHeaders(headers)
+            val knownPositions = headers.indices.filter { idx ->
+                val norm = zerodhaNormHeader(headers[idx])
+                (ZERODHA_HEADER_ALIASES[norm] ?: norm) in ZERODHA_KNOWN_COLUMNS
+            }.toSet()
+            val zrows = sectionRows
+                .filter { row -> row.fields.any { it.isNotBlank() } }
+                .map { row ->
+                    val values = row.fields.map { it.trim() }
+                    val map = mutableMapOf<String, String>()
+                    for (idx in 0 until minOf(canon.size, values.size)) {
+                        val key = canon[idx]
+                        if (key.isNotEmpty() && key !in map) map[key] = values[idx]
+                    }
+                    ZRow(row, headers, map, zerodhaIsTradeCandidate(map))
+                }
+            val statusResult = detectStatusColumns(
+                headings = headers,
+                rows = zrows.map {
+                    StatusRow(it.row.lineNumber, it.row.fields, it.trade)
+                },
+                knownColumns = knownPositions,
+            )
+            val statusColumns = statusResult.columns
+            val issueByLine = statusResult.issues.groupBy { it.line }
+            // Empty status on trade rows, when the column is filled
+            // on other trade rows (zerodha.py:618-636,873-885).
+            for (idx in statusColumns) {
+                val tradeRows = zrows.filter { it.trade }
+                val values = tradeRows.map { zrow ->
+                    zrow to (zrow.row.fields.getOrNull(idx)?.trim().orEmpty())
+                }
+                if (values.any { it.second.isNotEmpty() } &&
+                    values.any { it.second.isEmpty() }
+                ) {
+                    for ((zrow, value) in values) {
+                        if (value.isEmpty()) {
+                            val item = zrow.row.lineNumber to
+                                (zrow.data["symbol"]?.trim().orEmpty())
+                            if (item !in emptyStatusRows) {
+                                emptyStatusRows += item
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (zrow in zrows) {
+                val row = zrow.row
+                val line = row.lineNumber
+                val map = zrow.data
+                val rawSymbol = map["symbol"]?.trim()?.uppercase().orEmpty()
+                // Empty symbol: excluded even with an ISIN
+                // (zerodha.py:591-592,650-652).
+                if (rawSymbol.isEmpty()) {
+                    skipped++
+                    continue
+                }
+                parseIndex++
+                // Status, on trade candidates only
+                // (zerodha.py:654-686). A non-candidate's status
+                // word is never judged; segment/malformed rules
+                // below decide that row.
+                var closedStatus = false
+                val closedStatusLabels = mutableListOf<String>()
+                var statusQuestion: String? = null
+                if (zrow.trade) {
+                    for (issue in issueByLine[line].orEmpty()) {
+                        statusQuestion = "Order status " +
+                            "'${maskPansInText(issue.text).take(40)}' in column " +
+                            "'${maskPansInText(issue.columnLabel).take(40)}' is not a " +
+                            "recognised executed state; status question: choose " +
+                            "whether this status means use these rows or leave " +
+                            "these rows out - row kept unclassified for review " +
+                            "until answered"
+                    }
+                    for (idx in statusColumns) {
+                        val rawStatus = row.fields.getOrNull(idx)?.trim().orEmpty()
+                        if (rawStatus.isEmpty()) continue
+                        val display = rawStatus.replace(Regex("""\s+"""), " ")
+                        when (statusWordSuggestion(display)) {
+                            null -> statusQuestion = "Order status " +
+                                "'${maskPansInText(display).take(40)}' is not a " +
+                                "recognised executed state; status question: " +
+                                "choose whether this status means use these " +
+                                "rows or leave these rows out - row kept " +
+                                "unclassified for review until answered"
+                            StatusMeaning.LEAVE_OUT -> {
+                                closedStatus = true
+                                closedStatusLabels += display.take(60)
+                            }
+                            StatusMeaning.USE -> Unit
+                        }
+                    }
+                }
+                // Unknown beats closed: a row carrying both a
+                // closed word and an unknown status word is a
+                // question first (Chavanni raises the mapping
+                // question before any row is left out,
+                // zerodha.py:618-686), never a silent closed skip
+                // that swallows the unknown word.
+                if (closedStatus && statusQuestion == null) {
+                    for (label in closedStatusLabels) {
+                        val entry = statusSkips.getOrPut(normKey(label)) {
+                            label to mutableListOf()
+                        }
+                        if (line !in entry.second) entry.second += line
+                    }
+                    skipped++
+                    continue
+                }
+                // Over-long used field (zerodha.py:687-704): a
+                // trade-word row refuses the file, a note row is
+                // a malformed skip.
+                val tooLong = ZERODHA_USED_COLUMNS.firstOrNull { col ->
+                    (map[col]?.length ?: 0) > ZERODHA_MAX_FIELD_CHARS
+                }
+                if (tooLong != null) {
+                    val word = map["trade_type"]?.trim()?.lowercase().orEmpty()
+                    if (word in setOf("buy", "b", "sell", "s")) {
+                        throw CsvException(
+                            "Zerodha tradebook line $line: $tooLong has more than " +
+                                "$ZERODHA_MAX_FIELD_CHARS characters. Correct it and try again.",
+                        )
+                    }
+                    malformedRows++
+                    skipped++
+                    warnings += "Line $line (${rawSymbol.take(40)}): skipped, " +
+                        "$tooLong is too long for a trade."
+                    continue
+                }
+                val symbol = normalizeSymbol(rawSymbol) ?: rawSymbol
+                // Segment allowlist exact: Equity/CNC/NSE_EQ are
+                // NOT synonyms in the Zerodha path
+                // (zerodha.py:61,707-710).
+                val segment = map["segment"]?.trim()?.uppercase().orEmpty()
+                if (segment !in ALLOWED_SEGMENTS) {
+                    skippedSegments.getOrPut(segment) { mutableListOf() } += line
+                    skipped++
+                    continue
+                }
+                val tradeType = map["trade_type"]?.trim()?.lowercase().orEmpty()
+                val eventType = when (tradeType) {
+                    "buy", "b" -> TxType.BUY
+                    "sell", "s" -> TxType.SELL
+                    else -> {
+                        malformedRows++
+                        skipped++
+                        warnings += "Line $line ($symbol): skipped unsupported " +
+                            "trade_type '$tradeType'."
+                        continue
+                    }
+                }
+                val qty = zerodhaCellDecimal(map["quantity"])
+                val price = zerodhaCellDecimal(map["price"])
+                if (qty == null || price == null ||
+                    qty.signum() <= 0 || price.signum() < 0
+                ) {
+                    malformedRows++
+                    skipped++
+                    warnings += "Line $line ($symbol): skipped malformed quantity/price."
+                    continue
+                }
+                if (price.signum() == 0) zeroPriceRows++
+                val dateRaw = map["trade_date"]?.ifEmpty { null }
+                    ?: map["order_execution_time"]
+                val (tradeDate, before1900) = zerodhaParseDate(dateRaw)
+                if (before1900) {
+                    throw CsvException(
+                        "Zerodha tradebook line $line ($symbol): trade_date must be " +
+                            "on or after 1900-01-01.",
+                    )
+                }
+                if (tradeDate == null) {
+                    malformedRows++
+                    skipped++
+                    warnings += "Line $line ($symbol): skipped invalid trade_date."
+                    continue
+                }
+                // ISIN upper-cased as-is, no shape drop
+                // (zerodha.py:754).
+                val isin = map["isin"]?.trim()?.uppercase()?.ifEmpty { null }
+                if (isin == null) missingIsinSymbols += symbol
+                val exchange = map["exchange"]?.trim()?.uppercase()
+                    ?.ifEmpty { null } ?: "NSE"
+                val series = map["series"]?.trim()?.uppercase().orEmpty()
+                val tradeId = map["trade_id"]?.trim()?.ifEmpty { null }
+                val orderId = map["order_id"]?.trim()?.ifEmpty { null }
+                val execTime = map["order_execution_time"]?.trim().orEmpty()
+                val amountWarnings = mutableListOf<String>()
+                val amount = boundedDerivedAmount(qty, price, amountWarnings)
+                warnings += amountWarnings.map { "Line $line ($symbol): $it" }
+                val instKey = isin ?: "$exchange:$symbol"
+                // Intra-file trade-id dedup, case-sensitive
+                // (zerodha.py:767-778). Order id never dedups and
+                // never becomes the external identity.
+                if (tradeId != null) {
+                    val key = listOf(
+                        exchange, eventType.name, instKey,
+                        tradeDate.toString(), tradeId,
+                    )
+                    if (!seenTradeKeys.add(key)) {
+                        intraDups++
+                        skipped++
+                        continue
+                    }
+                }
+                // inst_key is ISIN or EXCHANGE:SYMBOL with the row
+                // exchange defaulting to NSE even for MF
+                // (zerodha.py:754-782); the instrument exchange
+                // field is AMFI for MF, carried separately. First
+                // accepted file row wins kind + instrument
+                // exchange per inst_key.
+                val (kind, instExchange) = firstKindByInstKey.getOrPut(instKey) {
+                    zerodhaInstrumentKind(segment, symbol, isin) to
+                        if (segment == "MF") "AMFI" else exchange
+                }
+                val rowWarnings = row.repairWarnings.toMutableList()
+                if (map["auction"]?.trim()?.lowercase() in setOf("true", "yes", "1")) {
+                    rowWarnings += "Auction trade"
+                }
+                statusQuestion?.let { rowWarnings += it }
+                val rawFields = rawFieldMap(headers, row).toMutableMap()
+                rawFields["kind"] = kind
+                rawFields["instrument_kind"] = kind
+                rawFields["instrument_key"] = instKey
+                rawFields["exchange"] = instExchange
+                if (segment.isNotEmpty()) rawFields["segment"] = segment
+                if (series.isNotEmpty()) rawFields["series"] = series
+                tradeId?.let { rawFields["trade_id"] = it }
+                orderId?.let { rawFields["order_id"] = it }
+                if (execTime.isNotEmpty()) {
+                    rawFields["order_execution_time"] = execTime
+                }
+                val tx = finishRow(
+                    ParsedTransaction(
+                        source = source,
+                        sourceRow = line,
+                        externalId = tradeId,
+                        instrument = InstrumentRef(
+                            isin = isin,
+                            symbol = symbol,
+                            name = symbol,
+                            kind = kind,
+                            exchange = instExchange,
+                            instrumentKey = instKey,
+                        ),
+                        type = if (statusQuestion != null) {
+                            null
+                        } else if (kind == "mutual_fund") {
+                            mfType(eventType)
+                        } else {
+                            eventType
+                        },
+                        rawType = map["trade_type"],
+                        tradeDate = tradeDate,
+                        quantity = qty,
+                        price = price,
+                        amount = amount,
+                        charges = null,
+                        currency = "INR",
+                        accountMasked = accountMasked,
+                        accountHash = hash,
+                        panMasked = data.preamblePanMasked,
+                        notes = listOfNotNull(
+                            "Exchange: $exchange",
+                            segment.ifEmpty { null }?.let { "Segment: $it" },
+                            series.ifEmpty { null }?.let { "Series: $it" },
+                        ).joinToString("; "),
+                        warnings = rowWarnings,
+                        rawFields = withAccountHash(rawFields, hash),
+                    ),
+                )
+                staged += Tuple5(
+                    tradeDate, execTime,
+                    if (eventType == TxType.BUY) 0 else 1,
+                    parseIndex, tx,
+                )
+            }
+        }
+
+        // Chronological, BUY before SELL at one timestamp, file
+        // order last (zerodha.py:822-843); occurrence indexes are
+        // assigned in that sorted order per dedup key
+        // (zerodha.py:839-861), so identical twins both import
+        // and preview compares their count against the ledger.
+        val sorted = staged.sortedWith(
+            compareBy({ it.first }, { it.second }, { it.third }, { it.fourth }),
+        )
+        val seenOccurrence = mutableMapOf<String, Int>()
+        val transactions = sorted.map { entry ->
+            val tx = entry.fifth
+            val dedupKey = tx.chavanniDedupKey()
+            if (dedupKey == null) {
+                tx
+            } else {
+                val occurrence = seenOccurrence.getOrDefault(dedupKey, 0)
+                seenOccurrence[dedupKey] = occurrence + 1
+                tx.copy(
+                    rawFields = tx.rawFields + mapOf(
+                        "dedup_key" to dedupKey,
+                        "occurrence_index" to occurrence.toString(),
+                    ),
+                )
+            }
+        }
+
+        if (statusSkips.isNotEmpty()) {
+            val total = statusSkips.values.sumOf { it.second.size }
+            val bits = statusSkips.values.joinToString("; ") { (label, lines) ->
+                "$label (${zerodhaRowRef(lines)})"
+            }
+            warnings += "Left out $total row(s) with a closed order status " +
+                "(non-executed): $bits."
+        }
+        if (emptyStatusRows.isNotEmpty()) {
+            val shown = emptyStatusRows.sortedBy { it.first }.take(10)
+                .joinToString { (line, symbol) ->
+                    if (symbol.isNotEmpty()) "line $line ($symbol)" else "line $line"
+                }
+            val rest = emptyStatusRows.size - 10
+            warnings += "Status is empty on $shown" +
+                (if (rest > 0) " and $rest more" else "") +
+                "; those rows were imported."
+        }
+        if (skippedSegments.isNotEmpty()) {
+            val segText = skippedSegments.entries.sortedBy { it.key }
+                .joinToString { (segment, lines) ->
+                    "$segment:${lines.size} ${zerodhaRowRef(lines)}"
+                }
+            warnings += "Skipped ${skippedSegments.values.sumOf { it.size }} " +
+                "non-delivery segment row(s) ($segText); only EQ/MF/delivery " +
+                "rows are imported."
+        }
+        if (intraDups > 0) {
+            warnings += "Skipped $intraDups duplicate row(s) sharing an " +
+                "identical trade_id inside the file."
+        }
+        if (malformedRows > 0) {
+            warnings += "Total malformed rows skipped: $malformedRows."
+        }
+        if (zeroPriceRows > 0) {
+            warnings += "$zeroPriceRows row(s) had zero execution price; " +
+                "verify cost basis."
+        }
+        if (missingIsinSymbols.isNotEmpty()) {
+            warnings += "No ISIN for symbol(s): " +
+                "${missingIsinSymbols.joinToString()}. These rows are saved " +
+                "as a share without an ISIN, separate from one with an ISIN, " +
+                "unless you confirm they're the same."
+        }
+        if (transactions.isNotEmpty()) {
+            warnings += "Zerodha tradebook carries no charges/taxes; " +
+                "charges are unknown (null), not zero"
+        }
+        if (accountMasked == "ZERODHA-PRIMARY" && transactions.isNotEmpty()) {
+            warnings += "No Zerodha client id was found in the file " +
+                "preamble or file name, so these trades are recorded " +
+                "under ZERODHA-PRIMARY (unidentified account). If the " +
+                "same trades are later imported from a file that " +
+                "names the account, they will be shown as " +
+                "duplicate-or-conflict questions, not imported twice."
+        }
+        // Coverage is over classified trades only: an
+        // unknown-status row is kept unclassified for review and
+        // must not stretch the statement period (its date may be
+        // a cancelled order's, not a trade's).
+        val dates = transactions.filter { it.type != null }
+            .mapNotNull { it.tradeDate }
         return ParseResult(
             source = source,
-            transactions = sortBrokerTransactions(transactions),
+            transactions = transactions,
             panMasked = data.preamblePanMasked,
-            warnings = fileWarnings + listOfNotNull(
-                emptyStatusWarning(data, usable.rows, aliases),
-                if (transactions.any { it.charges == null }) {
-                    "Zerodha tradebook carries no charges/taxes; charges are unknown (null), not zero"
-                } else {
-                    null
-                },
-                if (dedup.dropped > 0) {
-                    "Skipped ${dedup.dropped} duplicate row(s) sharing a trade_id inside the file" +
-                        if (dedup.droppedDiffering > 0) {
-                            " (${dedup.droppedDiffering} with differing quantity/price/amount; " +
-                                "first listing kept - verify in review)"
-                        } else {
-                            ""
-                        }
-                } else {
-                    null
-                },
-                if (statusSkipped > 0) {
-                    "$statusSkipped non-executed Zerodha row(s) skipped by status"
-                } else {
-                    null
-                },
-                if (segmentSkipped.isNotEmpty()) {
-                    "Skipped ${segmentSkipped.values.sum()} non-delivery segment row(s) " +
-                        "(${segmentSkipped.entries.joinToString { "${it.key}:${it.value}" }}); " +
-                        "only EQ/MF/delivery rows are imported - F&O needs its own statement"
-                } else {
-                    null
-                },
-            ),
+            accountMasked = accountMasked,
+            accountHash = hash,
+            periodStart = dates.minOrNull(),
+            periodEnd = dates.maxOrNull(),
+            warnings = warnings,
             skippedRows = skipped,
         )
     }
 }
+
+/** zerodha.py:495-501 `_row_ref`. */
+private fun zerodhaRowRef(lines: List<Int>): String {
+    val shown = lines.take(10).joinToString()
+    val rest = lines.size - 10
+    return "line${if (lines.size != 1) "s" else ""} $shown" +
+        if (rest > 0) " and $rest more" else ""
+}
+
+/** zerodha.py:462-492 `_is_trade_candidate`. */
+private fun zerodhaIsTradeCandidate(map: Map<String, String>): Boolean {
+    if (map["symbol"]?.trim().isNullOrEmpty()) return false
+    val segment = map["segment"]?.trim()?.uppercase().orEmpty()
+    if (segment !in ALLOWED_SEGMENTS) return false
+    val tradeType = map["trade_type"]?.trim()?.lowercase().orEmpty()
+    if (tradeType !in setOf("buy", "b", "sell", "s")) return false
+    val qty = zerodhaCellDecimal(map["quantity"])
+    val price = zerodhaCellDecimal(map["price"])
+    if (qty == null || price == null || qty.signum() <= 0 || price.signum() < 0) {
+        return false
+    }
+    val (date, before1900) = zerodhaParseDate(
+        map["trade_date"]?.ifEmpty { null } ?: map["order_execution_time"],
+    )
+    return date != null && !before1900
+}
+
+private data class Tuple5<A, B, C, D, E>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D,
+    val fifth: E,
+)
 
 /**
  * Groww exports: stock order history and mutual-fund transactions are both
@@ -1621,8 +2348,10 @@ private fun kotakDateCell(raw: String?): Pair<java.time.LocalDate?, String?> {
  * Charges -> fees and STT/CTT -> stt separately
  * (kotak_neo_transaction_statement.toml:11-12) and ignores
  * GST/Brokerage/Misc.; those three are read only to prove what
- * Total Charges contains before STT is added on top:
- *  - Total ~= GST+Brokerage+Misc.      -> Total + STT
+ * Total Charges contains. Oracle fees = Total Charges alone
+ * (mapped.py:1325-1347,1897: stt_value is detail only), so STT
+ * is never added on top:
+ *  - Total ~= GST+Brokerage+Misc.      -> Total alone
  *  - Total ~= GST+Brokerage+Misc.+STT  -> Total alone (STT already
  *    inside it; adding it again would double-count), with a warning
  *  - anything else                     -> unknown (null) + question
@@ -1672,7 +2401,7 @@ private fun kotakCharges(
     val stt = values.getValue("STT/CTT")
     val tolerance = BigDecimal("0.05")
     return true to when {
-        total.subtract(components).abs() <= tolerance -> total.add(stt)
+        total.subtract(components).abs() <= tolerance -> total
         total.subtract(components.add(stt)).abs() <= tolerance -> {
             warnings += "Total Charges ($total) already includes " +
                 "STT/CTT ($stt): GST+Brokerage+Misc.+STT/CTT = " +
@@ -1810,7 +2539,8 @@ object KotakNeoParser : TabularParser, KnownHeaders {
             val (isin, symbol) = isinAndSymbol(r.get("isin"), r.get("symbol"), rowWarnings)
             // Total Charges (fees) and STT/CTT (stt) are separate
             // recipe fields; kotakCharges reconciles them against
-            // GST/Brokerage/Misc. before STT is added. Without all
+            // GST/Brokerage/Misc. (STT stays in rawFields, oracle
+            // detail["stt"], never folded into charges). Without all
             // five columns (forced alias path), chargesSummed reads
             // the component/total columns that are present.
             val (kotakReconciled, kotakChargeValue) =
@@ -2291,7 +3021,7 @@ object DepositoryTabularParser : TabularParser, KnownHeaders {
                 if (price == null && value != null && quantity != null &&
                     quantity.signum() > 0
                 ) {
-                    price = value.divide(quantity, 4, java.math.RoundingMode.HALF_UP)
+                    price = boundedDerivedPrice(value, quantity, 4, rowWarnings, "value")
                 }
                 if (quantity != null && price != null && value != null &&
                     quantity.multiply(price).subtract(value).abs() >
@@ -2415,6 +3145,7 @@ object DepositoryTabularParser : TabularParser, KnownHeaders {
                 bookingCode in setOf("BON", "BONUS") -> TxType.CORPORATE_ACTION
                 specific in setOf(
                     TxType.CORPORATE_ACTION, TxType.DIVIDEND,
+                    TxType.DIVIDEND_REINVEST,
                     TxType.INTEREST, TxType.CHARGE,
                 ) -> specific
                 direction != null -> direction
@@ -2547,10 +3278,12 @@ object DepositoryTabularParser : TabularParser, KnownHeaders {
 
 /** CDSL Easi DPC9 files are tilde-delimited line-typed records, not CSV. */
 internal fun looksLikeDpc9(bytes: ByteArray): Boolean {
-    // cdsl_dpc9.py:1268-1273 detect_dpc9: file starts with 01~ after
-    // BOM/whitespace. Homefolio superset: a majority of typed records
-    // also counts, for exports with a covering header line.
-    val text = bytes.toString(Charsets.UTF_8)
+    // cdsl_dpc9.py detect_dpc9: file starts with 01~ after
+    // BOM/whitespace, on a csv_guard decode_head_text head so a
+    // UTF-16 or Windows-1252 DPC9 file is still claimed. Homefolio
+    // superset: a majority of typed records also counts, for
+    // exports with a covering header line.
+    val text = decodeHeadText(bytes)
     if (text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("01~")) {
         return true
     }

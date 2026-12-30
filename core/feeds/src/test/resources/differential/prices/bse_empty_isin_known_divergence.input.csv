@@ -1,0 +1,4 @@
+TradDt,FinInstrmId,ISIN,TckrSymb,FinInstrmNm,SctySrs,ClsPric,PrvsClsgPric
+2026-12-24,500101,,ALPHA,Alpha No Isin Co,A,10.00,9.00
+2026-12-24,500102,INEBETA01011,BETA,Beta Systems,A,20.00,19.00
+2026-12-24,500103,   ,GAMA,Gama Blank Isin Co,A,30.00,29.00

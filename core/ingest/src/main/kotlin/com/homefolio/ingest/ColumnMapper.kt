@@ -203,8 +203,9 @@ object ColumnMapper {
     private const val MAX_MAPPED_FIELD_CHARS = 300
     // Chavanni imports these bounds from ledger.mutations; aligned
     // here with Homefolio's ledger decimal bounds (precision 40).
-    private const val MAX_INTEGER_DIGITS = 20
-    private const val MAX_DECIMAL_PLACES = 20
+    // ledger/mutations.py:522-523, imported by mapped_columns.py.
+    private const val MAX_INTEGER_DIGITS = 15
+    private const val MAX_DECIMAL_PLACES = 8
 
     /** Keep the first 20 errors and count the rest (`_Errors`). */
     private class ErrorCollector {
@@ -2403,13 +2404,38 @@ object ColumnMapper {
             } else if (record.rawAmount != null) {
                 amount = record.rawAmount.abs()
             }
+            // The stated amount is already 15/8-bounded, so an
+            // out-of-range amount here was derived by the basis
+            // conversion (stated +/- charges): bound it the same
+            // way, null+warn, instead of storing it.
+            if (amount != null && numberOutOfRange(amount)) {
+                rowWarnings += "Amount derived after charges is out " +
+                    "of range (at most $MAX_INTEGER_DIGITS digits " +
+                    "before the decimal point and " +
+                    "$MAX_DECIMAL_PLACES decimal places); amount " +
+                    "left unknown - verify in review"
+                amount = null
+            }
             // Derive the missing side of qty x price = amount, and
             // name a mismatch instead of storing both silently.
             if (quantity != null && price != null) {
                 val gross = quantity * price
                 if (amount == null && record.rawAmount == null) {
-                    amount = gross.setScale(2, RoundingMode.HALF_EVEN)
-                    rowWarnings += "Amount derived from quantity x price"
+                    // mapped.py:1829-1831 bounds the derived amount
+                    // (check_event_decimal_bounds); here null+warn.
+                    val derivedAmount =
+                        gross.setScale(2, RoundingMode.HALF_EVEN)
+                    if (numberOutOfRange(derivedAmount)) {
+                        rowWarnings += "Amount derived from quantity x " +
+                            "price is out of range (at most " +
+                            "$MAX_INTEGER_DIGITS digits before the " +
+                            "decimal point and $MAX_DECIMAL_PLACES " +
+                            "decimal places); amount left unknown - " +
+                            "verify in review"
+                    } else {
+                        amount = derivedAmount
+                        rowWarnings += "Amount derived from quantity x price"
+                    }
                 } else if (amount != null && meaning != null) {
                     val tol = amountTolerance(quantity, price)
                     if (!tradeMatchesPrice(
@@ -2426,13 +2452,22 @@ object ColumnMapper {
                 quantity.signum() > 0
             ) {
                 val derived = try {
-                    amount.divide(quantity, 8, RoundingMode.HALF_EVEN)
+                    amount.divide(quantity, 8, RoundingMode.HALF_UP)
                 } catch (e: ArithmeticException) {
                     null
                 }
                 if (derived != null && derived.signum() == 0 && amount.signum() > 0) {
                     rowWarnings += "Price would round to zero; check the " +
                         "quantity and amount in review"
+                } else if (derived != null && numberOutOfRange(derived)) {
+                    // mapped.py:1808-1815 bounds the derived price
+                    // (check_event_decimal_bounds); here null+warn.
+                    rowWarnings += "Price derived from amount / " +
+                        "quantity is out of range (at most " +
+                        "$MAX_INTEGER_DIGITS digits before the " +
+                        "decimal point and $MAX_DECIMAL_PLACES " +
+                        "decimal places); price left unknown - " +
+                        "verify in review"
                 } else if (derived != null) {
                     price = derived
                     rowWarnings += "Price derived from amount / quantity"
@@ -2492,8 +2527,9 @@ object ColumnMapper {
                     "day/month or month/day; date order not chosen - " +
                     "verify in review"
             }
-            val today = LocalDate.now(ZoneId.of("Asia/Kolkata"))
-            val finalDate = if (tradeDate != null && tradeDate > today) null else tradeDate
+            // A future-dated row keeps its date: finishRow leaves it
+            // unclassified for review (mapped.py:1295 refuses the
+            // row). Nulling the date here hid which date was wrong.
             transactions += finishRow(
                 ParsedTransaction(
                     source = SourceKind.COLUMN_MAPPING,
@@ -2507,7 +2543,7 @@ object ColumnMapper {
                     ),
                     type = if (refusal != null) null else type,
                     rawType = cell(row, fields, MappedField.TYPE),
-                    tradeDate = finalDate,
+                    tradeDate = tradeDate,
                     quantity = quantity,
                     price = price,
                     amount = amount,

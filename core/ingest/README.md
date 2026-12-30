@@ -133,7 +133,8 @@ review must surface low-confidence rows:
   best; a warning says so when nothing is recognised. Multi-PAN statements
   attribute each block to the nearest preceding PAN (with a warning);
   IDCW payout → DIVIDEND (quantity null), IDCW reinvestment → PURCHASE,
-  TDS → CHARGE, bonus units → CORPORATE_ACTION.
+  TDS → type=null review copy (tax credit, never a committable
+  CHARGE), bonus units → CORPORATE_ACTION.
 - **NSDL / CDSL CAS** (`DepositoryCasParser`): DP/Client ids (masked),
   holdings rows `ISIN name quantity price value`, transaction rows with
   date + ISIN + credit/debit. Layouts vary widely; confidence is capped

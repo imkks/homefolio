@@ -16,8 +16,14 @@ import java.math.BigDecimal
  * Revisit if a third, deeply-nested JSON source appears.
  */
 object MiniJson {
-    fun parse(text: String): Any? {
-        val p = Parser(text)
+    /**
+     * [rejectDuplicateKeys] for hostile payloads (backup restore):
+     * a repeated object key must refuse, never silently keep the
+     * last value — two `events` arrays would otherwise restore
+     * only the second. Feed payloads keep the lenient default.
+     */
+    fun parse(text: String, rejectDuplicateKeys: Boolean = false): Any? {
+        val p = Parser(text, rejectDuplicateKeys)
         val value = p.value()
         p.ws()
         require(p.atEnd()) { "Trailing characters after JSON value at ${p.pos}" }
@@ -27,7 +33,10 @@ object MiniJson {
     private const val MAX_DEPTH = 100
     private const val MAX_NUMBER_CHARS = 64
 
-    private class Parser(private val s: String) {
+    private class Parser(
+        private val s: String,
+        private val rejectDuplicateKeys: Boolean = false,
+    ) {
         var pos = 0
         fun atEnd() = pos >= s.length
         fun ws() { while (pos < s.length && s[pos] in " \t\r\n") pos++ }
@@ -68,6 +77,9 @@ object MiniJson {
                 ws()
                 val key = string()
                 ws(); expect(':')
+                require(!rejectDuplicateKeys || key !in map) {
+                    "Duplicate JSON key"
+                }
                 map[key] = value(depth + 1)
                 ws()
                 if (pos < s.length && s[pos] == ',') { pos++; continue }

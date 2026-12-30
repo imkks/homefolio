@@ -1,0 +1,12 @@
+Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date
+
+Open Ended Schemes(Equity Scheme - Flexi Cap Fund)
+
+Alpha Mutual Fund
+100101;INFALPA02011;-;Alpha Flexi Cap Fund - Direct Plan - Growth;210.1234;24-Dec-2026
+100102;-;INFALPA02029;Alpha Flexi Cap Fund - Direct Plan - IDCW;98.7654;24-Dec-2026
+100103;INFALPA02037;-;Alpha Flexi Cap Fund - Regular Plan - Dividend;90.0000;24-Dec-2026
+100104;INFALPA02045;-;Alpha Missing Nav Fund - Growth;-;24-Dec-2026
+100105;-;-;Alpha No Isin Fund - Growth;10.5000;24-Dec-2026
+100106;INFALPA02052;-;Alpha Stale Fund - Growth;11.1111;14-Jun-2017
+100107;INFALPA02060;-;Alpha Future Fund - Growth;99.9900;04-Jan-2099
