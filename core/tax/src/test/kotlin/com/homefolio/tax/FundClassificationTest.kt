@@ -126,17 +126,25 @@ class FundClassificationTest {
         // 70:30 equity:G-Sec clears 65% equity after the 95% index rule.
         assertEquals(
             AssetClass.EQUITY_MF,
-            cls("Some Nifty 100 Plus G-Sec 70:30 Index Fund", sale = after).assetClass,
+            cls("Some Nifty 100 Plus 8-13 Yr G-Sec 70:30 Index Fund", sale = after).assetClass,
         )
         // 30:70 is mostly debt: specified in both periods.
         assertEquals(
             AssetClass.DEBT_MF_SPECIFIED,
-            cls("Some Nifty 100 Plus G-Sec 30:70 Index Fund", sale = before).assetClass,
+            cls("Some Nifty 100 Plus 8-13 Yr G-Sec 30:70 Index Fund", sale = before).assetClass,
         )
         assertEquals(
             AssetClass.DEBT_MF_SPECIFIED,
-            cls("Some Nifty 100 Plus G-Sec 30:70 Index Fund", sale = after).assetClass,
+            cls("Some Nifty 100 Plus 8-13 Yr G-Sec 30:70 Index Fund", sale = after).assetClass,
         )
+        // Ratio class is only for a g-sec hybrid name: a plain
+        // "70:30 bond" index name is debt (oracle _etf_or_index
+        // checks debt before the equity index), never ratio-classed.
+        val plainRatio = cls(
+            "Some Nifty 70:30 Bond Index Fund", "Index Funds - Equity Funds", after,
+        )
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, plainRatio.assetClass)
+        assertEquals(MfClassificationSource.AMFI_CATEGORY, plainRatio.source)
     }
 
     @Test fun `thematic category with overseas name is not domestic equity`() {
@@ -171,6 +179,72 @@ class FundClassificationTest {
         val passive = cls("Some Passive Equity Fund of Funds", cat, after)
         assertEquals(AssetClass.MF_OTHER, passive.assetClass)
         assertTrue(passive.isGuess)
+    }
+
+    @Test fun `oracle patterns joined ticker words and resolver order`() {
+        // Joined ticker tokens (single-token names).
+        assertEquals(AssetClass.MF_OTHER, cls("KOTAKSILV", sale = after).assetClass)
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, cls("KOTAKSILV", sale = before).assetClass)
+        assertEquals(AssetClass.EQUITY_MF, cls("NIFTYBANK", sale = after).assetClass)
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, cls("LIQUIDBEES", sale = after).assetClass)
+        // Joined overseas words inside a longer name.
+        assertEquals(
+            AssetClass.MF_OTHER,
+            cls("Some HangSeng Index Fund of Funds", sale = after).assetClass,
+        )
+        assertEquals(
+            AssetClass.MF_OTHER,
+            cls("NASDAQ100", sale = after).assetClass,
+        )
+        // nifty\w* and goldetf joined forms.
+        assertEquals(AssetClass.EQUITY_MF, cls("Some Nifty50 Index Fund").assetClass)
+        assertEquals(AssetClass.MF_OTHER, cls("Some GoldETF", sale = after).assetClass)
+
+        // Income plus arbitrage is multi-asset, not an arbitrage
+        // equity hybrid — name-only and in a domestic FoF heading.
+        val ipa = cls("Some Income Plus Arbitrage Fund", sale = after)
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, ipa.assetClass)
+        assertTrue(ipa.isGuess)
+        val ipaFof = cls(
+            "Some Income Plus Arbitrage Fund of Funds",
+            "Other Scheme - FoF Domestic", after,
+        )
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, ipaFof.assetClass)
+        assertTrue(ipaFof.isGuess)
+
+        // Life-cycle/children headings are fixed guesses even with
+        // "pure debt" in the name; retirement pure debt settles.
+        val lifeCycle = cls(
+            "Some Pure Debt Fund",
+            "Life Cycle Funds - Life Cycle Fund with Maturity of 10 Years", after,
+        )
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, lifeCycle.assetClass)
+        assertTrue(lifeCycle.isGuess)
+        val children = cls(
+            "Some Pure Debt Fund", "Solution Oriented Scheme - Children’s Fund", after,
+        )
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, children.assetClass)
+        assertTrue(children.isGuess)
+        val retirement = cls(
+            "Some Retirement Pure Debt Fund",
+            "Solution Oriented Scheme - Retirement Fund", after,
+        )
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, retirement.assetClass)
+        assertEquals(MfClassificationSource.AMFI_CATEGORY, retirement.source)
+
+        // Other-ETF heading: an "equity" word alone is not an
+        // equity index, so the name settles nothing (guess).
+        val otherEtf = cls(
+            "Some Equity ETF", "Exchange Traded Funds (ETFs) - Other ETF", after,
+        )
+        assertEquals(AssetClass.DEBT_MF_SPECIFIED, otherEtf.assetClass)
+        assertTrue(otherEtf.isGuess)
+        // A bees ticker counts as an ETF in a domestic FoF.
+        val beesFof = cls(
+            "Some NiftyBeES Fund of Funds", "Other Scheme - FoF Domestic", after,
+        )
+        assertEquals(AssetClass.EQUITY_MF, beesFof.assetClass)
+        assertEquals(MfClassificationSource.AMFI_CATEGORY, beesFof.source)
     }
 }
 

@@ -1,0 +1,159 @@
+{
+ "case": "intraday_partial_net_buy",
+ "covers": [
+  "intraday_netting",
+  "speculative",
+  "paisa_split"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2025-06-02",
+    "-100"
+   ],
+   [
+    "2025-06-02",
+    "40"
+   ],
+   [
+    "2026-01-01",
+    "1440"
+   ]
+  ],
+  "day_change": {
+   "amount": "24",
+   "holdings_count": 1,
+   "pct": "1.694915254237288135593220339"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "88.88916666666666666666666667",
+    "cost_basis": "1066.67",
+    "day_change": "24",
+    "day_change_pct": "1.694915254237288135593220339",
+    "instrument": "eq",
+    "market_value": "1440",
+    "units": "12",
+    "unrealised_gain": "373.33"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "33.33",
+   "gain": "6.67",
+   "sell_amount": "40",
+   "units": "1"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "373.33",
+   "gain_pct": "34.99957812631835525513982769",
+   "holdings_count": 1,
+   "invested": "1066.67",
+   "net_worth": "1440",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "17.2",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.17224965739607584"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "100",
+    "quantity": "10",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "amount": "100",
+    "date": "2025-06-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "33.333333",
+    "quantity": "3",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-06-02",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "40",
+    "quantity": "1",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "120",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "118",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Partial intraday match leaves a net-buy lot at split cost",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

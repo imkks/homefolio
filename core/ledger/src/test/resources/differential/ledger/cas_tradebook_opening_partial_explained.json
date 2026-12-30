@@ -1,0 +1,146 @@
+{
+ "case": "cas_tradebook_opening_partial_explained",
+ "covers": [
+  "cas_tradebook_pooling",
+  "opening_explained",
+  "unknown_cost",
+  "xirr_left_out"
+ ],
+ "expected": {
+  "cashflows": [],
+  "day_change": {
+   "amount": "130",
+   "holdings_count": 1,
+   "pct": "7.142857142857142857142857143"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "demat"
+    ],
+    "avg_cost": null,
+    "cost_basis": null,
+    "day_change": "130",
+    "day_change_pct": "7.142857142857142857142857143",
+    "instrument": "eq",
+    "market_value": "1950",
+    "units": "130",
+    "unrealised_gain": null
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 1,
+   "cost_unknown_value": "1950",
+   "gain": null,
+   "gain_pct": null,
+   "holdings_count": 1,
+   "invested": null,
+   "net_worth": "1950",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": false,
+   "excluded_count": 1,
+   "oracle_rate_pct": null,
+   "precise_annualised": false,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": null
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "demat",
+    "kind": "demat"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "demat",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "60",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "demat",
+    "date": "2024-06-03",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "12",
+    "quantity": "40",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "demat",
+    "date": "2025-01-02",
+    "instrument": "eq",
+    "kind": "opening",
+    "quantity": "30",
+    "source": "cas_cdsl",
+    "statement_explained": "100",
+    "statement_units": "130"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "15",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "14",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "mapping_notes": [
+  "Remainder 30 units unknown cost/date on both sides; invested/gain/XIRR must stay unknown, never known-only subtotals."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "CAS opening partly explained: unknown-cost remainder only",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

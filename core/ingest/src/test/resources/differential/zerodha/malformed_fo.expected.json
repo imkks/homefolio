@@ -1,0 +1,84 @@
+{
+  "account_external_id": "ZERODHA-AB1234",
+  "allowed_extra_homefolio_warnings": [
+    {
+      "count": 1,
+      "reason": "Homefolio CSV layer reports the client-id preamble line it skipped; oracle consumes it silently.",
+      "substring": "Skipped preamble line"
+    },
+    {
+      "count": 1,
+      "reason": "Homefolio states charges unknown (null); oracle silently records fees=0. Money is gross in both.",
+      "substring": "Zerodha tradebook carries no charges/taxes"
+    }
+  ],
+  "case": "malformed_fo",
+  "covers": "malformed bad date/qty/price, negative/zero qty, negative price, missing symbol, unsupported trade_type, F&O segment exclusion (FO and F&O), duplicate trade_id dropped, zero-price row kept with warning",
+  "dropped_rows": 11,
+  "events": [
+    {
+      "amount": "25005.00",
+      "date": "2024-04-10",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE002A01018",
+      "isin": "INE002A01018",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "2500.5",
+      "quantity": "10",
+      "segment": "EQ",
+      "side": "BUY",
+      "symbol": "RELIANCE",
+      "trade_id": "T2001"
+    },
+    {
+      "amount": "0.00",
+      "date": "2024-04-10",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE467B01029",
+      "isin": "INE467B01029",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "0",
+      "quantity": "5",
+      "segment": "EQ",
+      "side": "SELL",
+      "symbol": "TCS",
+      "trade_id": "T2002"
+    }
+  ],
+  "expected_account_masked": "XX1234",
+  "file": "malformed_fo.csv",
+  "format": "csv",
+  "input_rows": 13,
+  "parser_version": "zerodha-v2",
+  "period_end": "2024-04-10",
+  "period_start": "2024-04-10",
+  "provenance": {
+    "account_external_id": "oracle",
+    "allowed_extra_homefolio_warnings": "pinned classified divergences, exact counts",
+    "dropped_rows": "reference: input_rows - oracle events",
+    "events": "oracle",
+    "expected_account_masked": "reference: mask of oracle external id",
+    "input_rows": "reference: counted at construction",
+    "parser_version": "oracle",
+    "period_end": "oracle",
+    "period_start": "oracle",
+    "warnings": "oracle"
+  },
+  "warnings": [
+    "Line 5 (INFY): skipped invalid trade_date.",
+    "Line 6 (INFY): skipped malformed quantity/price.",
+    "Line 7 (INFY): skipped malformed quantity/price.",
+    "Line 8 (INFY): skipped malformed quantity/price.",
+    "Line 9 (INFY): skipped malformed quantity/price.",
+    "Line 10 (INFY): skipped malformed quantity/price.",
+    "Line 12 (INFY): skipped unsupported trade_type 'hold'.",
+    "Skipped 2 non-delivery segment row(s) (F&O:1 line 14, FO:1 line 13); only EQ/MF/delivery rows are imported.",
+    "Skipped 1 duplicate row(s) sharing an identical trade_id inside the file.",
+    "Total malformed rows skipped: 7.",
+    "1 row(s) had zero execution price; verify cost basis."
+  ]
+}

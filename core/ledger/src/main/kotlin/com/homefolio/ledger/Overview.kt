@@ -1,14 +1,17 @@
 package com.homefolio.ledger
 
 import com.homefolio.model.AssetClass
+import com.homefolio.model.DataQuality
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.Fee
 import com.homefolio.model.Instrument
 import com.homefolio.model.Interest
 import com.homefolio.model.LedgerEvent
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.PanScope
+import com.homefolio.model.QualityReason
 import com.homefolio.model.Sell
 import com.homefolio.model.TransferIn
 import com.homefolio.model.TransferOut
@@ -97,7 +100,9 @@ data class MonthlyCashflows(
 object Overview {
 
     /** Chavanni `period_start`: 1M/6M/1Y/5Y by days, FY/CY calendar, else all. */
-    fun periodStart(period: String, today: LocalDate): LocalDate = when (period.uppercase()) {
+    // Oracle period_start is case-sensitive: "1m" is unknown and
+    // falls through to ALL. Callers pass the canonical uppercase codes.
+    fun periodStart(period: String, today: LocalDate): LocalDate = when (period) {
         "1M" -> today.minusDays(30)
         "6M" -> today.minusDays(182)
         "1Y" -> today.minusDays(365)
@@ -107,11 +112,138 @@ object Overview {
         else -> LocalDate.of(2000, 1, 1)
     }
 
+
+    /**
+     * Chavanni `compute_holdings`: open lots grouped by instrument
+     * across accounts/folios into ONE holding row. Units, market
+     * value and day change sum; cost is known only when every part's
+     * cost is known (one unknown folio makes the instrument's cost
+     * unknown, never a known-only subtotal). An instrument whose
+     * merged units are at/below [HELD_UNITS_MIN] is dust and drops
+     * out. Per-account rows remain available from the unmerged
+     * valuation for drill-down only; totals/allocation/top-N must
+     * consume this merged form.
+     */
+    fun mergedByInstrument(
+        valuation: PortfolioValuation,
+        instruments: Map<UUID, Instrument> = emptyMap(),
+    ): PortfolioValuation {
+        val merged = valuation.valuedHoldings
+            .groupBy { it.holding.key.instrumentId }
+            .values.mapNotNull { parts ->
+                val quantity = parts.fold(BigDecimal.ZERO) { a, v -> a + v.holding.quantity }
+                if (quantity <= HELD_UNITS_MIN) return@mapNotNull null
+                val knownQty = parts.fold(BigDecimal.ZERO) { a, v -> a + v.holding.knownCostQuantity }
+                val unknownQty = parts.fold(BigDecimal.ZERO) { a, v -> a + v.holding.unknownCostQuantity }
+                val investedKnown = parts.fold(BigDecimal.ZERO) { a, v -> a + v.holding.investedKnown }
+                val totalInvested = if (unknownQty.signum() == 0) {
+                    parts.mapNotNull { it.holding.totalInvested }
+                        .fold(BigDecimal.ZERO, BigDecimal::add)
+                } else {
+                    null
+                }
+                val persons = parts.map { it.holding.key.personId }.distinct()
+                val holding = Holding(
+                    key = HoldingKey(
+                        accountId = parts.first().holding.key.accountId,
+                        instrumentId = parts.first().holding.key.instrumentId,
+                        personId = persons.singleOrNull(),
+                    ),
+                    quantity = quantity,
+                    investedKnown = investedKnown,
+                    knownCostQuantity = knownQty,
+                    unknownCostQuantity = unknownQty,
+                    totalInvested = totalInvested,
+                    avgCost = if (totalInvested != null && quantity.signum() > 0) {
+                        totalInvested.divide(quantity, 8, RoundingMode.HALF_UP)
+                    } else {
+                        null
+                    },
+                    avgCostKnownPortion = if (knownQty.signum() > 0) {
+                        investedKnown.divide(knownQty, 8, RoundingMode.HALF_UP)
+                    } else {
+                        null
+                    },
+                    lots = parts.flatMap { it.holding.lots },
+                    quality = parts.fold(DataQuality.COMPLETE) { a, v -> a.merge(v.holding.quality) },
+                )
+                val marketValue = if (parts.all { it.marketValue != null }) {
+                    parts.mapNotNull { it.marketValue }.fold(BigDecimal.ZERO, BigDecimal::add)
+                } else {
+                    null
+                }
+                val prices = parts.mapNotNull { it.pricePerUnit }.distinct()
+                val dayParts = parts.filter { it.dayChange != null && it.marketValue != null }
+                val dayChange = if (marketValue != null && dayParts.isNotEmpty()) {
+                    val amount = dayParts.mapNotNull { it.dayChange?.amount }
+                        .fold(BigDecimal.ZERO, BigDecimal::add)
+                    val previous = dayParts.fold(BigDecimal.ZERO) { a, v ->
+                        a + (v.marketValue!! - v.dayChange!!.amount)
+                    }
+                    DayChange(
+                        amount,
+                        if (previous.signum() <= 0) null
+                        else amount.divide(previous, 8, RoundingMode.HALF_UP),
+                    )
+                } else {
+                    null
+                }
+                var quality = parts.fold(DataQuality.COMPLETE) { a, v -> a.merge(v.quality) }
+                if (marketValue == null) quality = quality.with(QualityReason.MISSING_PRICE)
+                ValuedHolding(
+                    holding = holding,
+                    pricePerUnit = prices.singleOrNull(),
+                    marketValue = marketValue,
+                    unrealisedGain = if (marketValue != null && totalInvested != null) {
+                        marketValue - totalInvested
+                    } else {
+                        null
+                    },
+                    dayChange = dayChange,
+                    quality = quality,
+                )
+            }
+            .sortedWith(
+                compareBy({ it.holding.key.instrumentId.toString() }),
+            )
+        val contributors = merged.filter { it.dayChange != null && it.marketValue != null }
+        return PortfolioValuation(
+            valuedHoldings = merged,
+            totalMarketValueKnown = merged.mapNotNull { it.marketValue }
+                .fold(BigDecimal.ZERO, BigDecimal::add),
+            missingPriceCount = merged.count { it.marketValue == null },
+            totalUnrealisedGain = if (merged.all { it.unrealisedGain != null }) {
+                merged.mapNotNull { it.unrealisedGain }.fold(BigDecimal.ZERO, BigDecimal::add)
+            } else {
+                null
+            },
+            dayChange = if (contributors.isEmpty()) {
+                null
+            } else {
+                val amount = contributors.mapNotNull { it.dayChange?.amount }
+                    .fold(BigDecimal.ZERO, BigDecimal::add)
+                val previous = contributors.fold(BigDecimal.ZERO) { a, v ->
+                    a + (v.marketValue!! - v.dayChange!!.amount)
+                }
+                DayChange(
+                    amount,
+                    if (previous.signum() <= 0) null
+                    else amount.divide(previous, 8, RoundingMode.HALF_UP),
+                )
+            },
+            assetMix = Analytics.assetMix(merged, instruments),
+            quality = merged.fold(DataQuality.COMPLETE) { a, v -> a.merge(v.quality) },
+        )
+    }
+
     fun portfolioTotals(valuation: PortfolioValuation): PortfolioTotals {
-        val valued = valuation.valuedHoldings.filter { it.marketValue != null }
-        val unpriced = valuation.valuedHoldings.filter { it.marketValue == null }
+        // Per-instrument first (compute_holdings), then totals over
+        // those rows (portfolio_totals): counts are instruments.
+        val merged = mergedByInstrument(valuation).valuedHoldings
+        val valued = merged.filter { it.marketValue != null }
+        val unpriced = merged.filter { it.marketValue == null }
         val netWorth = when {
-            valuation.valuedHoldings.isEmpty() -> BigDecimal.ZERO
+            merged.isEmpty() -> BigDecimal.ZERO
             valued.isEmpty() -> null
             else -> valued.mapNotNull { it.marketValue }
                 .fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
@@ -121,7 +253,7 @@ object Overview {
         val invested = when {
             eligible.isNotEmpty() -> eligible.mapNotNull { it.holding.totalInvested }
                 .fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
-            valuation.valuedHoldings.isEmpty() -> BigDecimal.ZERO
+            merged.isEmpty() -> BigDecimal.ZERO
             else -> null
         }
         val gain = if (netWorth != null && invested != null && eligible.isNotEmpty()) {
@@ -144,7 +276,7 @@ object Overview {
             costUnknownValue = costUnknown.mapNotNull { it.marketValue }
                 .fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa(),
             unpricedCount = unpriced.size,
-            holdingsCount = valuation.valuedHoldings.size,
+            holdingsCount = merged.size,
         )
     }
 
@@ -157,9 +289,10 @@ object Overview {
         valuation: PortfolioValuation,
         instruments: Map<UUID, Instrument> = emptyMap(),
     ): List<AllocationRow> {
-        val totalValue = valuation.valuedHoldings.mapNotNull { it.marketValue }
+        val merged = mergedByInstrument(valuation, instruments).valuedHoldings
+        val totalValue = merged.mapNotNull { it.marketValue }
             .fold(BigDecimal.ZERO, BigDecimal::add)
-        return valuation.valuedHoldings
+        return merged
             .groupBy { instruments[it.holding.key.instrumentId]?.assetClass ?: AssetClass.OTHER }
             .map { (assetClass, rows) ->
                 val priced = rows.filter { it.marketValue != null }
@@ -210,7 +343,7 @@ object Overview {
     }
 
     private fun overviewHoldings(valuation: PortfolioValuation): List<OverviewHolding> {
-        val priced = valuation.valuedHoldings
+        val priced = mergedByInstrument(valuation).valuedHoldings
             .filter { it.marketValue != null && it.marketValue.signum() > 0 }
         val total = priced.mapNotNull { it.marketValue }
             .fold(BigDecimal.ZERO, BigDecimal::add)
@@ -220,7 +353,7 @@ object Overview {
                 key = valued.holding.key,
                 marketValue = valued.marketValue!!,
                 weightPercent = if (total.signum() > 0) {
-                    valued.marketValue.multiply(BigDecimal(100))
+                    valued.marketValue!!.multiply(BigDecimal(100))
                         .divide(total, 4, RoundingMode.HALF_UP)
                 } else {
                     BigDecimal.ZERO
@@ -387,6 +520,9 @@ object Overview {
                 // Standalone fees are drag inside the portfolio, not a
                 // monthly external flow (Chavanni monthly cashflows).
                 is Fee -> Unit
+                // Internal reinvestment: no external money in or out,
+                // and an unknown cost/date is not an excluded flow.
+                is DividendReinvest -> Unit
                 else -> Unit
             }
         }

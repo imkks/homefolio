@@ -153,4 +153,12 @@ data class ClassifiedGain(
     val eligible112A: Boolean,
     val longTermThresholdMonths: Long,
     val warnings: List<String> = emptyList(),
+    /**
+     * Chavanni `loss_not_set_off`: a loss that is reported but takes
+     * no part in set-off or carry-forward (FY 2017-18 s.10(38) /
+     * guessed-class losses, and a pre-1-Apr-2026 SGB redemption loss
+     * on a later/unknown series under the unverified exemption
+     * reading). The estimator skips these rows entirely.
+     */
+    val lossNotSetOff: Boolean = false,
 )

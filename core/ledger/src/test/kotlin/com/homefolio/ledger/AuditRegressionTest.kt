@@ -2,6 +2,7 @@ package com.homefolio.ledger
 
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.EventMeta
 import com.homefolio.model.Fee
 import com.homefolio.model.Money
@@ -83,8 +84,12 @@ class AuditRegressionTest {
     }
 
     @Test
-    fun `partial sells allocate cost paisa-exactly with residual on last slice`() {
-        // Cost 100 over 3 units, sold singly: 33.33 + 33.33 + 33.34.
+    fun `partial sells allocate cost in oracle remaining-balance paisa order`() {
+        // Chavanni _allocate_paisa allocates from the REMAINING
+        // balance each time: cost 100 over 3 units sold singly is
+        // 33.33 (rem 66.67/2) + 33.34 + 33.33 — the residual paisa
+        // is on the SECOND slice, not the last. Exact order, not
+        // just the 1-paisa differential tolerance.
         val events = listOf(
             Buy(
                 meta("2024-01-01"), BigDecimal("3"),
@@ -97,11 +102,165 @@ class AuditRegressionTest {
         val result = HoldingsProjector.project(events)
         val bases = result.realizedGains.map { it.costBasisKnown }
         assertEquals(
-            listOf("33.33", "33.33", "33.34").map { BigDecimal(it) },
+            listOf("33.33", "33.34", "33.33").map { BigDecimal(it) },
             bases,
         )
         assertBd("50", result.totalRealizedGainKnown)
         assertBd("50", result.closedPositions.single().realisedGain)
+    }
+
+    @Test
+    fun `paisa allocation leaves oracle remaining cost after two partial sells`() {
+        // Differential fixture fifo_paisa_allocation, exact values:
+        // realised cost 33.33 + 33.34 = 66.67, gain 81 - 66.67 =
+        // 14.33, remaining 1 unit invested 33.33 (avg 33.33).
+        val result = HoldingsProjector.project(
+            listOf(
+                Buy(
+                    meta("2024-01-02"), BigDecimal("3"),
+                    pricePerUnit = BigDecimal("33.333333"),
+                    totalCost = Money.of("100"),
+                ),
+                Sell(meta("2025-01-02"), BigDecimal("1"), BigDecimal("40")),
+                Sell(meta("2025-02-03"), BigDecimal("1"), BigDecimal("41")),
+            ),
+        )
+        assertBd(
+            "66.67",
+            result.realizedGains.fold(BigDecimal.ZERO) { a, g ->
+                a + g.costBasisKnown
+            },
+        )
+        assertBd("14.33", result.totalRealizedGainKnown)
+        val holding = result.holdings.single()
+        assertBd("1", holding.quantity)
+        assertBd("33.33", holding.totalInvested)
+        assertBd("33.33", holding.avgCost)
+    }
+
+    @Test
+    fun `sell proceeds allocate across lots in oracle remaining-balance order`() {
+        // engine.py sale slices: _allocate_paisa(sale_amt_rem, take,
+        // qty_to_close) per lot, remainders dropping — proceeds 100
+        // over three 1-unit lots is 33.33 + 33.34 + 33.33.
+        val result = HoldingsProjector.project(
+            listOf(
+                buy("1", "10", "2024-01-01"),
+                buy("1", "10", "2024-01-02"),
+                buy("1", "10", "2024-01-03"),
+                Sell(
+                    meta("2024-06-01"), BigDecimal("3"),
+                    totalProceeds = Money.of("100"),
+                ),
+            ),
+        )
+        val slices = result.realizedGains.single().consumptions
+            .map { it.proceedsAllocated }
+        assertEquals(
+            listOf("33.33", "33.34", "33.33").map { BigDecimal(it) },
+            slices,
+        )
+    }
+
+    @Test
+    fun `dividend reinvestment is internal lot and dividend income`() {
+        // Chavanni DIVIDEND_REINVEST is in neither INFLOW_TYPES nor
+        // OUTFLOW_TYPES (analytics/returns.py:78-104), so
+        // portfolio_cashflows emits NO external flow for it and the
+        // instrument is not left out; it is an acquisition lot at
+        // reinvest cost (engine.py ACQUISITION_EVENTS) and dividend
+        // income (analytics/income.py:52). Oracle flows for this
+        // case (differential fixture dividend_reinvest):
+        // -5000 purchase, +6050 terminal; nothing for the -500
+        // reinvestment a plain Buy used to emit.
+        val events = listOf(
+            Buy(
+                meta("2024-01-02"), BigDecimal("250"),
+                pricePerUnit = BigDecimal("20"),
+            ),
+            DividendReinvest(
+                meta("2025-06-02"), BigDecimal("25"),
+                pricePerUnit = BigDecimal("20"),
+                totalCost = Money.of("500"),
+            ),
+        )
+        val extraction = Returns.cashFlows(
+            events,
+            terminalValue = BigDecimal("6050"),
+            terminalDate = LocalDate.of(2026, 1, 1),
+        )
+        assertEquals(
+            listOf(
+                CashFlow(LocalDate.of(2024, 1, 2), BigDecimal("-5000")),
+                CashFlow(LocalDate.of(2026, 1, 1), BigDecimal("6050")),
+            ),
+            extraction.flows,
+        )
+        assertTrue(extraction.skippedInstrumentIds.isEmpty())
+        assertEquals(0, extraction.skippedUnknownCount)
+
+        // Buy-like lot: 275 units, invested 5500 at avg cost 20.
+        val projection = HoldingsProjector.project(events)
+        val holding = projection.holdings.single()
+        assertBd("275", holding.quantity)
+        assertBd("5500", holding.totalInvested)
+        assertBd("20", holding.avgCost)
+        // Dividend income, not cash received.
+        assertBd("500", projection.income.dividends)
+
+        // Monthly external cashflows: no inflow/outflow for the
+        // reinvestment month, and it is not an excluded unknown.
+        val monthly = Overview.monthlyCashflows(
+            events,
+            today = LocalDate.of(2025, 6, 30),
+            months = 1,
+        )
+        val june = monthly.months.single()
+        assertBd("0", june.inflow)
+        assertBd("0", june.outflow)
+        assertEquals(0, monthly.excludedUnknownCount)
+
+        // Income report counts it in its FY (2025-26) as dividend.
+        val income = IncomeAnalytics.report(events, fyStartYear = 2025)
+        assertBd("500", income.totalDividend)
+        assertBd("500", income.totalIncome)
+        assertEquals(1, income.events.size)
+        assertTrue(income.events.single().isDividend)
+    }
+
+    @Test
+    fun `reinvestment with unknown cost or date is not left out`() {
+        // No external money moved, so unknown cost/date cannot make
+        // the instrument left out of XIRR (oracle returns_left_out
+        // has no reinvest reason); the lot is still held, cost
+        // unknown, and the income amount is counted as unknown.
+        val events = listOf(
+            Buy(
+                meta("2024-01-02"), BigDecimal("250"),
+                pricePerUnit = BigDecimal("20"),
+            ),
+            DividendReinvest(meta(null), BigDecimal("25")),
+        )
+        val extraction = Returns.cashFlows(
+            events,
+            terminalValue = BigDecimal("6050"),
+            terminalDate = LocalDate.of(2026, 1, 1),
+        )
+        assertEquals(
+            listOf(
+                CashFlow(LocalDate.of(2024, 1, 2), BigDecimal("-5000")),
+                CashFlow(LocalDate.of(2026, 1, 1), BigDecimal("6050")),
+            ),
+            extraction.flows,
+        )
+        assertTrue(extraction.skippedInstrumentIds.isEmpty())
+        assertEquals(0, extraction.skippedUnknownCount)
+        val holding = HoldingsProjector.project(events).holdings.single()
+        assertBd("275", holding.quantity)
+        assertBd("25", holding.unknownCostQuantity)
+        val income = IncomeAnalytics.report(events, fyStartYear = 2025)
+        assertBd("0", income.totalDividend)
+        assertEquals(1, income.unknownAmountCount)
     }
 
     @Test
@@ -391,7 +550,8 @@ class AuditRegressionTest {
     @Test
     fun `day change percent uses exact difference`() {
         val change = dayChange(BigDecimal("100.004"), BigDecimal("100"))
-        assertBd("0", change.amount)
+        // Unrounded (Chavanni (price-prev)*units); rounding is display-only.
+        assertBd("0.004", change.amount)
         assertBd("0.00004", change.percent)
         assertNull(dayChange(BigDecimal("50"), BigDecimal("-100")).percent)
     }

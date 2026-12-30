@@ -1,0 +1,1370 @@
+{
+  "area": "dedup",
+  "oracleCommit": "82c60bf",
+  "evidence": "oracle-executed (Chavanni preview_import+commit_import, fresh temp DB per case); CAS steps enter at the post-extraction seam (cas_pdf._parse_mf_cas dict / authored Homefolio ParseResult, cross-asserted in the generator); Zerodha/CDSL steps are raw file bytes on both sides",
+  "generator": "tools/differential/gen_dedup.py",
+  "cases": [
+    {
+      "id": "same_zerodha_file_twice",
+      "title": "Same synthetic tradebook imported twice: second import is all duplicates, holdings unchanged",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\nRELIANCE,INE002A01018,2026-04-11,NSE,EQ,buy,5,1310.00,502\n",
+          "expected": {
+            "statuses": [
+              "new",
+              "new"
+            ],
+            "committed": 2,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "15"
+            }
+          }
+        },
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\nRELIANCE,INE002A01018,2026-04-11,NSE,EQ,buy,5,1310.00,502\n",
+          "expected": {
+            "statuses": [
+              "duplicate",
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 2,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": true,
+            "unitsAfter": {
+              "INE002A01018": "15"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INE002A01018": "15"
+      }
+    },
+    {
+      "id": "overlapping_zerodha_statements",
+      "title": "Overlapping tradebooks: shared trade deduped, new trade commits",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\nRELIANCE,INE002A01018,2026-04-11,NSE,EQ,buy,5,1310.00,502\n",
+          "expected": {
+            "statuses": [
+              "new",
+              "new"
+            ],
+            "committed": 2,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "15"
+            }
+          }
+        },
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-11,NSE,EQ,buy,5,1310.00,502\nRELIANCE,INE002A01018,2026-04-15,NSE,EQ,buy,2,1320.00,503\n",
+          "expected": {
+            "statuses": [
+              "duplicate",
+              "new"
+            ],
+            "committed": 1,
+            "duplicate": 1,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "17"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INE002A01018": "17"
+      }
+    },
+    {
+      "id": "overlapping_cas_statements",
+      "title": "Overlapping CAMS CAS statements: shared SIP deduped, new SIP commits",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-a.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-02-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "50.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "90.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-02-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "50.000",
+                "amc": "PPFAS Mutual Fund"
+              },
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "90.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "new",
+              "new"
+            ],
+            "committed": 2,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "90"
+            }
+          }
+        },
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-b.pdf",
+          "opening": "50.000",
+          "rows": [
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "90.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-04-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "45.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "135.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "90.000",
+                "amc": "PPFAS Mutual Fund"
+              },
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-04-05",
+                "quantity": "45",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "135.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "duplicate",
+              "new"
+            ],
+            "committed": 1,
+            "duplicate": 1,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "135"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INF879O01027": "135"
+      }
+    },
+    {
+      "id": "twin_identical_trades_no_trade_id",
+      "title": "Twin identical trades in one tradebook (no trade id, occurrence copies): both commit; re-import duplicates both",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,\n",
+          "expected": {
+            "statuses": [
+              "new",
+              "new"
+            ],
+            "committed": 2,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "20"
+            }
+          }
+        },
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,\n\n",
+          "expected": {
+            "statuses": [
+              "duplicate",
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 2,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "20"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INE002A01018": "20"
+      }
+    },
+    {
+      "id": "twin_identical_trades_distinct_trade_ids",
+      "title": "Twin identical trades with distinct trade ids: both commit; re-import duplicates both",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,502\n",
+          "expected": {
+            "statuses": [
+              "new",
+              "new"
+            ],
+            "committed": 2,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "20"
+            }
+          }
+        },
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,502\n\n",
+          "expected": {
+            "statuses": [
+              "duplicate",
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 2,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "20"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INE002A01018": "20"
+      }
+    },
+    {
+      "id": "twin_same_trade_id_intra_file",
+      "title": "Same trade id twice in one file: parser drops the repeat (parserSkipped=1); re-import duplicates the survivor",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\n",
+          "expected": {
+            "statuses": [
+              "new"
+            ],
+            "committed": 1,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 1,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "10"
+            }
+          }
+        },
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\nRELIANCE,INE002A01018,2026-04-10,NSE,EQ,buy,10,1300.00,501\n\n",
+          "expected": {
+            "statuses": [
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 1,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 1,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "10"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INE002A01018": "10"
+      }
+    },
+    {
+      "id": "cross_source_cas_then_zerodha_mf",
+      "title": "Same MF purchase in CAMS CAS then Zerodha MF tradebook: oracle behaviour recorded as-is",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-a.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "40.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "40.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "new"
+            ],
+            "committed": 1,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "40"
+            }
+          }
+        },
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-MF.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nPPFCF,INF879O01027,2026-03-05,NSE,MF,buy,40,125.00,777\n",
+          "expected": {
+            "statuses": [
+              "new"
+            ],
+            "committed": 1,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "80"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INF879O01027": "80"
+      }
+    },
+    {
+      "id": "cross_source_zerodha_mf_then_cas",
+      "title": "Same MF purchase in Zerodha MF tradebook then CAMS CAS: oracle behaviour recorded as-is (asymmetric with the reverse order)",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-MF.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nPPFCF,INF879O01027,2026-03-05,NSE,MF,buy,40,125.00,777\n",
+          "expected": {
+            "statuses": [
+              "new"
+            ],
+            "committed": 1,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "40"
+            }
+          }
+        },
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-a.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "40.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "40.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "conflict"
+            ],
+            "committed": 0,
+            "duplicate": 0,
+            "conflict": 1,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "40"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INF879O01027": "40"
+      }
+    },
+    {
+      "id": "cross_source_tradebook_then_cdsl_cas_settles",
+      "title": "Equity buy in tradebook, delivery credit in CDSL CAS: settles, no double count; same CDSL file again",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "zerodha_csv",
+          "fileName": "tradebook-AB1234-EQ.csv",
+          "content": "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\nRELIANCE,INE002A01018,2026-11-20,NSE,EQ,buy,10,2950.50,501\n",
+          "expected": {
+            "statuses": [
+              "new"
+            ],
+            "committed": 1,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "10"
+            }
+          }
+        },
+        {
+          "kind": "cdsl_csv",
+          "fileName": "nov.csv",
+          "content": "\"BO ID\",\"1208160012345678\"\n\"PAN\",\"ABCDE1234F\"\n\"Period\",\"01-11-2026 to 30-11-2026\"\n\n\"Txn Date\",\"Settlement ID\",\"ISIN\",\"Security Description\",\"Debit/Credit\",\"Quantity\",\"Current Balance\",\"Counter Party BO ID\",\"Description\"\n\"23-11-2026\",\"2026221\",\"INE002A01018\",\"RELIANCE\",\"CR\",\"10.000\",\"10\",\"1208160000000000\",\"Market Purchase\"\n",
+          "expected": {
+            "statuses": [
+              "settles"
+            ],
+            "committed": 0,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 1,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INE002A01018": "10"
+            }
+          }
+        },
+        {
+          "kind": "cdsl_csv",
+          "fileName": "nov.csv",
+          "content": "\"BO ID\",\"1208160012345678\"\n\"PAN\",\"ABCDE1234F\"\n\"Period\",\"01-11-2026 to 30-11-2026\"\n\n\"Txn Date\",\"Settlement ID\",\"ISIN\",\"Security Description\",\"Debit/Credit\",\"Quantity\",\"Current Balance\",\"Counter Party BO ID\",\"Description\"\n\"23-11-2026\",\"2026221\",\"INE002A01018\",\"RELIANCE\",\"CR\",\"10.000\",\"10\",\"1208160000000000\",\"Market Purchase\"\n",
+          "expected": {
+            "statuses": [
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 1,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": true,
+            "unitsAfter": {
+              "INE002A01018": "10"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INE002A01018": "10"
+      }
+    },
+    {
+      "id": "cancelled_leg_removal_and_reimport",
+      "title": "Statement A imports a SIP; statement B shows it dishonoured (cancelled-leg removal); re-importing A must not resurrect it; re-importing B removes nothing twice",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-a.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-02-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "50.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "90.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-02-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "50.000",
+                "amc": "PPFAS Mutual Fund"
+              },
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "90.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "new",
+              "new"
+            ],
+            "committed": 2,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "90"
+            }
+          }
+        },
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-b.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-02-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "50.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "90.000",
+              "disposition": "cancelled_original"
+            },
+            {
+              "date": "2026-03-08",
+              "description": "SIP Dishonoured",
+              "amount": "-5000.00",
+              "units": "-40.000",
+              "nav": "125.0000",
+              "type": "REVERSAL",
+              "balance": null,
+              "disposition": "cancelled_reversal"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-02-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "50.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": [
+              {
+                "accountKey": "mf_folio:PPFAS Mutual Fund:10293847/01",
+                "instrumentKey": "INF879O01027",
+                "eventType": "BUY",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "amount": "5000",
+                "folioMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F"
+              },
+              {
+                "accountKey": "mf_folio:PPFAS Mutual Fund:10293847/01",
+                "instrumentKey": "INF879O01027",
+                "eventType": "TRANSFER_OUT",
+                "tradeDate": "2026-03-08",
+                "quantity": "40",
+                "amount": "5000",
+                "folioMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F"
+              }
+            ]
+          },
+          "expected": {
+            "statuses": [
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 1,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 1,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "50"
+            }
+          }
+        },
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-a-again.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-02-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "50.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "90.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-02-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "50.000",
+                "amc": "PPFAS Mutual Fund"
+              },
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "90.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "duplicate",
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 2,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "50"
+            }
+          }
+        },
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-b-again.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-02-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "50.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "90.000",
+              "disposition": "cancelled_original"
+            },
+            {
+              "date": "2026-03-08",
+              "description": "SIP Dishonoured",
+              "amount": "-5000.00",
+              "units": "-40.000",
+              "nav": "125.0000",
+              "type": "REVERSAL",
+              "balance": null,
+              "disposition": "cancelled_reversal"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-02-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "50.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": [
+              {
+                "accountKey": "mf_folio:PPFAS Mutual Fund:10293847/01",
+                "instrumentKey": "INF879O01027",
+                "eventType": "BUY",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "amount": "5000",
+                "folioMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F"
+              },
+              {
+                "accountKey": "mf_folio:PPFAS Mutual Fund:10293847/01",
+                "instrumentKey": "INF879O01027",
+                "eventType": "TRANSFER_OUT",
+                "tradeDate": "2026-03-08",
+                "quantity": "40",
+                "amount": "5000",
+                "folioMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F"
+              }
+            ]
+          },
+          "expected": {
+            "statuses": [
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 1,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "50"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INF879O01027": "50"
+      }
+    },
+    {
+      "id": "identical_sip_amounts_different_dates",
+      "title": "Identical SIP amounts/units on different dates are not deduped; re-import duplicates both",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-sip.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-02-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "50.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "100.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-02-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "50.000",
+                "amc": "PPFAS Mutual Fund"
+              },
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "100.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "new",
+              "new"
+            ],
+            "committed": 2,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "100"
+            }
+          }
+        },
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-sip-again.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-02-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "50.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "50.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "100.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-02-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "50.000",
+                "amc": "PPFAS Mutual Fund"
+              },
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "50",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "100.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "duplicate",
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 2,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "100"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INF879O01027": "100"
+      }
+    },
+    {
+      "id": "identical_sip_same_date_twins_balance_progresses",
+      "title": "Two identical same-day SIP mandates (printed balance progresses 40 -> 80): both commit; re-import duplicates both",
+      "oracle": "oracle-executed: preview_import+commit_import on a fresh temp DB; holdings via compute_holdings",
+      "steps": [
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-twins.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "40.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "80.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "40.000",
+                "amc": "PPFAS Mutual Fund"
+              },
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "80.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "new",
+              "new"
+            ],
+            "committed": 2,
+            "duplicate": 0,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "80"
+            }
+          }
+        },
+        {
+          "kind": "cams_cas",
+          "fileName": "cas-twins-again.pdf",
+          "opening": "0.000",
+          "rows": [
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "40.000",
+              "disposition": "transaction"
+            },
+            {
+              "date": "2026-03-05",
+              "description": "Purchase - SIP",
+              "amount": "5000.00",
+              "units": "40.000",
+              "nav": "125.0000",
+              "type": "PURCHASE_SIP",
+              "balance": "80.000",
+              "disposition": "transaction"
+            }
+          ],
+          "homefolio": {
+            "transactions": [
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "40.000",
+                "amc": "PPFAS Mutual Fund"
+              },
+              {
+                "source": "CAMS_CAS",
+                "isin": "INF879O01027",
+                "name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                "folioMasked": "XXXXXX3847",
+                "accountMasked": "XXXXXX3847",
+                "panMasked": "XXXXX1234F",
+                "type": "PURCHASE",
+                "tradeDate": "2026-03-05",
+                "quantity": "40",
+                "price": "125",
+                "amount": "5000",
+                "currency": "INR",
+                "balance": "80.000",
+                "amc": "PPFAS Mutual Fund"
+              }
+            ],
+            "cancelled": []
+          },
+          "expected": {
+            "statuses": [
+              "duplicate",
+              "duplicate"
+            ],
+            "committed": 0,
+            "duplicate": 2,
+            "conflict": 0,
+            "settles": 0,
+            "parserSkipped": 0,
+            "cancelledRemovals": 0,
+            "oracleAlreadyImported": false,
+            "unitsAfter": {
+              "INF879O01027": "80"
+            }
+          }
+        }
+      ],
+      "expectedFinalUnits": {
+        "INF879O01027": "80"
+      }
+    }
+  ]
+}

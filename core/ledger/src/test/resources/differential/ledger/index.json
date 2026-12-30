@@ -1,0 +1,284 @@
+{
+ "cases": [
+  {
+   "case": "fifo_partial_sell_fees",
+   "covers": [
+    "buy",
+    "sell",
+    "fifo",
+    "partial_sell",
+    "realised_gain",
+    "fees",
+    "day_change",
+    "xirr"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "43.6"
+  },
+  {
+   "case": "fifo_paisa_allocation",
+   "covers": [
+    "fifo",
+    "partial_sell",
+    "paisa_rounding",
+    "realised_gain"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "21.4"
+  },
+  {
+   "case": "intraday_netting_fees",
+   "covers": [
+    "intraday_netting",
+    "speculative",
+    "fees",
+    "xirr"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "17.7"
+  },
+  {
+   "case": "intraday_partial_net_buy",
+   "covers": [
+    "intraday_netting",
+    "speculative",
+    "paisa_split"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "17.2"
+  },
+  {
+   "case": "intraday_net_sell_consumes_oldest",
+   "covers": [
+    "intraday_netting",
+    "speculative",
+    "fifo",
+    "realised_gain"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "16.2"
+  },
+  {
+   "case": "split_then_partial_sell",
+   "covers": [
+    "split",
+    "fifo",
+    "realised_gain",
+    "avg_cost"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "13.9"
+  },
+  {
+   "case": "bonus_equity_whole_unit_floor",
+   "covers": [
+    "bonus",
+    "whole_unit_floor",
+    "avg_cost"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "-5.3"
+  },
+  {
+   "case": "bonus_mf_fractional",
+   "covers": [
+    "bonus",
+    "fractional_units",
+    "mutual_fund"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "9.5"
+  },
+  {
+   "case": "dividend_idcw_payout",
+   "covers": [
+    "dividend",
+    "idcw",
+    "income",
+    "xirr"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "12"
+  },
+  {
+   "case": "dividend_reinvest",
+   "covers": [
+    "dividend",
+    "idcw",
+    "reinvest"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "10"
+  },
+  {
+   "case": "switch_between_funds",
+   "covers": [
+    "switch",
+    "realised_gain",
+    "xirr",
+    "day_change"
+   ],
+   "hf_status": "assert",
+   "holdings": 2,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "20.4"
+  },
+  {
+   "case": "multi_folio_same_scheme",
+   "covers": [
+    "multi_folio",
+    "aggregation",
+    "fractional_units",
+    "day_change"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "20.3"
+  },
+  {
+   "case": "cas_tradebook_opening_fully_explained",
+   "covers": [
+    "cas_tradebook_pooling",
+    "opening_explained",
+    "no_double_count"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "19.8"
+  },
+  {
+   "case": "cas_tradebook_opening_partial_explained",
+   "covers": [
+    "cas_tradebook_pooling",
+    "opening_explained",
+    "unknown_cost",
+    "xirr_left_out"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": null
+  },
+  {
+   "case": "cas_demat_disposal_pools_tradebook",
+   "covers": [
+    "cas_tradebook_pooling",
+    "linked_pooling",
+    "realised_gain"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "36.7"
+  },
+  {
+   "case": "cas_demat_unpriced_debit_pools",
+   "covers": [
+    "cas_tradebook_pooling",
+    "linked_pooling",
+    "unknown_proceeds",
+    "xirr_left_out"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": null
+  },
+  {
+   "case": "unpriced_and_unknown_cost_exclusion",
+   "covers": [
+    "unpriced_exclusion",
+    "unknown_cost",
+    "multi_folio",
+    "day_change_denominator",
+    "xirr_left_out"
+   ],
+   "hf_status": "assert",
+   "holdings": 3,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "20.3"
+  },
+  {
+   "case": "opening_lot_known_cost_and_date",
+   "covers": [
+    "opening_lot",
+    "known_cost",
+    "xirr_cashflow_date"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "25.1"
+  },
+  {
+   "case": "short_period_xirr_not_annualised",
+   "covers": [
+    "xirr",
+    "short_period",
+    "partial_sell"
+   ],
+   "hf_status": "assert",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "26"
+  },
+  {
+   "case": "sell_all_closed_position",
+   "covers": [
+    "closed_position",
+    "realised_gain",
+    "xirr",
+    "totals_zero"
+   ],
+   "hf_status": "assert",
+   "holdings": 0,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "49.8"
+  },
+  {
+   "case": "merger_known_gap",
+   "covers": [
+    "merger",
+    "known_gap"
+   ],
+   "hf_status": "known_gap",
+   "holdings": 1,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "22.5"
+  },
+  {
+   "case": "demerger_known_gap",
+   "covers": [
+    "demerger",
+    "known_gap",
+    "cost_apportionment"
+   ],
+   "hf_status": "known_gap",
+   "holdings": 2,
+   "provenance": "oracle",
+   "xirr_oracle_rate_pct": "26.5"
+  }
+ ]
+}

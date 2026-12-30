@@ -1,0 +1,153 @@
+{
+ "case": "cas_demat_disposal_pools_tradebook",
+ "covers": [
+  "cas_tradebook_pooling",
+  "linked_pooling",
+  "realised_gain"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2025-01-02",
+    "900"
+   ],
+   [
+    "2026-01-01",
+    "640"
+   ]
+  ],
+  "day_change": {
+   "amount": "20",
+   "holdings_count": 1,
+   "pct": "3.225806451612903225806451613"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "10",
+    "cost_basis": "400",
+    "day_change": "20",
+    "day_change_pct": "3.225806451612903225806451613",
+    "instrument": "eq",
+    "market_value": "640",
+    "units": "40",
+    "unrealised_gain": "240"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "600",
+   "gain": "300",
+   "proceeds": "900",
+   "units": "60",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "240",
+   "gain_pct": "60",
+   "holdings_count": 1,
+   "invested": "400",
+   "net_worth": "640",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "36.7",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.3673035107228123"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   },
+   {
+    "key": "demat",
+    "kind": "demat"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "demat",
+    "date": "2025-01-02",
+    "depository": true,
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "15",
+    "quantity": "60",
+    "source": "cas_cdsl"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "16",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "15.5",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "mapping_notes": [
+  "Homefolio: broker and demat are both DEMAT accounts of one person; ProjectionContext pooling draws the broker lot."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Priced demat disposal pools same-PAN broker tradebook lots",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

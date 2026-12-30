@@ -1,0 +1,148 @@
+{
+ "case": "merger_known_gap",
+ "covers": [
+  "merger",
+  "known_gap"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2026-01-01",
+    "1500"
+   ]
+  ],
+  "day_change": {
+   "amount": "50",
+   "holdings_count": 1,
+   "pct": "3.44827586206896551724137931"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "20",
+    "cost_basis": "1000",
+    "day_change": "50",
+    "day_change_pct": "3.44827586206896551724137931",
+    "instrument": "newco",
+    "market_value": "1500",
+    "units": "50",
+    "unrealised_gain": "500"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "500",
+   "gain_pct": "50",
+   "holdings_count": 1,
+   "invested": "1000",
+   "net_worth": "1500",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "22.5",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.22474487139158889"
+  }
+ },
+ "hf_status": "known_gap",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-02-03",
+    "instrument": "eq",
+    "kind": "merger",
+    "new_instrument": "newco",
+    "ratio_den": "2",
+    "ratio_num": "1"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   },
+   {
+    "isin": "INE000A01005",
+    "key": "newco",
+    "kind": "equity",
+    "name": "Synthetic NewCo",
+    "ticker": "SYNNEW"
+   }
+  ],
+  "prices": [
+   {
+    "current": "30",
+    "current_date": "2025-12-31",
+    "instrument": "newco",
+    "prev": "29",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "known_gap_reason": "Homefolio event model has no merger type (10 event types; merger/demerger lot carry classified missing/large in docs/parity-loop-2026-12-30.md). Oracle expectation pinned here so the case is ready to assert the day the model lands; a red test today would block every build for an already-classified gap.",
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Merger 1 new share per 2 held, cost carried (KNOWN GAP)",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

@@ -61,8 +61,15 @@ data class Money(val amount: BigDecimal, val currency: String = INR) : Comparabl
     }
 }
 
-/** HALF_UP to scale 2 (paisa). */
-fun BigDecimal.roundToPaisa(): BigDecimal = setScale(2, RoundingMode.HALF_UP)
+/**
+ * Chavanni `to_paisa` = `without_noise` then paisa HALF_UP:
+ * quantise to 1e-12 first (HALF_UP), then to paisa. That is not a
+ * float-artefact eraser below the half-paisa: 100.0049999999999
+ * quantises to 100.005000000000 at scale 12, so it rounds to
+ * 100.01, exactly as the oracle does.
+ */
+fun BigDecimal.roundToPaisa(): BigDecimal =
+    setScale(12, RoundingMode.HALF_UP).setScale(2, RoundingMode.HALF_UP)
 
 /**
  * Indian digit grouping: last three digits, then pairs.
@@ -70,7 +77,10 @@ fun BigDecimal.roundToPaisa(): BigDecimal = setScale(2, RoundingMode.HALF_UP)
  */
 fun formatIndianAmount(amount: BigDecimal, decimals: Int = 2, symbol: String = ""): String {
     require(decimals >= 0) { "decimals must be >= 0" }
-    val scaled = amount.setScale(decimals, RoundingMode.HALF_UP)
+    // Oracle format_inr: without_noise(amount) before quantising to
+    // the shown decimals, so 100.0049999999999 shows 100.01.
+    val scaled = amount.setScale(12, RoundingMode.HALF_UP)
+        .setScale(decimals, RoundingMode.HALF_UP)
     val negative = scaled.signum() < 0
     val plain = scaled.abs().toPlainString()
     val intPart = plain.substringBefore('.')

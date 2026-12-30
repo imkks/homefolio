@@ -105,8 +105,11 @@ data class Schedule112AWorksheet(
         }
     }
 
+    // Oracle pack _money: to_paisa — noise-strip to scale 12
+    // before paisa rounding, so 100.0049999999999 prints 100.01.
     private fun num(v: BigDecimal?): String =
-        v?.setScale(2, RoundingMode.HALF_UP)?.toPlainString() ?: ""
+        v?.setScale(12, RoundingMode.HALF_UP)
+            ?.setScale(2, RoundingMode.HALF_UP)?.toPlainString() ?: ""
 
     /** Units keep full precision (MF units to 3+ decimals); never 2dp-rounded. */
     private fun qty(v: BigDecimal?): String =
@@ -156,13 +159,34 @@ object Schedule112A {
                 lot.fmv31Jan2018PerUnit * lot.quantity else null
             val lower = if (pre2018 && totalFmv != null)
                 minOf(lot.saleConsiderationTotal, totalFmv) else null
+            // Oracle quantize(Decimal("0.0001")): HALF_EVEN.
             val salePerUnit = lot.quantity?.takeIf { it.signum() != 0 }?.let {
-                lot.saleConsiderationTotal.divide(it, 4, RoundingMode.HALF_UP)
+                lot.saleConsiderationTotal.divide(it, 4, RoundingMode.HALF_EVEN)
             }
             val totalDeductions = c.effectiveCost?.plus(lot.transferExpenses)
+            // Oracle acquired tag uses holding_from: a split gain
+            // counts from the split date, a split loss from original
+            // acquisition (so a pre-2018 lot split later and sold at
+            // a loss still tags "on or before", while its FMV fields
+            // stay not-applicable via pre2018 above). Gain is the
+            // paisa test from actual cost (lot_is_gain), never the
+            // raw or grandfathered gain: a sub-paisa raw gain is
+            // break-even and keeps the acquisition date.
+            fun paisa(v: BigDecimal): BigDecimal =
+                v.setScale(12, RoundingMode.HALF_UP).setScale(2, RoundingMode.HALF_UP)
+            val paisaGain = lot.costTotal?.let {
+                paisa(lot.saleConsiderationTotal) - paisa(lot.transferExpenses) -
+                    paisa(it) > BigDecimal.ZERO
+            } ?: false
+            val holdingFrom = if (lot.splitDate != null && paisaGain) {
+                maxOf(lot.acquisitionDate ?: lot.splitDate, lot.splitDate)
+            } else {
+                lot.acquisitionDate
+            }
             rows += Schedule112ARow(
                 lotId = lot.id,
-                acquiredOnOrBefore31Jan2018 = pre2018,
+                acquiredOnOrBefore31Jan2018 =
+                    holdingFrom != null && !holdingFrom.isAfter(LocalDate.of(2018, 1, 31)),
                 transferredOnOrAfter23Jul2024 =
                     !lot.saleDate.isBefore(TaxRulesCatalog.BUDGET_2024_EFFECTIVE),
                 isin = lot.isin,

@@ -1,0 +1,153 @@
+{
+ "case": "multi_folio_same_scheme",
+ "covers": [
+  "multi_folio",
+  "aggregation",
+  "fractional_units",
+  "day_change"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2024-06-03",
+    "-606"
+   ],
+   [
+    "2026-01-01",
+    "2257.5"
+   ]
+  ],
+  "day_change": {
+   "amount": "75.25",
+   "holdings_count": 1,
+   "pct": "3.44827586206896551724137931"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "folio1",
+     "folio2"
+    ],
+    "avg_cost": "10.67109634551495016611295681",
+    "cost_basis": "1606",
+    "day_change": "75.25",
+    "day_change_pct": "3.44827586206896551724137931",
+    "instrument": "fund",
+    "market_value": "2257.5",
+    "units": "150.5",
+    "unrealised_gain": "651.5"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "651.5",
+   "gain_pct": "40.56662515566625155666251557",
+   "holdings_count": 1,
+   "invested": "1606",
+   "net_worth": "2257.5",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "20.3",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.20261424362055575"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "folio1",
+    "kind": "mf_folio"
+   },
+   {
+    "key": "folio2",
+    "kind": "mf_folio"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "folio1",
+    "date": "2024-01-02",
+    "instrument": "fund",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "cas_mf"
+   },
+   {
+    "account": "folio2",
+    "amount": "606",
+    "date": "2024-06-03",
+    "instrument": "fund",
+    "kind": "buy",
+    "price": "12",
+    "quantity": "50.5",
+    "source": "cas_mf"
+   }
+  ],
+  "instruments": [
+   {
+    "amfi": "100001",
+    "isin": "INF000A01001",
+    "key": "fund",
+    "kind": "mutual_fund",
+    "name": "Synthetic Fund Growth",
+    "option": "growth"
+   }
+  ],
+  "prices": [
+   {
+    "current": "15",
+    "current_date": "2025-12-31",
+    "instrument": "fund",
+    "prev": "14.5",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Same scheme in two folios aggregates to one holding",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

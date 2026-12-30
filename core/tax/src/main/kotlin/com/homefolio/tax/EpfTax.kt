@@ -11,6 +11,10 @@ import java.math.RoundingMode
  * @param employerContribution null = not recorded. The Rs 5,00,000
  *   threshold applies only when the employer part is recorded as zero
  *   for the whole year; otherwise Rs 2,50,000.
+ * @param totalContribution the year's whole contribution. Required
+ *   whenever either part is missing (oracle `_epf_contribution_parts`
+ *   always has the event amount): without it the missing part would
+ *   silently read as zero and understate the own contribution.
  */
 data class EpfYearInput(
     val financialYear: FiscalYear,
@@ -64,6 +68,18 @@ object EpfTax {
         openingTaxable: BigDecimal? = BigDecimal.ZERO,
         openingUnknownComposition: BigDecimal = BigDecimal.ZERO,
     ): List<EpfYearResult> {
+        // A missing (or negative, i.e. unrecorded) part can only be
+        // derived from the total; require it per input row, before
+        // duplicate years merge.
+        for (raw in years) {
+            val own = raw.ownContribution?.takeIf { it.signum() >= 0 }
+            val employer = raw.employerContribution?.takeIf { it.signum() >= 0 }
+            val total = raw.totalContribution?.takeIf { it.signum() >= 0 }
+            require((own != null && employer != null) || total != null) {
+                "EPF FY ${raw.financialYear.label}: totalContribution is " +
+                    "required when the own/employer split is not fully recorded"
+            }
+        }
         var nonTaxable = openingNonTaxable.coerceAtLeast(BigDecimal.ZERO)
         var taxable: BigDecimal? = openingTaxable?.coerceAtLeast(BigDecimal.ZERO)
         var unknown = openingUnknownComposition.coerceAtLeast(BigDecimal.ZERO)
@@ -84,9 +100,16 @@ object EpfTax {
                     employerContribution = rows.map { it.employerContribution }
                         .takeIf { parts -> parts.all { it != null } }
                         ?.fold(BigDecimal.ZERO) { a, v -> a + v!! },
-                    totalContribution = rows.map { it.totalContribution }
-                        .takeIf { parts -> parts.all { it != null } }
-                        ?.fold(BigDecimal.ZERO) { a, v -> a + v!! },
+                    // Effective total per row (recorded total, else
+                    // own+employer — validation guarantees one), so
+                    // merging cannot lose a row's total and leave a
+                    // missing part to read as zero.
+                    totalContribution = rows.fold(BigDecimal.ZERO) { a, r ->
+                        val own = r.ownContribution?.takeIf { it.signum() >= 0 }
+                        val employer = r.employerContribution?.takeIf { it.signum() >= 0 }
+                        a + (r.totalContribution?.takeIf { it.signum() >= 0 }
+                            ?: (own!! + employer!!))
+                    },
                     interestCredited = rows.fold(BigDecimal.ZERO) { a, r -> a + r.interestCredited },
                     withdrawal = rows.fold(BigDecimal.ZERO) { a, r -> a + r.withdrawal },
                 )
@@ -119,15 +142,27 @@ object EpfTax {
             } else {
                 THRESHOLD_WITH_EMPLOYER
             }
+            // Chavanni _epf_contribution_parts: both recorded -> as
+            // recorded; only own -> employer is the remainder of the
+            // total; only employer -> own is the remainder (estimated,
+            // never the whole total on top of the employer part);
+            // neither -> the whole total is own (estimated).
+            val ownRecorded = year.ownContribution != null
             val own = year.ownContribution ?: run {
                 estimated = true
                 notes += "Employee/employer split not recorded: the whole " +
                     "contribution is counted as the person's own (estimated)."
-                year.totalContribution ?: BigDecimal.ZERO
+                val total = year.totalContribution ?: BigDecimal.ZERO
+                val employerPart = year.employerContribution ?: BigDecimal.ZERO
+                (total - employerPart).coerceAtLeast(BigDecimal.ZERO)
             }
             val employer = year.employerContribution
-                ?: (year.totalContribution?.minus(own)?.coerceAtLeast(BigDecimal.ZERO)
-                    ?: BigDecimal.ZERO)
+                ?: if (ownRecorded) {
+                    (year.totalContribution?.minus(own)?.coerceAtLeast(BigDecimal.ZERO)
+                        ?: BigDecimal.ZERO)
+                } else {
+                    BigDecimal.ZERO
+                }
             val excess = if (pre2021) {
                 BigDecimal.ZERO
             } else {
@@ -147,7 +182,7 @@ object EpfTax {
                     nonTaxable += interest
                 }
                 taxable == null || unknown.signum() > 0 ||
-                    (interest.signum() > 0 && nonTaxable.signum() == 0 &&
+                    (nonTaxable.signum() == 0 &&
                         (taxable == null || taxable!!.signum() == 0)) -> {
                     taxableInterest = null
                     exemptInterest = null
@@ -160,7 +195,9 @@ object EpfTax {
                     taxableInterest = if (total.signum() == 0) {
                         BigDecimal.ZERO
                     } else {
-                        (interest * taxable!!).divide(total, 2, RoundingMode.HALF_UP)
+                        // Oracle quantize(Decimal("0.01")): HALF_EVEN.
+                        (interest * taxable!!).divide(total, 2, RoundingMode.HALF_EVEN)
+                            .coerceIn(BigDecimal.ZERO, interest)
                     }
                     exemptInterest = interest - taxableInterest
                     taxable = taxable!! + taxableInterest

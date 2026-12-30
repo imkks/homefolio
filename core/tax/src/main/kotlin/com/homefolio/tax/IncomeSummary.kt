@@ -1,6 +1,7 @@
 package com.homefolio.tax
 
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 
 enum class IncomeKind {
@@ -31,11 +32,12 @@ enum class IncomeTaxTreatment {
 
 /**
  * @param amount null = unknown amount; excluded from totals, counted in unknownCount.
- * @param payerDomestic for dividends: true = Indian company (INE/IN9
- *   ISIN, or INF/AMFI for funds), false = foreign payer, null = payer
- *   not identified. Before 1 Apr 2020 only domestic dividends were
- *   exempt; foreign and unidentified-payer dividends are taxable
- *   (unidentified labelled not verified), per Chavanni.
+ * @param payerDomestic for dividends and MF IDCW: true = Indian
+ *   payer (INE/IN9 ISIN for a company, INF/AMFI for a fund), false =
+ *   foreign payer, null = payer not identified. Before 1 Apr 2020
+ *   only domestic-company dividends (s.10(34)) and Indian-fund IDCW
+ *   (s.10(35)) were exempt; foreign and unidentified-payer amounts
+ *   are taxable (unidentified labelled not verified), per Chavanni.
  */
 data class IncomeEvent(
     val id: String,
@@ -83,10 +85,9 @@ data class IncomeSummary(
  * the recipient's hands; before that, domestic-company dividends and MF
  * income were exempt (old ss.10(34)/(35)), except domestic dividends
  * above Rs 10 lakh in a year, taxed at 10% on the excess (s.115BBDA,
- * not verified for later amendments). The payer's domicile is not in
- * [IncomeEvent], so pre-2020 amounts are read as domestic — a foreign
- * dividend was never exempt and must be entered as [IncomeKind.OTHER]
- * or adjusted by hand. FD,
+ * not verified for later amendments). Pre-2020 exemption needs an
+ * identified domestic payer ([IncomeEvent.payerDomestic] true);
+ * foreign/unidentified dividends and IDCW are slab-taxable. FD,
  * savings, bond and SGB interest at slab; PPF interest/maturity exempt
  * (EEE); EPF exempt subject to conditions (5 years' service; interest on
  * employee contribution above Rs 2.5 lakh/yr taxable); NPS annuity taxable
@@ -97,12 +98,25 @@ data class IncomeSummary(
  */
 object IncomeSummariser {
 
-    /** Date-aware treatment; pre-1-Apr-2020 dividends/IDCW were exempt. */
-    fun treatment(kind: IncomeKind, date: LocalDate): IncomeTaxTreatment =
+    /**
+     * Date- and payer-aware treatment: pre-1-Apr-2020 dividends/IDCW
+     * were exempt only from an identified domestic payer; a foreign
+     * or unidentified payer is taxable at slab (oracle
+     * `_dividend_payer` indian_company/indian_fund gate).
+     */
+    fun treatment(
+        kind: IncomeKind,
+        date: LocalDate,
+        payerDomestic: Boolean? = null,
+    ): IncomeTaxTreatment =
         if ((kind == IncomeKind.DIVIDEND_EQUITY || kind == IncomeKind.MF_IDCW) &&
             date.isBefore(LocalDate.of(2020, 4, 1))
         ) {
-            IncomeTaxTreatment.EXEMPT
+            if (payerDomestic == true) {
+                IncomeTaxTreatment.EXEMPT
+            } else {
+                IncomeTaxTreatment.SLAB
+            }
         } else {
             treatment(kind)
         }
@@ -134,15 +148,24 @@ object IncomeSummariser {
             Triple("16 March to 31 March", LocalDate.of(y + 1, 3, 16), LocalDate.of(y + 1, 3, 31)),
         )
         val checked = y == 2022 || y == 2025
-        val dividends = events.filter {
-            it.kind == IncomeKind.DIVIDEND_EQUITY && it.date in fy && it.amount != null
+        // Oracle quantises each amount to the paisa (_q2, direct
+        // HALF_UP) and skips amounts that quantise to <= 0.
+        val dividends = events.mapNotNull { e ->
+            val amount = e.amount?.setScale(2, RoundingMode.HALF_UP)
+            if (e.kind == IncomeKind.DIVIDEND_EQUITY && e.date in fy &&
+                amount != null && amount.signum() > 0
+            ) {
+                e.date to amount
+            } else {
+                null
+            }
         }
         return bounds.map { (label, from, to) ->
             DividendPeriodTotal(
                 label = label, from = from, to = to,
                 dividendTotal = dividends
-                    .filter { !it.date.isBefore(from) && !it.date.isAfter(to) }
-                    .fold(BigDecimal.ZERO) { acc, e -> acc + e.amount!! },
+                    .filter { !it.first.isBefore(from) && !it.first.isAfter(to) }
+                    .fold(BigDecimal.ZERO) { acc, e -> acc + e.second },
                 formChecked = checked,
             )
         }
@@ -159,31 +182,47 @@ object IncomeSummariser {
 
         // s.115BBDA: first Rs 10 lakh of pre-1-Apr-2020 domestic
         // dividends in the FY exempt, excess at 10% (per PAN; this
-        // summary is already per person in the app wiring).
-        var pre2020DividendExemptLeft = BigDecimal("1000000")
+        // summary is already per person in the app wiring). The
+        // section applies only from FY 2016-17 (oracle
+        // DIVIDEND_115BBDA_FROM): earlier domestic dividends are
+        // wholly exempt, however large.
+        var pre2020DividendExemptLeft = if (fy.startYear >= 2016) {
+            BigDecimal("1000000")
+        } else {
+            BigDecimal("999999999999")
+        }
         var specialTaxable = BigDecimal.ZERO
         for (e in inFy.sortedBy { it.date }) {
             e.tds?.let { tds += it }
-            val amount = e.amount
+            // Oracle: amt = _q2(amount) (paisa, direct HALF_UP);
+            // amt <= 0 is skipped entirely — not counted unknown,
+            // never netted against totals or the 115BBDA allowance.
+            val amount = e.amount?.setScale(2, RoundingMode.HALF_UP)
             if (amount == null) { unknown++; continue }
+            if (amount.signum() <= 0) continue
             totals[e.kind] = (totals[e.kind] ?: BigDecimal.ZERO) + amount
-            if (e.kind == IncomeKind.DIVIDEND_EQUITY &&
+            if ((e.kind == IncomeKind.DIVIDEND_EQUITY || e.kind == IncomeKind.MF_IDCW) &&
                 e.date.isBefore(LocalDate.of(2020, 4, 1))
             ) {
-                if (e.payerDomestic == true) {
-                    val exemptPart = minOf(pre2020DividendExemptLeft, amount)
-                    pre2020DividendExemptLeft -= exemptPart
-                    exempt += exemptPart
-                    specialTaxable += amount - exemptPart
-                } else {
-                    // Foreign dividends were never exempt; an
-                    // unidentified payer is treated as taxable
-                    // (not verified), never silently exempted.
-                    slab += amount
+                when {
+                    e.kind == IncomeKind.DIVIDEND_EQUITY && e.payerDomestic == true -> {
+                        val exemptPart = minOf(pre2020DividendExemptLeft, amount)
+                        pre2020DividendExemptLeft -= exemptPart
+                        exempt += exemptPart
+                        specialTaxable += amount - exemptPart
+                    }
+                    e.kind == IncomeKind.MF_IDCW && e.payerDomestic == true ->
+                        exempt += amount // s.10(35), Indian fund only
+                    else -> {
+                        // Foreign payer was never exempt; an
+                        // unidentified payer is treated as taxable
+                        // (not verified), never silently exempted.
+                        slab += amount
+                    }
                 }
                 continue
             }
-            when (treatment(e.kind, e.date)) {
+            when (treatment(e.kind, e.date, e.payerDomestic)) {
                 IncomeTaxTreatment.SLAB -> slab += amount
                 IncomeTaxTreatment.EXEMPT -> exempt += amount
                 IncomeTaxTreatment.EXEMPT_CONDITIONAL -> conditional += amount

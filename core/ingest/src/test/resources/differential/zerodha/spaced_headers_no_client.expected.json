@@ -1,0 +1,74 @@
+{
+  "account_external_id": "ZERODHA-PRIMARY",
+  "allowed_extra_homefolio_warnings": [
+    {
+      "count": 1,
+      "reason": "Homefolio states charges unknown (null); oracle silently records fees=0. Money is gross in both.",
+      "substring": "Zerodha tradebook carries no charges/taxes"
+    },
+    {
+      "count": 1,
+      "reason": "Homefolio warns the account is unidentified (ZERODHA-PRIMARY); oracle records the same fallback account silently.",
+      "substring": "No Zerodha client id was found"
+    }
+  ],
+  "case": "spaced_headers_no_client",
+  "covers": "spaced alias headers, missing ISIN warning, missing segment/exchange defaults, no client id (ZERODHA-PRIMARY fallback)",
+  "dropped_rows": 0,
+  "events": [
+    {
+      "amount": "25005.00",
+      "date": "2024-04-01",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "NSE:RELIANCE",
+      "isin": null,
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "2500.5",
+      "quantity": "10",
+      "segment": null,
+      "side": "BUY",
+      "symbol": "RELIANCE",
+      "trade_id": null
+    },
+    {
+      "amount": "20500.00",
+      "date": "2024-04-02",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "NSE:TCS",
+      "isin": null,
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "4100",
+      "quantity": "5",
+      "segment": null,
+      "side": "SELL",
+      "symbol": "TCS",
+      "trade_id": null
+    }
+  ],
+  "expected_account_masked": "ZERODHA-PRIMARY",
+  "file": "spaced_headers_no_client.csv",
+  "format": "csv",
+  "input_rows": 2,
+  "parser_version": "zerodha-v2",
+  "period_end": "2024-04-02",
+  "period_start": "2024-04-01",
+  "provenance": {
+    "account_external_id": "oracle",
+    "allowed_extra_homefolio_warnings": "pinned classified divergences, exact counts",
+    "dropped_rows": "reference: input_rows - oracle events",
+    "events": "oracle",
+    "expected_account_masked": "reference: mask of oracle external id",
+    "input_rows": "reference: counted at construction",
+    "parser_version": "oracle",
+    "period_end": "oracle",
+    "period_start": "oracle",
+    "warnings": "oracle"
+  },
+  "warnings": [
+    "No ISIN for symbol(s): RELIANCE, TCS. These rows are saved as a share without an ISIN, separate from one with an ISIN, unless you confirm they're the same."
+  ]
+}

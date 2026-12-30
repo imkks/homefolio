@@ -1,0 +1,163 @@
+{
+ "case": "fifo_paisa_allocation",
+ "covers": [
+  "fifo",
+  "partial_sell",
+  "paisa_rounding",
+  "realised_gain"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-100"
+   ],
+   [
+    "2025-01-02",
+    "40"
+   ],
+   [
+    "2025-02-03",
+    "41"
+   ],
+   [
+    "2026-01-01",
+    "50"
+   ]
+  ],
+  "day_change": {
+   "amount": "1",
+   "holdings_count": 1,
+   "pct": "2.040816326530612244897959184"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "33.33",
+    "cost_basis": "33.33",
+    "day_change": "1",
+    "day_change_pct": "2.040816326530612244897959184",
+    "instrument": "eq",
+    "market_value": "50",
+    "units": "1",
+    "unrealised_gain": "16.67"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "66.67",
+   "gain": "14.33",
+   "proceeds": "81",
+   "units": "2",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "16.67",
+   "gain_pct": "50.01500150015001500150015002",
+   "holdings_count": 1,
+   "invested": "33.33",
+   "net_worth": "50",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "21.4",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.21438206943609636"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "amount": "100",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "33.333333",
+    "quantity": "3",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-01-02",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "40",
+    "quantity": "1",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-02-03",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "41",
+    "quantity": "1",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "50",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "49",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "notes": [
+  "Oracle allocates the residual paisa to the second slice (33.33 + 33.34); Homefolio's scale-8 split rounds both slices to 33.33 by inspection, so realised gain may differ by exactly 1 paisa -- inside the stated money tolerance, recorded here rather than hidden."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Paisa allocation: 3 units for Rs100 sold one at a time",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

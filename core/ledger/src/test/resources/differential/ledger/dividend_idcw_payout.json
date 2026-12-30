@@ -1,0 +1,162 @@
+{
+ "case": "dividend_idcw_payout",
+ "covers": [
+  "dividend",
+  "idcw",
+  "income",
+  "xirr"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-5000"
+   ],
+   [
+    "2025-06-02",
+    "500"
+   ],
+   [
+    "2025-09-01",
+    "225"
+   ],
+   [
+    "2026-01-01",
+    "5500"
+   ]
+  ],
+  "day_change": {
+   "amount": "125",
+   "holdings_count": 1,
+   "pct": "2.325581395348837209302325581"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "folio1"
+    ],
+    "avg_cost": "20",
+    "cost_basis": "5000",
+    "day_change": "125",
+    "day_change_pct": "2.325581395348837209302325581",
+    "instrument": "fund_b",
+    "market_value": "5500",
+    "units": "250",
+    "unrealised_gain": "500"
+   }
+  ],
+  "income_dividends": "725",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "500",
+   "gain_pct": "10",
+   "holdings_count": 1,
+   "invested": "5000",
+   "net_worth": "5500",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "12",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.1196194930651041"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "folio1",
+    "kind": "mf_folio"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "folio1",
+    "date": "2024-01-02",
+    "instrument": "fund_b",
+    "kind": "buy",
+    "price": "20",
+    "quantity": "250",
+    "source": "cas_mf"
+   },
+   {
+    "account": "folio1",
+    "amount": "500",
+    "date": "2025-06-02",
+    "instrument": "fund_b",
+    "kind": "dividend",
+    "source": "cas_mf"
+   },
+   {
+    "account": "folio1",
+    "amount": "250",
+    "date": "2025-09-01",
+    "fees": "25",
+    "instrument": "fund_b",
+    "kind": "dividend",
+    "source": "cas_mf"
+   }
+  ],
+  "instruments": [
+   {
+    "amfi": "100002",
+    "isin": "INF000A01002",
+    "key": "fund_b",
+    "kind": "mutual_fund",
+    "name": "Synthetic Fund B IDCW",
+    "option": "idcw"
+   }
+  ],
+  "prices": [
+   {
+    "current": "22",
+    "current_date": "2025-12-31",
+    "instrument": "fund_b",
+    "prev": "21.5",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "mapping_notes": [
+  "Oracle DIVIDEND amount is gross with fees separate (cash received = amount - fees); Homefolio Dividend amount is the net cash received."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "IDCW payout dividend is income + cashflow, units unchanged",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

@@ -1,0 +1,151 @@
+{
+ "case": "opening_lot_known_cost_and_date",
+ "covers": [
+  "opening_lot",
+  "known_cost",
+  "xirr_cashflow_date"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2023-01-02",
+    "-800"
+   ],
+   [
+    "2025-06-03",
+    "-600"
+   ],
+   [
+    "2026-01-01",
+    "2250"
+   ]
+  ],
+  "day_change": {
+   "amount": "75",
+   "holdings_count": 1,
+   "pct": "3.44827586206896551724137931"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "folio1"
+    ],
+    "avg_cost": "9.333333333333333333333333333",
+    "cost_basis": "1400",
+    "day_change": "75",
+    "day_change_pct": "3.44827586206896551724137931",
+    "instrument": "fund",
+    "market_value": "2250",
+    "units": "150",
+    "unrealised_gain": "850"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "850",
+   "gain_pct": "60.71428571428571428571428571",
+   "holdings_count": 1,
+   "invested": "1400",
+   "net_worth": "2250",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "25.1",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.2510985279604204"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "folio1",
+    "kind": "mf_folio"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "folio1",
+    "acquired_date": "2023-01-02",
+    "amount": "800",
+    "date": "2025-01-02",
+    "instrument": "fund",
+    "kind": "opening",
+    "quantity": "100",
+    "source": "cas_mf",
+    "statement_units": "100"
+   },
+   {
+    "account": "folio1",
+    "date": "2025-06-03",
+    "instrument": "fund",
+    "kind": "buy",
+    "price": "12",
+    "quantity": "50",
+    "source": "cas_mf"
+   }
+  ],
+  "instruments": [
+   {
+    "amfi": "100001",
+    "isin": "INF000A01001",
+    "key": "fund",
+    "kind": "mutual_fund",
+    "name": "Synthetic Fund Growth",
+    "option": "growth"
+   }
+  ],
+  "prices": [
+   {
+    "current": "15",
+    "current_date": "2025-12-31",
+    "instrument": "fund",
+    "prev": "14.5",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "mapping_notes": [
+  "Cashflow for the opening lot falls on the acquisition date, not the statement date, on both sides. FIFO order follows acquisition date."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Opening lot with entered cost + acquisition date",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

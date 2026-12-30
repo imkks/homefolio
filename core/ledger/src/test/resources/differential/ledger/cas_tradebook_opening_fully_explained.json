@@ -1,0 +1,158 @@
+{
+ "case": "cas_tradebook_opening_fully_explained",
+ "covers": [
+  "cas_tradebook_pooling",
+  "opening_explained",
+  "no_double_count"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-600"
+   ],
+   [
+    "2024-06-03",
+    "-480"
+   ],
+   [
+    "2026-01-01",
+    "1500"
+   ]
+  ],
+  "day_change": {
+   "amount": "100",
+   "holdings_count": 1,
+   "pct": "7.142857142857142857142857143"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "demat"
+    ],
+    "avg_cost": "10.8",
+    "cost_basis": "1080",
+    "day_change": "100",
+    "day_change_pct": "7.142857142857142857142857143",
+    "instrument": "eq",
+    "market_value": "1500",
+    "units": "100",
+    "unrealised_gain": "420"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "420",
+   "gain_pct": "38.88888888888888888888888889",
+   "holdings_count": 1,
+   "invested": "1080",
+   "net_worth": "1500",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "19.8",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.1980968538042457"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "demat",
+    "kind": "demat"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "demat",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "60",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "demat",
+    "date": "2024-06-03",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "12",
+    "quantity": "40",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "demat",
+    "date": "2025-01-02",
+    "instrument": "eq",
+    "kind": "opening",
+    "quantity": "0",
+    "source": "cas_cdsl",
+    "statement_explained": "100",
+    "statement_units": "100"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "15",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "14",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "mapping_notes": [
+  "Tradebook buys are shown settled into the demat account: that is the post-load_ledger state in Chavanni (settlement derivation moves broker trades into the linked demat; replay then re-derives the statement opening's added units as 0). Homefolio emits no OpeningLot for a fully explained balance (quantity must be > 0). The settlement/reconciliation derivation itself is import-layer behaviour, not asserted here; linked pooling across broker/demat accounts is asserted by the disposal cases."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "CAS opening fully explained by tradebook lots: no double count",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

@@ -52,7 +52,10 @@ data class TaxEstimate(
  *
  * Set-off order (the Act does not prescribe one across rate buckets, so
  * this follows Chavanni's non-understating reading, labelled not
- * verified): gains/losses of the same term and rate are netted first;
+ * verified): gains/losses of the same term and rate are netted first,
+ * including a s.112A result against a s.112 result of the opposite
+ * sign at the same rate (oracle `_net_same_rate_ltcg`, applied inside
+ * set-off so the headroom search nets a trial gain the same way);
  * each net loss then goes against the *lowest-taxed* eligible gain
  * first — s.112A gains (lower rate first; the exemption is applied
  * after losses, to the lowest-rate 112A gain first), then other
@@ -86,7 +89,14 @@ object TaxEstimator {
 
     private class SetOff(
         val taxableByRate: Map<BigDecimal, BigDecimal>,
+        /** Reported tax: each section (111A/112A/112) paisa-rounded, then summed. */
         val baseTax: BigDecimal,
+        /**
+         * Sum of the unrounded per-section taxes (oracle `SetOff.total_tax`).
+         * The loss-order choice and the headroom search compare this, never
+         * the rounded [baseTax]: rounding first can flip which order wins.
+         */
+        val unroundedTax: BigDecimal,
         val slabLeft: BigDecimal,
         val net112AAfterSetOff: BigDecimal,
         val exemptionUsed: BigDecimal,
@@ -106,6 +116,8 @@ object TaxEstimator {
             net[pool] = (net[pool] ?: BigDecimal.ZERO) + gain
         }
         for (c in classified) {
+            // Chavanni _raw_groups: loss_not_set_off rows take no part.
+            if (c.lossNotSetOff) continue
             val gain = c.gain ?: continue
             when {
                 c.rateKind == RateKind.EXEMPT || c.rateKind == RateKind.UNKNOWN -> Unit
@@ -131,13 +143,35 @@ object TaxEstimator {
         )
 
     private fun setOff(buckets: Buckets, exemptionLimit: BigDecimal): SetOff {
-        val pools = poolsInOrder(buckets.net)
+        // Oracle _net_same_rate_ltcg: a 112A result and a 112 result
+        // of opposite signs at the same rate net against each other
+        // before any loss order is tried. Without this the 112 loss
+        // joins the general long-term loss pool and can be diverted
+        // onto the 112A gain ahead of a short-term loss, leaving a
+        // slab gain the oracle would have sheltered (fixture
+        // setoff_slab_gain_left_larger_order: slab_left 50000).
+        val net = buckets.net.toMutableMap()
+        for (pool in buckets.net.keys.filter { it.kind == PoolKind.LT_112A }) {
+            // Rate equality by value, not BigDecimal scale (0.10 == 0.1).
+            val other = buckets.net.keys.firstOrNull {
+                it.kind == PoolKind.LT_OTHER && it.rate != null && pool.rate != null &&
+                    it.rate.compareTo(pool.rate) == 0
+            } ?: continue
+            val a = net[pool] ?: BigDecimal.ZERO
+            val b = net[other] ?: BigDecimal.ZERO
+            if ((a.signum() > 0) != (b.signum() > 0)) {
+                val used = minOf(a.abs(), b.abs())
+                net[pool] = if (a.signum() > 0) a - used else a + used
+                net[other] = if (b.signum() > 0) b - used else b + used
+            }
+        }
+        val pools = poolsInOrder(net)
 
         fun run(shortFirst: Boolean): SetOff {
-            val left = pools.associateWith { buckets.net.getValue(it) }.toMutableMap()
+            val left = pools.associateWith { net.getValue(it) }.toMutableMap()
             var stLoss = buckets.broughtForwardShortTermLoss
             var ltLoss = buckets.broughtForwardLongTermLoss
-            for ((pool, amount) in buckets.net) {
+            for ((pool, amount) in net) {
                 if (amount.signum() < 0) {
                     if (pool.kind == PoolKind.LT_112A || pool.kind == PoolKind.LT_OTHER) {
                         ltLoss += amount.negate()
@@ -181,24 +215,39 @@ object TaxEstimator {
                     taxableByRate[rate] = (taxableByRate[rate] ?: BigDecimal.ZERO) + amount
                 }
             }
+            // Oracle _set_off: per-section taxes stay unrounded
+            // (tax_111a/tax_112a/tax_112); the report rounds each
+            // section to the paisa (to_paisa) and sums those. Two
+            // rates inside one section (112A 10%/12.5% in FY 2024-25)
+            // are summed unrounded first, never rounded per rate.
+            var tax112a = BigDecimal.ZERO
             for (pool in pools.filter { it.kind == PoolKind.LT_112A }) {
                 val amount = left.getValue(pool)
                 net112A += amount
                 val sheltered = minOf(exemptionLeft, amount)
                 exemptionLeft -= sheltered
                 addTaxable(pool.rate!!, amount - sheltered)
+                tax112a += (amount - sheltered) * pool.rate
             }
+            var tax111a = BigDecimal.ZERO
+            var tax112 = BigDecimal.ZERO
             for (pool in pools) {
                 if (pool.kind == PoolKind.LT_OTHER || pool.kind == PoolKind.ST_SPECIAL) {
                     addTaxable(pool.rate!!, left.getValue(pool))
+                    if (pool.kind == PoolKind.LT_OTHER) {
+                        tax112 += left.getValue(pool) * pool.rate!!
+                    } else {
+                        tax111a += left.getValue(pool) * pool.rate!!
+                    }
                 }
             }
-            val baseTax = taxableByRate.entries.fold(BigDecimal.ZERO) { acc, (rate, amount) ->
-                acc + rate * amount
-            }
+            fun paisa(v: BigDecimal): BigDecimal =
+                v.setScale(12, java.math.RoundingMode.HALF_UP)
+                    .setScale(2, java.math.RoundingMode.HALF_UP)
             return SetOff(
                 taxableByRate = taxableByRate,
-                baseTax = baseTax,
+                baseTax = paisa(tax111a) + paisa(tax112a) + paisa(tax112),
+                unroundedTax = tax111a + tax112a + tax112,
                 slabLeft = left[Pool(PoolKind.SLAB, null)] ?: BigDecimal.ZERO,
                 net112AAfterSetOff = net112A,
                 exemptionUsed = exemptionLimit - exemptionLeft,
@@ -210,12 +259,14 @@ object TaxEstimator {
 
         val shortFirst = run(shortFirst = true)
         val longFirst = run(shortFirst = false)
-        val chosen = if (longFirst.baseTax > shortFirst.baseTax) longFirst else shortFirst
+        // Oracle compares the unrounded total_tax of each order.
+        val chosen = if (longFirst.unroundedTax > shortFirst.unroundedTax) longFirst else shortFirst
         // Slab tax is not in baseTax; report the larger slab gain left by
         // either order so a loss diverted from slab gains is not hidden.
         return SetOff(
             taxableByRate = chosen.taxableByRate,
             baseTax = chosen.baseTax,
+            unroundedTax = chosen.unroundedTax,
             slabLeft = maxOf(shortFirst.slabLeft, longFirst.slabLeft),
             net112AAfterSetOff = chosen.net112AAfterSetOff,
             exemptionUsed = chosen.exemptionUsed,
@@ -254,7 +305,12 @@ object TaxEstimator {
 
         var exemptGain = BigDecimal.ZERO
         for (c in classified) {
-            if (c.rateKind == RateKind.EXEMPT) c.gain?.let { exemptGain += it }
+            // Oracle exempt total excludes loss_not_set_off rows: an
+            // exempt-bucket loss that is neither set off nor carried
+            // forward must not net against exempt gains.
+            if (c.rateKind == RateKind.EXEMPT && !c.lossNotSetOff) {
+                c.gain?.let { exemptGain += it }
+            }
         }
 
         val buckets = buckets(classified, broughtForwardShortTermLoss, broughtForwardLongTermLoss)
@@ -273,14 +329,17 @@ object TaxEstimator {
 
         val baseTax = result.baseTax
         val rulesNow = TaxRulesCatalog.forTransferDate(fy.end)
+        fun paisa(v: BigDecimal): BigDecimal =
+            v.setScale(12, java.math.RoundingMode.HALF_UP)
+                .setScale(2, java.math.RoundingMode.HALF_UP)
         val surcharge = if (surchargeRateOnSpecialTax == null) {
             warnings += "Surcharge not included (depends on total income; capped at 15% on " +
                 "special-rate capital-gains tax)."
             BigDecimal.ZERO
         } else {
-            baseTax * minOf(surchargeRateOnSpecialTax, rulesNow.specialRateSurchargeCap)
+            paisa(baseTax * minOf(surchargeRateOnSpecialTax, rulesNow.specialRateSurchargeCap))
         }
-        val cess = (baseTax + surcharge) * rulesNow.healthAndEducationCessRate
+        val cess = paisa((baseTax + surcharge) * rulesNow.healthAndEducationCessRate)
 
         val incomplete = unknown.isNotEmpty() || result.slabLeft.signum() > 0 ||
             surchargeRateOnSpecialTax == null ||
@@ -332,9 +391,12 @@ object TaxEstimator {
         val base = buckets(classified, BigDecimal.ZERO, BigDecimal.ZERO)
         val exemptionLimit = TaxRulesCatalog.exemptionForFinancialYear(fy)
         val baseResult = setOff(base, exemptionLimit)
+        // Oracle ltcg_112a_rate(fy): 12.5% from FY 2024-25, else 10%
+        // (FY 2017-18 included, where the rule table's equity rate is
+        // the s.10(38) zero and would make headroom unbounded).
         val newPool = Pool(
             PoolKind.LT_112A,
-            TaxRulesCatalog.forTransferDate(fy.end).equityLtcgRate,
+            if (fy.startYear >= 2024) BigDecimal("0.125") else BigDecimal("0.10"),
         )
 
         fun taxUnchanged(paise: Long): Boolean {
@@ -345,7 +407,9 @@ object TaxEstimator {
                 Buckets(net, base.broughtForwardShortTermLoss, base.broughtForwardLongTermLoss),
                 exemptionLimit,
             )
-            return result.baseTax <= baseResult.baseTax &&
+            // Oracle headroom compares unrounded total_tax, so a
+            // sub-paisa tax rise still ends the headroom.
+            return result.unroundedTax <= baseResult.unroundedTax &&
                 result.slabLeft <= baseResult.slabLeft
         }
 

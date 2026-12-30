@@ -1,0 +1,122 @@
+{
+  "account_external_id": "ZERODHA-AB1234",
+  "allowed_extra_homefolio_warnings": [
+    {
+      "count": 1,
+      "reason": "Homefolio CSV layer reports the client-id preamble line it skipped; oracle consumes it silently.",
+      "substring": "Skipped preamble line"
+    },
+    {
+      "count": 1,
+      "reason": "Homefolio states charges unknown (null); oracle silently records fees=0. Money is gross in both.",
+      "substring": "Zerodha tradebook carries no charges/taxes"
+    }
+  ],
+  "case": "mf_segment",
+  "covers": "MF segment buy/sell fractional units, ETF kind in MF segment, MF without ISIN (warning + NSE:SYMBOL key), mixed EQ row",
+  "dropped_rows": 0,
+  "events": [
+    {
+      "amount": "989.14",
+      "date": "2024-04-02",
+      "exchange": "AMFI",
+      "fees": "0",
+      "instrument_key": "INF000A01003",
+      "isin": "INF000A01003",
+      "kind": "mutual_fund",
+      "occurrence_index": 0,
+      "price": "80.125",
+      "quantity": "12.345",
+      "segment": "MF",
+      "side": "BUY",
+      "symbol": "SAMPLEFLEXI",
+      "trade_id": null
+    },
+    {
+      "amount": "2500.00",
+      "date": "2024-04-03",
+      "exchange": "AMFI",
+      "fees": "0",
+      "instrument_key": "INF204KB14I2",
+      "isin": "INF204KB14I2",
+      "kind": "etf",
+      "occurrence_index": 0,
+      "price": "250",
+      "quantity": "10",
+      "segment": "MF",
+      "side": "BUY",
+      "symbol": "NIFTYBEES",
+      "trade_id": null
+    },
+    {
+      "amount": "1030.12",
+      "date": "2024-04-04",
+      "exchange": "AMFI",
+      "fees": "0",
+      "instrument_key": "NSE:SAMPLEDEBT",
+      "isin": null,
+      "kind": "mutual_fund",
+      "occurrence_index": 0,
+      "price": "10.25",
+      "quantity": "100.5",
+      "segment": "MF",
+      "side": "BUY",
+      "symbol": "SAMPLEDEBT",
+      "trade_id": null
+    },
+    {
+      "amount": "10040.00",
+      "date": "2024-04-05",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE002A01018",
+      "isin": "INE002A01018",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "2510",
+      "quantity": "4",
+      "segment": "EQ",
+      "side": "BUY",
+      "symbol": "RELIANCE",
+      "trade_id": "T1101"
+    },
+    {
+      "amount": "191.13",
+      "date": "2024-04-09",
+      "exchange": "AMFI",
+      "fees": "0",
+      "instrument_key": "INF000A01003",
+      "isin": "INF000A01003",
+      "kind": "mutual_fund",
+      "occurrence_index": 0,
+      "price": "81.505",
+      "quantity": "2.345",
+      "segment": "MF",
+      "side": "SELL",
+      "symbol": "SAMPLEFLEXI",
+      "trade_id": null
+    }
+  ],
+  "expected_account_masked": "XX1234",
+  "file": "mf_segment.csv",
+  "format": "csv",
+  "input_rows": 5,
+  "parser_version": "zerodha-v2",
+  "period_end": "2024-04-09",
+  "period_start": "2024-04-02",
+  "provenance": {
+    "account_external_id": "oracle",
+    "allowed_extra_homefolio_warnings": "pinned classified divergences, exact counts",
+    "dropped_rows": "reference: input_rows - oracle events",
+    "events": "oracle",
+    "expected_account_masked": "reference: mask of oracle external id",
+    "input_rows": "reference: counted at construction",
+    "parser_version": "oracle",
+    "period_end": "oracle",
+    "period_start": "oracle",
+    "warnings": "oracle"
+  },
+  "warnings": [
+    "No ISIN for symbol(s): SAMPLEDEBT. These rows are saved as a share without an ISIN, separate from one with an ISIN, unless you confirm they're the same."
+  ]
+}

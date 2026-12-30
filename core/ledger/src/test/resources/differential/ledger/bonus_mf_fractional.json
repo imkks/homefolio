@@ -1,0 +1,146 @@
+{
+ "case": "bonus_mf_fractional",
+ "covers": [
+  "bonus",
+  "fractional_units",
+  "mutual_fund"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1005"
+   ],
+   [
+    "2026-01-01",
+    "1206"
+   ]
+  ],
+  "day_change": {
+   "amount": "30.15",
+   "holdings_count": 1,
+   "pct": "2.564102564102564102564102564"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "folio1"
+    ],
+    "avg_cost": "6.666666666666666666666666667",
+    "cost_basis": "1005",
+    "day_change": "30.15",
+    "day_change_pct": "2.564102564102564102564102564",
+    "instrument": "fund",
+    "market_value": "1206",
+    "units": "150.75",
+    "unrealised_gain": "201"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "201",
+   "gain_pct": "20",
+   "holdings_count": 1,
+   "invested": "1005",
+   "net_worth": "1206",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "9.5",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.09544511501033254"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "folio1",
+    "kind": "mf_folio"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "folio1",
+    "amount": "1005",
+    "date": "2024-01-02",
+    "instrument": "fund",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100.5",
+    "source": "cas_mf"
+   },
+   {
+    "account": "folio1",
+    "allotment_date": "2025-02-10",
+    "date": "2025-02-03",
+    "instrument": "fund",
+    "kind": "bonus",
+    "ratio_den": "2",
+    "ratio_num": "1"
+   }
+  ],
+  "instruments": [
+   {
+    "amfi": "100001",
+    "isin": "INF000A01001",
+    "key": "fund",
+    "kind": "mutual_fund",
+    "name": "Synthetic Fund Growth",
+    "option": "growth"
+   }
+  ],
+  "prices": [
+   {
+    "current": "8",
+    "current_date": "2025-12-31",
+    "instrument": "fund",
+    "prev": "7.8",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "mapping_notes": [
+  "MF previous price is the prior stored NAV (prev_date), not a prev_close field; the generator emits two NAV points for funds and a prev_close for equities, matching compute_holdings' day-change rule."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "1:2 MF bonus keeps fractional units",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

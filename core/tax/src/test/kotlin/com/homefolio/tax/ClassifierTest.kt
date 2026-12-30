@@ -46,6 +46,27 @@ class ClassifierTest {
         assertTrue(c.grandfatheringApplied)
     }
 
+    @Test fun `split term runs from max of acquisition and split, grandfathering compares at scale 12`() {
+        // Split dated before acquisition: a gain's term runs from
+        // the acquisition date (max), so 5 months held is short —
+        // the split date alone would wrongly make it long.
+        val split = GainsClassifier.classify(
+            equityLot(acquired = "2022-01-10", sold = "2022-06-01",
+                cost = "400000", sale = "500000")
+                .copy(splitDate = d("2020-01-10")),
+        )
+        assertEquals(Term.SHORT, split.term)
+
+        // Deemed cost exceeds actual by 0.001: paisa-equal, but
+        // grandfathering still applied (scale-12 compare).
+        val subPaisa = GainsClassifier.classify(
+            equityLot(acquired = "2017-01-01", sold = "2025-09-10",
+                cost = "3000", sale = "7000", fmv31Jan2018PerUnit = "30.00001"),
+        )
+        assertMoney("3000.001", subPaisa.effectiveCost)
+        assertTrue(subPaisa.grandfatheringApplied)
+    }
+
     @Test fun `pre-2018 lot without FMV has unknown gain, never zero`() {
         val c = GainsClassifier.classify(
             equityLot(acquired = "2017-01-01", sold = "2025-09-10", cost = "3000", sale = "7000")
