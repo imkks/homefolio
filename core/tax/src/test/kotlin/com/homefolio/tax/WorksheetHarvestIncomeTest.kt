@@ -44,6 +44,36 @@ class WorksheetHarvestIncomeTest {
         assertEquals(null, ws.totalBalanceGain)
     }
 
+    @Test fun `schedule 112A holding from uses paisa gain and CSV noise-strips`() {
+        // Acquired pre-2018, split after Jan 2018. Oracle
+        // lot_is_gain paisa-rounds each term first
+        // (to_paisa(sale) - to_paisa(sell_costs) - to_paisa(cost)),
+        // so sale 100.004 vs cost 100 is break-even to the paisa:
+        // holding runs from acquisition, tag stays "on or before".
+        // (Fixture corrected to the oracle: cost 100.004 / sale
+        // 100.008 is a paisa gain per-term — 100.01 - 100.00 — not
+        // the break-even its raw 0.004 difference suggested.)
+        val breakEven = equityLot(
+            id = "be", acquired = "2017-01-01", sold = "2025-09-10",
+            cost = "100", sale = "100.004",
+        ).copy(splitDate = d("2019-06-01"))
+        val ws = Schedule112A.worksheet(listOf(breakEven), FiscalYear(2025))
+        assertTrue(ws.rows.single().acquiredOnOrBefore31Jan2018)
+
+        // A paisa gain counts from the split date: tag flips.
+        val gain = breakEven.copy(saleConsiderationTotal = bd("100.01"))
+        val wsGain = Schedule112A.worksheet(listOf(gain), FiscalYear(2025))
+        assertEquals(false, wsGain.rows.single().acquiredOnOrBefore31Jan2018)
+
+        // num() noise-strips like oracle to_paisa.
+        val noisy = equityLot(
+            id = "noise", acquired = "2022-01-10", sold = "2025-09-10",
+            cost = "50", sale = "100.0049999999999",
+        )
+        val csv = Schedule112A.worksheet(listOf(noisy), FiscalYear(2025)).toCsv()
+        assertTrue(csv.contains("100.01"), csv)
+    }
+
     @Test fun `harvesting uses remaining headroom only`() {
         // Already realised LT gain 75,000 in FY 2026-27 -> headroom 50,000.
         val realised = listOf(
@@ -190,7 +220,7 @@ class WorksheetHarvestIncomeTest {
         val events = listOf(
             IncomeEvent("1", d("2019-08-01"), IncomeKind.DIVIDEND_EQUITY, bd("900000"), payerDomestic = true),
             IncomeEvent("2", d("2019-11-01"), IncomeKind.DIVIDEND_EQUITY, bd("300000"), payerDomestic = true),
-            IncomeEvent("3", d("2019-09-01"), IncomeKind.MF_IDCW, bd("50000")),
+            IncomeEvent("3", d("2019-09-01"), IncomeKind.MF_IDCW, bd("50000"), payerDomestic = true),
             IncomeEvent("4", d("2020-03-31"), IncomeKind.FD_INTEREST, bd("40000")),
         )
         val s = IncomeSummariser.summarise(events, FiscalYear(2019))
