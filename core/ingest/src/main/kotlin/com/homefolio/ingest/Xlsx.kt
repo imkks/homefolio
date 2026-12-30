@@ -482,6 +482,190 @@ object XlsxImport {
                 hasContent = sheet.rows.any { row -> row.any { it.isNotBlank() } },
             )
         }
+        // Zerodha tradebook workbook (zerodha.py:293-351,504-640):
+        // scan ALL sheets, hidden included, for the first
+        // canonical tradebook header per sheet and concatenate
+        // the sections -- but only when the detection signature
+        // is present (zerodha.py:929-966 literal substrings on
+        // the heading row). Canonical aliases alone are
+        // parse-time: a Coin MF / generic / other-broker sheet
+        // whose headings merely alias onto the tradebook shape
+        // must not be swept into a Zerodha concatenation, and a
+        // workbook with no signature sheet keeps the generic
+        // sheet-choice routing below. A forced Zerodha parse is
+        // the user's own choice, so aliases suffice there. An
+        // exact broker-recipe header in a section keeps the
+        // generic routing (that sheet is that broker's).
+        if (forced == null || forced is ZerodhaTradebookParser) {
+            val sheetsToScan = if (selectedSheet != null) {
+                spreadsheet.sheets.filter { it.name == selectedSheet }
+            } else {
+                spreadsheet.sheets
+            }
+            class Section(
+                val sheet: SpreadsheetSheet,
+                val headerIndex: Int,
+                val headers: List<String>,
+            ) {
+                val dataRows: List<List<String>> = sheet.rows
+                    .drop(headerIndex + 1)
+                    .filter { row -> row.any { it.isNotBlank() } }
+                /** Literal detection signature on the heading row. */
+                val signature: Boolean = headers.size >= 4 &&
+                    zerodhaIsTradebookCsvHead(
+                        headers.joinToString(",").lowercase(),
+                    )
+                /** Identical-copy fingerprint: headings + trimmed rows. */
+                val fingerprint: String = (
+                    listOf(headers.map { it.trim().lowercase() }) +
+                        dataRows.map { row ->
+                            row.map { it.trim() }.dropLastWhile { it.isEmpty() }
+                        }
+                    ).joinToString("\n") { it.joinToString("|") }
+                val hasTradeIds: Boolean = run {
+                    val canon = zerodhaCanonicalHeaders(headers)
+                    val idx = canon.indexOf("trade_id")
+                    idx >= 0 && dataRows.any {
+                        it.getOrNull(idx)?.isNotBlank() == true
+                    }
+                }
+            }
+            val canonicalSections = sheetsToScan.mapNotNull { sheet ->
+                val headerIndex = sheet.rows.indexOfFirst { row ->
+                    row.none {
+                        zerodhaNormHeader(it) in
+                            setOf("folio", "folio_number", "folio_no")
+                    } && zerodhaIsTradebookHeader(
+                        zerodhaCanonicalHeaders(row),
+                    )
+                }
+                if (headerIndex < 0) {
+                    null
+                } else {
+                    Section(
+                        sheet, headerIndex,
+                        sheet.rows[headerIndex].map { it.trim() }
+                            .dropLastWhile { it.isEmpty() },
+                    )
+                }
+            }
+            val detectedSections = if (forced is ZerodhaTradebookParser) {
+                canonicalSections
+            } else {
+                canonicalSections.filter { it.signature }
+            }
+            val exactOther = detectedSections.any { section ->
+                ChavanniCsvParser.looksLikeChavanniCsv(section.headers) ||
+                    TabularParsers.all.any { parser ->
+                        parser !is ZerodhaTradebookParser &&
+                            parser.headerConfidence(section.headers) >= 0.97
+                    }
+            }
+            if (detectedSections.isNotEmpty() && !exactOther) {
+                // A duplicate copy sheet (identical headings and
+                // rows, no trade_id to dedup on) is one statement
+                // printed twice, not two sets of trades: keep the
+                // first section, warn, drop the copy. With
+                // trade_ids the parser's intra-file dedup decides.
+                val sections = mutableListOf<Section>()
+                val duplicateWarnings = mutableListOf<String>()
+                val duplicateSheets = mutableSetOf<String>()
+                for (section in detectedSections) {
+                    val twin = sections.firstOrNull {
+                        it.fingerprint == section.fingerprint &&
+                            !it.hasTradeIds && !section.hasTradeIds
+                    }
+                    if (twin != null) {
+                        duplicateSheets += section.sheet.name
+                        duplicateWarnings +=
+                            "Sheet '${maskPansInText(section.sheet.name)}' is " +
+                            "an identical copy of sheet " +
+                            "'${maskPansInText(twin.sheet.name)}' with no " +
+                            "trade_id column to tell the rows apart; the " +
+                            "copy was not imported twice - if these are " +
+                            "genuinely separate trades, import that sheet " +
+                            "separately"
+                    } else {
+                        sections += section
+                    }
+                }
+                // Client id: scan every sheet's preamble (rows
+                // above its tradebook header; a cover sheet with
+                // no header is all preamble), as _scan_workbook
+                // does, not just the imported sections' preambles.
+                val headerIndexBySheet = canonicalSections.associate {
+                    it.sheet.name to it.headerIndex
+                }
+                val preambleRows = spreadsheet.sheets.flatMap { sheet ->
+                    val headerIndex = headerIndexBySheet[sheet.name]
+                    if (headerIndex == null) sheet.rows
+                    else sheet.rows.take(headerIndex)
+                }
+                val clientId = preambleRows.firstNotNullOfOrNull {
+                    zerodhaDetectClientIdInCells(it)
+                }
+                val rows = sections.flatMapIndexed { sectionIndex, section ->
+                    section.sheet.rows.withIndex()
+                        .filter { (index, row) ->
+                            index > section.headerIndex &&
+                                row.any { it.isNotBlank() }
+                        }
+                        .map { (index, row) ->
+                            TabularRow(
+                                index + 1, row,
+                                headers = if (sectionIndex == 0) {
+                                    null
+                                } else {
+                                    section.headers
+                                },
+                            )
+                        }
+                }
+                // Content sheets that contributed no section
+                // (non-canonical, canonical-but-no-signature, or
+                // not selected) are named, never silently dropped.
+                val usedSheets = sections.map { it.sheet.name }.toSet()
+                val notImported = spreadsheet.sheets.filter { sheet ->
+                    sheet.name !in usedSheets &&
+                        sheet.name !in duplicateSheets &&
+                        sheet.rows.any { row -> row.any { it.isNotBlank() } }
+                }
+                val data = TabularData(
+                    headers = sections.first().headers,
+                    rows = rows,
+                    warnings = spreadsheet.warnings + sections.map { section ->
+                        "Sheet '${maskPansInText(section.sheet.name)}' used for import" +
+                            if (section.sheet.hidden) " (hidden sheet)" else ""
+                    } + duplicateWarnings + notImported.map { sheet ->
+                        "Sheet '${maskPansInText(sheet.name)}' was not " +
+                            "imported (no Zerodha tradebook signature " +
+                            "heading); import it separately if it " +
+                            "holds transactions"
+                    },
+                    preamblePanMasked =
+                        extractPreambleIdentity(preambleRows).first,
+                    preambleAccountMasked = clientId?.let(::maskAccountRef),
+                    preambleAccountHash = zerodhaAccountHash(clientId),
+                )
+                return ZerodhaTradebookParser.parse(
+                    data.withZerodhaFileNameIdentity(
+                        ZerodhaTradebookParser, fileName,
+                    ),
+                )
+            }
+            if (forced is ZerodhaTradebookParser && canonicalSections.isEmpty()) {
+                val tokens = spreadsheet.sheets.flatMap { sheet ->
+                    sheet.rows.flatMap { row -> row.map(::zerodhaNormHeader) }
+                }.toSet()
+                throw XlsxException(
+                    zerodhaHoldingsOrPnlGuidance(tokens)
+                        ?: "Zerodha tradebook header row not found (expected " +
+                        "columns: symbol, trade_date/order_execution_time, " +
+                        "trade_type, quantity, price). sheets=" +
+                        spreadsheet.sheets.map { it.name },
+                )
+            }
+        }
         val visibleContent = spreadsheet.sheets.filter { sheet ->
             !sheet.hidden && sheet.rows.any { row -> row.any { it.isNotBlank() } }
         }

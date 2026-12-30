@@ -124,7 +124,13 @@ class ParserParityRound4Test {
         val transfer = result.transactions.first {
             it.type == TxType.TRANSFER_OUT
         }
-        assertNull(transfer.charges)
+        // Oracle fees default to 0 (cas_pdf.py:1201), never null;
+        // stamp duty still must not allocate onto the transfer.
+        assertEquals(
+            0, BigDecimal.ZERO.compareTo(transfer.charges),
+            "transfer charges expected 0 got ${transfer.charges}",
+        )
+        assertNull(transfer.rawFields["stampDuty"])
         assertTrue(
             result.transactions.any {
                 it.type == TxType.CHARGE &&

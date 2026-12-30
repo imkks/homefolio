@@ -40,7 +40,7 @@ class StatementV1Test {
         assertEquals(SourceKind.STATEMENT_V1, result.source)
         assertEquals(2, result.transactions.size)
         assertEquals(TxType.BUY, result.transactions[0].type)
-        assertEquals(TxType.PURCHASE, result.transactions[1].type)
+        assertEquals(TxType.DIVIDEND_REINVEST, result.transactions[1].type)
         // PAN stored masked only.
         assertEquals("XXXXX1234F", result.panMasked)
         assertEquals(1, result.holdings.size)

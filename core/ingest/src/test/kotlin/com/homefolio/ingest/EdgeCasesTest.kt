@@ -39,10 +39,15 @@ class EdgeCasesTest {
         assertEquals(TxType.DIVIDEND, tx[3].type)
         bd("714.00", tx[3].amount)
         assertNull(tx[3].quantity)
-        // TDS on IDCW is a charge, not income.
-        assertEquals(TxType.CHARGE, tx[4].type)
+        // TDS on IDCW is a tax credit, not income and not a
+        // committable charge: type=null review copy (oracle drops
+        // it, cas_pdf.py:1083-1084).
+        assertEquals(null, tx[4].type)
+        assertEquals("TDS_TAX", tx[4].rawFields["mfRawType"])
         bd("71.40", tx[4].amount)
         assertNull(tx[4].quantity)
+        assertNull(tx[4].charges)
+        assertTrue(tx[4].warnings.any { "tax credit" in it })
 
         // Switch pair: parenthesised switch-out, plain switch-in, same
         // date and amount, opposite folios/schemes.
@@ -53,8 +58,8 @@ class EdgeCasesTest {
         assertEquals(tx[5].tradeDate, tx[6].tradeDate)
         bd("3300.00", tx[6].amount)
 
-        // IDCW reinvestment credits units bought at NAV -> purchase leg.
-        assertEquals(TxType.PURCHASE, tx[7].type)
+        // IDCW reinvestment credits units at NAV -> reinvest leg.
+        assertEquals(TxType.DIVIDEND_REINVEST, tx[7].type)
         bd("5.000", tx[7].quantity)
         bd("650.00", tx[7].amount)
 
@@ -288,16 +293,18 @@ class EdgeCasesTest {
             """.trimIndent().toByteArray(),
             forced = ZerodhaTradebookParser,
         )
-        assertEquals(TxType.SELL, zerodha.transactions.single().type)
-        bd("10", zerodha.transactions.single().quantity)
-        assertTrue(zerodha.transactions.single().warnings.any { "opposite leg" in it })
+        // Chavanni zerodha.py:721-728: negative quantity is a
+        // malformed skip in the Zerodha path, never a flip.
+        assertEquals(0, zerodha.transactions.size)
+        assertEquals(1, zerodha.skippedRows)
+        assertTrue(zerodha.warnings.any { "malformed quantity/price" in it })
     }
 
     @Test
     fun `tx type wording idcw tds systematic split variants`() {
         assertEquals(TxType.DIVIDEND, mapTxType("IDCW Payout"))
-        assertEquals(TxType.PURCHASE, mapTxType("IDCW Re-investment"))
-        assertEquals(TxType.PURCHASE, mapTxType("Dividend Reinvestment"))
+        assertEquals(TxType.DIVIDEND_REINVEST, mapTxType("IDCW Re-investment"))
+        assertEquals(TxType.DIVIDEND_REINVEST, mapTxType("Dividend Reinvestment"))
         assertEquals(TxType.CHARGE, mapTxType("TDS on Dividend"))
         assertEquals(TxType.PURCHASE, mapTxType("Systematic Investment Plan"))
         assertEquals(TxType.REDEMPTION, mapTxType("Systematic Withdrawal"))

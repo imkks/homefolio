@@ -8,6 +8,18 @@ import java.util.Locale
 
 /** Value parsing shared by every format. Unknown/blank/garbage -> null. */
 
+/**
+ * Chavanni `check_event_decimal_bounds` (ledger/mutations.py:1161-1175)
+ * for a derived number: at most 15 digits before the decimal point and
+ * 8 decimal places, zero exempt. Computed from precision/scale, never
+ * by formatting: a derived `1E+999999` must be refused, not expanded
+ * into a million-digit string on its way to the check.
+ */
+internal fun derivedDecimalOutOfRange(value: BigDecimal): Boolean {
+    if (value.signum() == 0) return false
+    return value.precision() - value.scale() > 15 || value.scale() > 8
+}
+
 private val NULL_TOKENS = setOf("", "-", "--", "na", "n/a", "null", "nil", "none", ".")
 
 /**
@@ -191,7 +203,7 @@ class HeaderMap(headers: List<String>, aliases: Map<String, List<String>>) {
  *  - The trade verb beats the scheme option: "Redemption - IDCW Option"
  *    is a redemption and "Purchase - SIP - IDCW" a purchase, not dividend
  *    income. IDCW/dividend only decides when no trade verb is present.
- *  - IDCW/dividend *reinvestment* credits units -> [TxType.PURCHASE],
+ *  - IDCW/dividend *reinvestment* credits units -> [TxType.DIVIDEND_REINVEST],
  *    including "IDCW Reinvestment (Net of TDS)"; a bare TDS row
  *    ("TDS on IDCW") is a [TxType.CHARGE].
  *  - Tax words inside a trade narration ("Purchase (Incl. Stamp Duty)",
@@ -251,7 +263,7 @@ fun mapTxType(raw: String?): TxType? {
             value.contains("off market debit") || value == "debit" -> TxType.TRANSFER_OUT
         isIncomeDistribution && (word("reinvest|reinvestment") ||
             value.contains("re investment")) ->
-            TxType.PURCHASE
+            TxType.DIVIDEND_REINVEST
         // Segregated-portfolio allotment is not a purchase at NAV; the
         // corporate-action path sends it to review, payouts redeem.
         word("segregated|segregation") || value.contains("side pocket") ->

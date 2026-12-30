@@ -1,0 +1,35 @@
+{
+  "case": "upstox_tradebook",
+  "events": [
+    {
+      "amount": "1234.50",
+      "detail": {
+        "transaction_id": "T1"
+      },
+      "event_type": "BUY",
+      "fees": "0",
+      "isin": "INE123A01012",
+      "kind": "equity",
+      "price": "123.45",
+      "quantity": "10",
+      "trade_date": "2024-04-05"
+    },
+    {
+      "amount": "560.00",
+      "detail": {
+        "transaction_id": "T2"
+      },
+      "event_type": "SELL",
+      "fees": "0",
+      "isin": "INE123A01012",
+      "kind": "equity",
+      "price": "140.00",
+      "quantity": "4",
+      "trade_date": "2024-04-06"
+    }
+  ],
+  "file": "upstox_tradebook.csv",
+  "provenance": "oracle: mapped.py parse_with_recipe, bundled recipe, pinned commit",
+  "recipe": "upstox_equity_tradebook",
+  "warnings": []
+}

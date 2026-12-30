@@ -1,0 +1,178 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 4338 >>
+stream
+BT /F1 9.0 Tf 40.0 559.0 Td (Email Id: synthetic.investor@example.invalid) Tj ET
+BT /F1 9.0 Tf 40.0 545.0 Td (Synthetic Investor) Tj ET
+BT /F1 9.0 Tf 40.0 531.0 Td (1 Example Street, Test Nagar) Tj ET
+BT /F1 9.0 Tf 40.0 517.0 Td (Mobile: 9000000000) Tj ET
+BT /F1 11.0 Tf 300.0 559.0 Td (Consolidated Account Statement) Tj ET
+BT /F1 9.0 Tf 300.0 543.0 Td (01-Apr-2023 To 31-Mar-2024) Tj ET
+BT /F1 9.0 Tf 300.0 527.0 Td (CAMSCASWS) Tj ET
+BT /F1 10.0 Tf 40.0 491.0 Td (Alpha Mutual Fund) Tj ET
+BT /F1 9.0 Tf 40.0 475.0 Td (Folio No: 012345678 / 90 PAN: ABCDE1234F KYC: OK) Tj ET
+BT /F1 9.0 Tf 40.0 457.0 Td (ABC123-Alpha Flexi Cap Fund - Growth - ISIN: INF000A01011 Registrar : CAMS) Tj ET
+BT /F1 9.0 Tf 40.0 441.0 Td (Opening Unit Balance: 100.000) Tj ET
+BT /F1 9.0 Tf 40.0 425.0 Td (Date) Tj ET
+BT /F1 9.0 Tf 110.0 425.0 Td (Transaction) Tj ET
+BT /F1 9.0 Tf 329.0 425.0 Td (Amount) Tj ET
+BT /F1 9.0 Tf 409.5 425.0 Td (Units) Tj ET
+BT /F1 9.0 Tf 479.5 425.0 Td (Price) Tj ET
+BT /F1 9.0 Tf 530.0 425.0 Td (Unit) Tj ET
+BT /F1 9.0 Tf 535.0 415.0 Td (Balance) Tj ET
+BT /F1 9.0 Tf 40.0 399.0 Td (01-Apr-2023) Tj ET
+BT /F1 9.0 Tf 110.0 399.0 Td (Purchase - SIP) Tj ET
+BT /F1 9.0 Tf 325.0 399.0 Td (5,000.00) Tj ET
+BT /F1 9.0 Tf 402.5 399.0 Td (50.000) Tj ET
+BT /F1 9.0 Tf 462.5 399.0 Td (100.0000) Tj ET
+BT /F1 9.0 Tf 537.5 399.0 Td (150.000) Tj ET
+BT /F1 9.0 Tf 40.0 385.0 Td (01-Apr-2023) Tj ET
+BT /F1 9.0 Tf 110.0 385.0 Td (Stamp Duty) Tj ET
+BT /F1 9.0 Tf 342.5 385.0 Td (0.25) Tj ET
+BT /F1 9.0 Tf 537.5 385.0 Td (150.000) Tj ET
+BT /F1 9.0 Tf 40.0 371.0 Td (02-May-2023) Tj ET
+BT /F1 9.0 Tf 110.0 371.0 Td (Reinvestment of IDCW @ Rs. 1.50 per unit) Tj ET
+BT /F1 9.0 Tf 332.5 371.0 Td (225.00) Tj ET
+BT /F1 9.0 Tf 407.5 371.0 Td (1.500) Tj ET
+BT /F1 9.0 Tf 462.5 371.0 Td (150.0000) Tj ET
+BT /F1 9.0 Tf 537.5 371.0 Td (151.500) Tj ET
+BT /F1 9.0 Tf 40.0 357.0 Td (03-Jun-2023) Tj ET
+BT /F1 9.0 Tf 110.0 357.0 Td (IDCW - Payout @ Rs.2.00 per unit) Tj ET
+BT /F1 9.0 Tf 332.5 357.0 Td (303.00) Tj ET
+BT /F1 9.0 Tf 537.5 357.0 Td (151.500) Tj ET
+BT /F1 9.0 Tf 40.0 343.0 Td (04-Jul-2023) Tj ET
+BT /F1 9.0 Tf 110.0 343.0 Td (Switch Out) Tj ET
+BT /F1 9.0 Tf 319.0 343.0 Td (\(2,000.00\)) Tj ET
+BT /F1 9.0 Tf 396.5 343.0 Td (\(10.000\)) Tj ET
+BT /F1 9.0 Tf 462.5 343.0 Td (200.0000) Tj ET
+BT /F1 9.0 Tf 537.5 343.0 Td (141.500) Tj ET
+BT /F1 9.0 Tf 40.0 329.0 Td (04-Jul-2023) Tj ET
+BT /F1 9.0 Tf 110.0 329.0 Td (STT Paid) Tj ET
+BT /F1 9.0 Tf 342.5 329.0 Td (0.20) Tj ET
+BT /F1 9.0 Tf 537.5 329.0 Td (141.500) Tj ET
+BT /F1 9.0 Tf 40.0 315.0 Td (05-Aug-2023) Tj ET
+BT /F1 9.0 Tf 110.0 315.0 Td (Bonus Units Allotted) Tj ET
+BT /F1 9.0 Tf 342.5 315.0 Td (0.00) Tj ET
+BT /F1 9.0 Tf 402.5 315.0 Td (14.150) Tj ET
+BT /F1 9.0 Tf 462.5 315.0 Td (140.0000) Tj ET
+BT /F1 9.0 Tf 537.5 315.0 Td (155.650) Tj ET
+BT /F1 9.0 Tf 40.0 301.0 Td (06-Sep-2023) Tj ET
+BT /F1 9.0 Tf 110.0 301.0 Td (Segregated Portfolio Allotment) Tj ET
+BT /F1 9.0 Tf 407.5 301.0 Td (2.000) Tj ET
+BT /F1 9.0 Tf 467.5 301.0 Td (10.0000) Tj ET
+BT /F1 9.0 Tf 537.5 301.0 Td (157.650) Tj ET
+BT /F1 9.0 Tf 40.0 287.0 Td (07-Oct-2023) Tj ET
+BT /F1 9.0 Tf 110.0 287.0 Td (Redemption) Tj ET
+BT /F1 9.0 Tf 319.0 287.0 Td (\(3,000.00\)) Tj ET
+BT /F1 9.0 Tf 396.5 287.0 Td (\(15.000\)) Tj ET
+BT /F1 9.0 Tf 462.5 287.0 Td (200.0000) Tj ET
+BT /F1 9.0 Tf 537.5 287.0 Td (142.650) Tj ET
+BT /F1 9.0 Tf 40.0 273.0 Td (07-Oct-2023) Tj ET
+BT /F1 9.0 Tf 110.0 273.0 Td (STT Paid) Tj ET
+BT /F1 9.0 Tf 342.5 273.0 Td (0.30) Tj ET
+BT /F1 9.0 Tf 537.5 273.0 Td (142.650) Tj ET
+BT /F1 9.0 Tf 40.0 259.0 Td (08-Nov-2023) Tj ET
+BT /F1 9.0 Tf 110.0 259.0 Td (Purchase) Tj ET
+BT /F1 9.0 Tf 325.0 259.0 Td (1,000.00) Tj ET
+BT /F1 9.0 Tf 407.5 259.0 Td (5.000) Tj ET
+BT /F1 9.0 Tf 462.5 259.0 Td (200.0000) Tj ET
+BT /F1 9.0 Tf 537.5 259.0 Td (147.650) Tj ET
+BT /F1 9.0 Tf 40.0 245.0 Td (09-Nov-2023) Tj ET
+BT /F1 9.0 Tf 110.0 245.0 Td (Purchase Reversal) Tj ET
+BT /F1 9.0 Tf 319.0 245.0 Td (\(1,000.00\)) Tj ET
+BT /F1 9.0 Tf 401.5 245.0 Td (\(5.000\)) Tj ET
+BT /F1 9.0 Tf 462.5 245.0 Td (200.0000) Tj ET
+BT /F1 9.0 Tf 537.5 245.0 Td (142.650) Tj ET
+BT /F1 9.0 Tf 40.0 227.0 Td (Closing Unit Balance: 142.650) Tj ET
+BT /F1 9.0 Tf 40.0 213.0 Td (NAV on 31-Mar-2024: INR 210.0000) Tj ET
+BT /F1 9.0 Tf 40.0 199.0 Td (Valuation on 31-Mar-2024: INR 29,956.50) Tj ET
+BT /F1 9.0 Tf 40.0 185.0 Td (Total Cost Value: 20,000.00) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 2779 >>
+stream
+BT /F1 10.0 Tf 40.0 547.0 Td (Alpha Mutual Fund) Tj ET
+BT /F1 9.0 Tf 40.0 531.0 Td (Folio No: 87654321 PAN: ABCDE1234F KYC: OK) Tj ET
+BT /F1 9.0 Tf 40.0 513.0 Td (ABC124-Alpha Index Fund - Growth - ISIN: INF000A01029 Registrar : CAMS) Tj ET
+BT /F1 9.0 Tf 40.0 497.0 Td (Opening Unit Balance: 0.000) Tj ET
+BT /F1 9.0 Tf 40.0 481.0 Td (Date) Tj ET
+BT /F1 9.0 Tf 110.0 481.0 Td (Transaction) Tj ET
+BT /F1 9.0 Tf 329.0 481.0 Td (Amount) Tj ET
+BT /F1 9.0 Tf 409.5 481.0 Td (Units) Tj ET
+BT /F1 9.0 Tf 479.5 481.0 Td (Price) Tj ET
+BT /F1 9.0 Tf 530.0 481.0 Td (Unit) Tj ET
+BT /F1 9.0 Tf 535.0 471.0 Td (Balance) Tj ET
+BT /F1 9.0 Tf 40.0 455.0 Td (04-Jul-2023) Tj ET
+BT /F1 9.0 Tf 110.0 455.0 Td (Switch In) Tj ET
+BT /F1 9.0 Tf 325.0 455.0 Td (2,000.00) Tj ET
+BT /F1 9.0 Tf 402.5 455.0 Td (12.500) Tj ET
+BT /F1 9.0 Tf 462.5 455.0 Td (160.0000) Tj ET
+BT /F1 9.0 Tf 542.5 455.0 Td (12.500) Tj ET
+BT /F1 9.0 Tf 40.0 441.0 Td (01-Dec-2023) Tj ET
+BT /F1 9.0 Tf 110.0 441.0 Td (Purchase - SIP) Tj ET
+BT /F1 9.0 Tf 325.0 441.0 Td (4,000.00) Tj ET
+BT /F1 9.0 Tf 402.5 441.0 Td (25.000) Tj ET
+BT /F1 9.0 Tf 462.5 441.0 Td (160.0000) Tj ET
+BT /F1 9.0 Tf 542.5 441.0 Td (37.500) Tj ET
+BT /F1 9.0 Tf 40.0 427.0 Td (01-Dec-2023) Tj ET
+BT /F1 9.0 Tf 110.0 427.0 Td (Stamp Duty) Tj ET
+BT /F1 9.0 Tf 342.5 427.0 Td (0.20) Tj ET
+BT /F1 9.0 Tf 542.5 427.0 Td (37.500) Tj ET
+BT /F1 9.0 Tf 40.0 409.0 Td (Closing Unit Balance: 37.500) Tj ET
+BT /F1 9.0 Tf 40.0 395.0 Td (NAV on 31-Mar-2024: INR 170.0000) Tj ET
+BT /F1 9.0 Tf 40.0 381.0 Td (Valuation on 31-Mar-2024: INR 6,375.00) Tj ET
+BT /F1 9.0 Tf 40.0 367.0 Td (Total Cost Value: 6,000.00) Tj ET
+BT /F1 10.0 Tf 40.0 341.0 Td (Beta Mutual Fund) Tj ET
+BT /F1 9.0 Tf 40.0 325.0 Td (Folio No: 87654321 PAN: ABCDE1234F KYC: OK) Tj ET
+BT /F1 9.0 Tf 40.0 307.0 Td (XYZ9-Beta Flexi Cap Fund - Growth - ISIN: INF000B01019 Registrar : CAMS) Tj ET
+BT /F1 9.0 Tf 40.0 291.0 Td (Opening Unit Balance: 20.000) Tj ET
+BT /F1 9.0 Tf 40.0 275.0 Td (Date) Tj ET
+BT /F1 9.0 Tf 110.0 275.0 Td (Transaction) Tj ET
+BT /F1 9.0 Tf 329.0 275.0 Td (Amount) Tj ET
+BT /F1 9.0 Tf 409.5 275.0 Td (Units) Tj ET
+BT /F1 9.0 Tf 479.5 275.0 Td (Price) Tj ET
+BT /F1 9.0 Tf 530.0 275.0 Td (Unit) Tj ET
+BT /F1 9.0 Tf 535.0 265.0 Td (Balance) Tj ET
+BT /F1 9.0 Tf 40.0 249.0 Td (10-Jan-2024) Tj ET
+BT /F1 9.0 Tf 110.0 249.0 Td (Purchase) Tj ET
+BT /F1 9.0 Tf 325.0 249.0 Td (3,300.00) Tj ET
+BT /F1 9.0 Tf 402.5 249.0 Td (30.000) Tj ET
+BT /F1 9.0 Tf 462.5 249.0 Td (110.0000) Tj ET
+BT /F1 9.0 Tf 542.5 249.0 Td (50.000) Tj ET
+BT /F1 9.0 Tf 40.0 231.0 Td (Closing Unit Balance: 50.000) Tj ET
+BT /F1 9.0 Tf 40.0 217.0 Td (NAV on 31-Mar-2024: INR 115.0000) Tj ET
+BT /F1 9.0 Tf 40.0 203.0 Td (Valuation on 31-Mar-2024: INR 5,750.00) Tj ET
+BT /F1 9.0 Tf 40.0 189.0 Td (Total Cost Value: 5,200.00) Tj ET
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000317 00000 n 
+0000004707 00000 n 
+0000004833 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+7664
+%%EOF

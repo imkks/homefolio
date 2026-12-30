@@ -90,12 +90,21 @@ internal fun positionedCellsToLines(text: String): String {
 // cdsl_dpc9.py helpers, line for line
 // ---------------------------------------------------------------------------
 
-// cdsl_dpc9.py:32-40
+// cdsl_dpc9.py:32-40. Python \d and \w are Unicode by default.
+// Do NOT use the Java (?U) UNICODE_CHARACTER_CLASS flag here:
+// Android's ICU regex engine rejects it (U_REGEX_RULE_SYNTAX),
+// which crashed v0.4.8 with ExceptionInInitializerError on first
+// CAS import. Explicit Unicode classes mean the same on JVM and
+// Android (a BO ID printed in Devanagari digits is a BO ID in
+// Chavanni, not a name token).
 private val DPC9_ISIN_RE = Regex("""^IN[A-Z0-9]{10}$""")
-private val DPC9_BOID_RE = Regex("""^\d{16}$""")
+private val DPC9_BOID_RE =
+    Regex("""^\p{Nd}{16}$""")
 private val DPC9_DEMAT_NUMBER_RE = Regex("""^(?:\d{16}|IN\d{14})$""")
-private val DPC9_DPID_RE = Regex("""^\d{8}$""")
-private val DPC9_ID_RE = Regex("""^(?:[A-Za-z]{1,5}[-_]?)?\d[\w./-]*$""")
+private val DPC9_DPID_RE =
+    Regex("""^\p{Nd}{8}$""")
+private val DPC9_ID_RE =
+    Regex("""^(?:[A-Za-z]{1,5}[-_]?)?\p{Nd}[\p{L}\p{M}\p{N}\p{Pc}./-]*$""")
 private val DPC9_PAN_RE = Regex("""^[A-Z]{5}\d{4}[A-Z]$""") // accounts.py:31
 
 /** quality.py:229-231 normalize_demat_id. */
@@ -167,6 +176,11 @@ private fun dpc9Dec(value: String?): BigDecimal? {
     return s.replace("_", "").toBigDecimalOrNull()
 }
 
+// ledger/disclosure_rows.py:31 _GOVERNMENT_ISIN_RE.
+private val GOVERNMENT_ISIN_RE = Regex(
+    """^IN[0-8][0-9](?:19|20)[0-9]{2}[0-9A-Z][0-9]{3}$""",
+)
+
 // cdsl_dpc9.py:100-104 _BOND_NAME_RE
 private val DPC9_BOND_NAME_RE = Regex(
     """\b(?:bond|bonds|debenture|debentures|ncd|ncds|tax\s*-?\s*free|g\s*-?\s*sec|treasury|sdl|t\s*-?\s*bill)\b""",
@@ -182,7 +196,11 @@ private val DPC9_BOND_NAME_RE = Regex(
  */
 private fun inferDpc9Kind(isin: String, name: String): String {
     val up = name.uppercase()
-    if (isin.startsWith("IN0020") || "SGB" in up || "SOVEREIGN GOLD" in up) return "sgb"
+    // tranche_for_isin table, not the IN0020 prefix: every G-Sec
+    // shares that prefix (instrument_kind.py is_mislabelled_gold_bond).
+    if (isin.uppercase() in SGB_TRANCHE_ISINS ||
+        "SGB" in up || "SOVEREIGN GOLD" in up
+    ) return "sgb"
     if ("ETF" in up || "BEES" in up) return "etf"
     if (isin.startsWith("INF")) return "mutual_fund"
     val securityType = if (isin.length >= 9) isin.substring(7, 9) else ""
@@ -191,7 +209,11 @@ private fun inferDpc9Kind(isin: String, name: String): String {
             securityType == "01" ||
             isin.startsWith("INE") && securityType in setOf("23", "25"))
     if (isShareOrTrust) return "equity"
-    if (DPC9_BOND_NAME_RE.containsMatchIn(name)) return "custom"
+    // disclosure_rows.py:31 _GOVERNMENT_ISIN_RE via
+    // is_government_security_isin, or a bond name -> custom.
+    if (GOVERNMENT_ISIN_RE.matches(isin.uppercase()) ||
+        DPC9_BOND_NAME_RE.containsMatchIn(name)
+    ) return "custom"
     return "equity"
 }
 
@@ -473,7 +495,7 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
     }
     // (bo, isin, date, units, value)
     val rawSnapshots =
-        mutableListOf<Tuple5<String, String, LocalDate, BigDecimal, BigDecimal?>>()
+        mutableListOf<DepTuple5<String, String, LocalDate, BigDecimal, BigDecimal?>>()
     val rawEvents = mutableListOf<Pair<String, Dpc9Txn>>()
     val warnings = mutableListOf<String>()
     var skipped = 0
@@ -659,7 +681,7 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
                         null
                     }) ?: stmtDateByBo[curBoId] ?: curStmtDate
                     ensureInstrument(isin, name)
-                    rawSnapshots += Tuple5(
+                    rawSnapshots += DepTuple5(
                         curBoId, isin, snapDate, units.abs(),
                         value?.abs(),
                     )
@@ -807,7 +829,7 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
                         }
                         val name = texts.maxByOrNull { it.length } ?: isin
                         ensureInstrument(isin, name)
-                        rawSnapshots += Tuple5(rowBo, isin, snapDate, units, value)
+                        rawSnapshots += DepTuple5(rowBo, isin, snapDate, units, value)
                     }
                 }
             }
@@ -834,8 +856,10 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
     for ((boId, txn) in rawEvents) {
         if (txn.qty.signum() <= 0) continue
         val accKey = "demat:CDSL:$boId" // accounts.py:144-146 account_key
+        // cdsl_dpc9.py: (qty * price).quantize(Decimal("0.01")) --
+        // Python's default context rounding is HALF_EVEN.
         val amount = txn.qty.multiply(txn.price)
-            .setScale(2, RoundingMode.HALF_UP)
+            .setScale(2, RoundingMode.HALF_EVEN)
         val dedupKey = listOf(
             txn.evType.name, txn.isin, txn.date.toString(),
             txn.qty.stripTrailingZeros().toPlainString(),
@@ -958,7 +982,7 @@ internal fun parseCdslDpc9Literal(bytes: ByteArray): ParseResult {
     )
 }
 
-private data class Tuple5<A, B, C, D, E>(
+private data class DepTuple5<A, B, C, D, E>(
     val a: A,
     val b: B,
     val c: C,
@@ -1186,14 +1210,20 @@ private fun pythonCsvRows(text: String): List<List<String>> {
     return rows
 }
 
-/** cdsl_dpc9.py:1240-1258 _is_cdsl_csv_head (head already lowercased). */
+/** cdsl_dpc9.py _is_cdsl_csv_head (head already lowercased). */
 private fun isCdslCsvHead(head: String): Boolean {
-    for (row in pythonCsvRows(head).take(25)) {
+    // Only the first 25 rows decide: the section scan and the
+    // 3+-cell guard both read rows[:25], so a wide row buried
+    // below 25 single-cell lines does not claim the file. The
+    // substring checks below read the whole head, as in Chavanni.
+    val rows = pythonCsvRows(head).take(25)
+    for (row in rows) {
         val norm = row.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         if (detectCdslCsvSection(norm) in setOf("sot_iso", "soh_iso")) {
             return true
         }
     }
+    if (rows.none { it.size >= 3 }) return false
     if ("central depository services" in head || "bo id" in head ||
         "boid" in head
     ) {
@@ -1211,12 +1241,13 @@ private fun isCdslCsvHead(head: String): Boolean {
     return false
 }
 
-/** cdsl_dpc9.py:1282-1292 detect_csv head check (filename unknown here). */
-internal fun looksLikeCdslCsv(bytes: ByteArray): Boolean {
-    val head = bytes.copyOfRange(0, minOf(bytes.size, 32768))
-        .toString(Charsets.UTF_8).lowercase()
-    return isCdslCsvHead(head)
-}
+/**
+ * cdsl_dpc9.py detect_csv head check (filename unknown here), on a
+ * csv_guard decode_head_text head so a UTF-16 or Windows-1252 CDSL
+ * CSV is still claimed.
+ */
+internal fun looksLikeCdslCsv(bytes: ByteArray): Boolean =
+    isCdslCsvHead(decodeHeadText(bytes, 32768).lowercase())
 
 private data class CdslCsvEvent(
     val boId: String,
@@ -1256,7 +1287,7 @@ internal fun parseCdslCsvLiteral(bytes: ByteArray): ParseResult {
     val rawEvents = mutableListOf<CdslCsvEvent>()
     // (bo, isin, snapDate?, qty, value)
     val rawSnapshots =
-        mutableListOf<Tuple5<String, String, LocalDate?, BigDecimal, BigDecimal?>>()
+        mutableListOf<DepTuple5<String, String, LocalDate?, BigDecimal, BigDecimal?>>()
     val snapshotWarnings =
         mutableMapOf<Pair<String, String>, MutableList<String>>()
     val isoSohRows =
@@ -1694,7 +1725,7 @@ internal fun parseCdslCsvLiteral(bytes: ByteArray): ParseResult {
                     "Holdings quantity summed from " +
                     "free+locked+pledged+earmarked balances; verify in review"
             }
-            rawSnapshots += Tuple5(
+            rawSnapshots += DepTuple5(
                 rowBo, isin, null, totalQty.abs(),
                 mktVal?.let { it.abs() },
             )
@@ -1754,7 +1785,7 @@ internal fun parseCdslCsvLiteral(bytes: ByteArray): ParseResult {
         if (rowBo !in covEndByBo || snapD > covEndByBo.getValue(rowBo)) {
             covEndByBo[rowBo] = snapD
         }
-        rawSnapshots += Tuple5(rowBo, isin, snapD, chosenQty, null)
+        rawSnapshots += DepTuple5(rowBo, isin, snapD, chosenQty, null)
     }
 
     if (boOrder.isEmpty() && !isoModeSeen) boOrder += curBoId

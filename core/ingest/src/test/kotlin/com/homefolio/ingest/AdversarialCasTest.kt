@@ -391,7 +391,10 @@ class AdversarialCasTest {
         assertEquals("Synthetic Flexi Cap Fund Direct Growth", tx.instrument.name)
         assertNull(tx.instrument.isin)
         assertEquals("XXXX5678", tx.instrument.folioMasked)
-        assertTrue(tx.confidence < 0.9, "missing ISIN must lower confidence")
+        // Oracle cas_pdf.py:1022-1025: ISIN-less scheme kept by
+        // name at full standing (0.9), no confidence penalty —
+        // pinned also by CasRobustnessTest/CamsCasPortTest.
+        assertEquals(0.9, tx.confidence, 0.001)
         val holding = result.holdings.single()
         bd("50.000", holding.quantity)
         bd("120.5000", holding.price)
@@ -482,12 +485,11 @@ class AdversarialCasTest {
         bd("5000", tx.amount)
     }
 
-    // CURRENT: FAIL. Page-break folio repeat with a leading zero masks
-    // differently (XXXXX5678 vs XXXX5678), so the block flushes, the
-    // scheme is forgotten, later transactions lose their ISIN, and the
-    // holding quantity freezes at the pre-break balance.
+    // casparser FOLIO_LINE_RE preserves leading zeros: folio
+    // 012345678 is a different account identity from 12345678
+    // (distinct mfIdentityHash), never merged by stripping zeros.
     @Test
-    fun `folio repeat with leading zero continues the same block`() {
+    fun `folio repeat with leading zero is a distinct identity`() {
         val result = mfCas(
             block(
                 """
@@ -501,18 +503,22 @@ class AdversarialCasTest {
             ),
         )
         assertEquals(2, result.transactions.size)
-        assertTrue(result.transactions.all { it.instrument.isin == "INF000A00001" })
+        val hashes = result.transactions.map {
+            it.rawFields["mfIdentityHash"]
+        }
+        assertTrue(hashes.all { it != null })
+        assertTrue(hashes[0] != hashes[1], "hashes=$hashes")
         assertTrue(
-            result.transactions.all { it.instrument.folioMasked!!.endsWith("5678") },
+            result.transactions.all {
+                it.instrument.folioMasked!!.endsWith("5678")
+            },
         )
-        bd("100.000", result.holdings.single().quantity)
     }
 
-    // CURRENT: FAIL. Spaced folio digits capture only the first group:
-    // folioMasked XXXX, which collides with every other short folio in
-    // dedup holder comparison.
+    // casparser FOLIO_LINE_RE captures one digit group: spaced
+    // groups are not merged, "1234 5678" is folio 1234.
     @Test
-    fun `spaced folio digits are captured whole`() {
+    fun `spaced folio digits are not merged`() {
         val result = mfCas(
             """
             Folio No: 1234 5678
@@ -522,7 +528,12 @@ class AdversarialCasTest {
             Closing Unit Balance: 50.000
             """,
         )
-        assertEquals("XXXX5678", result.transactions.single().instrument.folioMasked)
+        val tx = result.transactions.single()
+        assertEquals("XXXX", tx.instrument.folioMasked)
+        assertEquals(
+            mfFolioIdentityHash("Mutual Fund", "1234"),
+            tx.rawFields["mfIdentityHash"],
+        )
     }
 
     // ===================================================== type classification
@@ -532,7 +543,7 @@ class AdversarialCasTest {
     // has no units input and the CAS parser never re-checks, so it
     // imports as DIVIDEND carrying quantity 5 at confidence 0.9.
     @Test
-    fun `bare idcw with positive units is reinvestment purchase`() {
+    fun `bare idcw with positive units is dividend reinvestment`() {
         val result = mfCas(
             block(
                 """
@@ -543,7 +554,7 @@ class AdversarialCasTest {
             ),
         )
         val tx = result.transactions.single()
-        assertEquals(TxType.PURCHASE, tx.type)
+        assertEquals(TxType.DIVIDEND_REINVEST, tx.type)
         bd("650.00", tx.amount)
         bd("5.000", tx.quantity)
         bd("130.0000", tx.price)
@@ -566,7 +577,7 @@ class AdversarialCasTest {
         )
         assertEquals(
             listOf(
-                TxType.PURCHASE, TxType.DIVIDEND,
+                TxType.DIVIDEND_REINVEST, TxType.DIVIDEND,
                 TxType.SWITCH_OUT, TxType.REDEMPTION,
             ),
             result.transactions.map { it.type },
@@ -1266,14 +1277,12 @@ class AdversarialCasTest {
             symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time
             RELIANCE,INE002A01018,2024-04-01,NSE,EQ,EQ,buy,false,10,-2500.50,T3001,O3001,2024-04-01 09:15:00
         """.trimIndent()
-        val tx = TabularParsers.parseCsv(csv.toByteArray(), forced = ZerodhaTradebookParser)
-            .transactions.single()
-        assertTrue(
-            tx.price == null || tx.warnings.anyContains("negative"),
-            "negative price must be unknown or flagged: price=${tx.price} " +
-                "warnings=${tx.warnings}",
-        )
-        assertTrue(tx.confidence <= 0.8, "confidence ${tx.confidence} must be capped")
+        // Chavanni zerodha.py:721-728: price < 0 is a malformed
+        // skip, never a null-price commit.
+        val result = TabularParsers.parseCsv(csv.toByteArray(), forced = ZerodhaTradebookParser)
+        assertEquals(0, result.transactions.size)
+        assertEquals(1, result.skippedRows)
+        assertTrue(result.warnings.anyContains("malformed quantity/price"))
     }
 
     // CURRENT: FAIL. parseDecimal("(-5,000.00)") negates an already

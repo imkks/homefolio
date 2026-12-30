@@ -41,19 +41,25 @@ private val EVENT_KEYS = setOf(
     "nps_tier", "tier", "scheme_code", "pension_fund_manager",
     "asset_class", "nps_charge", "nps_scheme_change", "change_id",
     "nps_change_id", "original_acq_date", "cost_known",
-    "acquired_known",
+    "acquired_known", "currency", "foreign_tax_withheld",
+    "dividend_tax_date", "dividend_tax_country", "rsu_vest_key",
+    "linked_vest_key", "vested_shares", "withheld_shares",
+    "salary_tax_withheld", "employer_tax_inr_per_share",
+    "grant_number", "vest_date", "vest_period", "change_amount",
 )
 private val SNAPSHOT_KEYS = setOf(
     "account", "pan", "institution", "kind", "isin", "amfi_code",
     "ticker", "exchange", "name", "fd_reference", "pran", "nps_tier",
     "tier", "scheme_code", "pension_fund_manager", "asset_class",
-    "as_of", "reported_units", "reported_value",
+    "as_of", "currency", "reported_units", "reported_value",
 )
 private val DECIMAL_FIELDS = setOf(
     "quantity", "price", "amount", "fees", "employee_amount",
     "employer_amount", "voluntary_amount", "taxable_corpus",
     "annual_rate_pct", "principal", "projected_maturity_value",
-    "reported_units", "reported_value",
+    "reported_units", "reported_value", "foreign_tax_withheld",
+    "vested_shares", "withheld_shares", "salary_tax_withheld",
+    "employer_tax_inr_per_share", "change_amount",
 )
 private val BOOLEAN_FIELDS = setOf(
     "nps_charge", "nps_scheme_change", "cost_known", "acquired_known",
@@ -65,11 +71,11 @@ private const val MAX_FIELD_CHARS = 300
 private const val MAX_TITLE_CHARS = 2_000
 private const val MAX_STATEMENT_BYTES = 25 * 1024 * 1024
 private const val MAX_STATEMENT_ROWS = 200_000
-// Decimal bounds aligned with the ledger store (precision <= 40,
-// scale <= 20): a crafted 1E+999999 or a 10,000-digit decimal
-// string must be refused here, not expanded downstream.
-private const val MAX_INTEGER_DIGITS = 20
-private const val MAX_DECIMAL_PLACES = 20
+// ledger/mutations.py:522-523 via check_event_decimal_bounds: a
+// crafted 1E+999999 or a 10,000-digit decimal string must be
+// refused here, not expanded downstream.
+private const val MAX_INTEGER_DIGITS = 15
+private const val MAX_DECIMAL_PLACES = 8
 private const val MIN_YEAR = 1900
 private const val MAX_YEAR = 2100
 
@@ -301,13 +307,23 @@ object StatementV1Parser {
             )
             // Bounds before any absolutising/expansion downstream:
             // integer digits and decimal places, as in Chavanni's
-            // check_event_decimal_bounds call sites.
+            // check_event_decimal_bounds call sites. The integer
+            // bound is on the printed digits (parse_event_decimal,
+            // ledger/mutations.py:702-706 len(int_part)): leading
+            // zeros count, so "0000000000000001" and a 16-zero
+            // printed zero are refused even though the value fits.
+            val printedIntDigits = raw
+                .replace(Regex("""(?i)(?:₹|rs\.?|inr)"""), "")
+                .substringBefore('e').substringBefore('E')
+                .substringBefore('.')
+                .count { it.isDigit() }
             val integerDigits = if (value.signum() == 0) {
                 1
             } else {
                 value.precision() - value.scale()
             }
-            if (integerDigits > MAX_INTEGER_DIGITS ||
+            if (printedIntDigits > MAX_INTEGER_DIGITS ||
+                integerDigits > MAX_INTEGER_DIGITS ||
                 value.scale() > MAX_DECIMAL_PLACES
             ) {
                 throw StatementValidationException(
@@ -383,7 +399,29 @@ object StatementV1Parser {
                     )
                 }
             }
-            for (field in listOf("opening_date", "maturity_date", "original_acq_date")) {
+            val currency = row["currency"]?.trim()?.uppercase()
+                ?.ifEmpty { null }
+            // statement_schema.py allows INR/USD only: any other
+            // currency is malformed on every row, modelled or not.
+            // USD itself is refused only on a kind Homefolio would
+            // import (no FX ledger yet, so dollars must not import
+            // as rupees); on an unmodelled kind the row is skipped
+            // and counted like any other unmodelled row, not a
+            // whole-file refusal.
+            val rowKind = row["kind"]?.lowercase()?.ifEmpty { null }
+                ?: "equity"
+            if (currency != null && currency != "INR" &&
+                (currency != "USD" || rowKind in SUPPORTED_KINDS)
+            ) {
+                throw StatementValidationException(
+                    "$label.currency: currency '$currency' is not " +
+                        "modelled yet; only INR rows can be imported.",
+                )
+            }
+            for (field in listOf(
+                "opening_date", "maturity_date", "original_acq_date",
+                "dividend_tax_date", "vest_date",
+            )) {
                 val value = row[field]?.trim()?.ifEmpty { null } ?: continue
                 val date = runCatching { LocalDate.parse(value) }.getOrNull()
                     ?: throw StatementValidationException(
@@ -505,12 +543,27 @@ object StatementV1Parser {
             // half-even (statement_schema.py:720-745 Decimal
             // quantize). Cash rows (dividend/interest) carry no
             // units to multiply, so they keep a null amount.
-            val amount = decimal(row, "amount", label)?.abs()
+            val statedAmount = decimal(row, "amount", label)?.abs()
+            val amount = statedAmount
                 ?: if (quantity != null && price != null &&
                     eventType !in setOf("DIVIDEND", "INTEREST")
                 ) {
-                    quantity.multiply(price).abs()
+                    // statement_schema.py:807 bounds the derived
+                    // amount (check_event_decimal_bounds): two
+                    // in-bound inputs can multiply past 15 integer
+                    // digits, and this layer refuses, not nulls.
+                    val derived = quantity.multiply(price).abs()
                         .setScale(2, java.math.RoundingMode.HALF_EVEN)
+                    if (derivedDecimalOutOfRange(derived)) {
+                        throw StatementValidationException(
+                            "$label.amount: derived amount " +
+                                "(quantity x price) is out of range " +
+                                "(at most $MAX_INTEGER_DIGITS integer " +
+                                "digits and $MAX_DECIMAL_PLACES " +
+                                "decimal places).",
+                        )
+                    }
+                    derived
                 } else {
                     null
                 }
@@ -529,7 +582,7 @@ object StatementV1Parser {
                     if (isMf) TxType.PURCHASE else TxType.BUY
                 }
                 "DIVIDEND" -> TxType.DIVIDEND
-                "DIVIDEND_REINVEST" -> TxType.PURCHASE
+                "DIVIDEND_REINVEST" -> TxType.DIVIDEND_REINVEST
                 "SWITCH_IN" -> TxType.SWITCH_IN
                 "SWITCH_OUT" -> TxType.SWITCH_OUT
                 "SWITCH_IN_MERGER", "RSU_VEST" -> TxType.TRANSFER_IN
@@ -593,6 +646,20 @@ object StatementV1Parser {
                     "(YYYY-MM-DD).",
             )
             checkDateBounds(asOf, label, "as_of")
+            // parse_event_date (ledger/mutations.py:728-733, used
+            // for snapshots at statement_schema.py:1079) refuses a
+            // date after today in IST: a future-dated snapshot is
+            // not a holding yet and must not import as one.
+            val todayIst = LocalDate.now(
+                java.time.ZoneId.of("Asia/Kolkata"),
+            )
+            if (asOf.isAfter(todayIst)) {
+                throw StatementValidationException(
+                    "$label.as_of: as_of $asOf is after today " +
+                        "($todayIst); a future-dated snapshot " +
+                        "cannot be imported.",
+                )
+            }
             val units = decimal(row, "reported_units", label)
                 ?: throw StatementValidationException(
                     "$label.reported_units: missing reported_units.",

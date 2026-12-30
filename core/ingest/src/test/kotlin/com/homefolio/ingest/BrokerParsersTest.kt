@@ -139,7 +139,11 @@ class BrokerParsersTest {
         assertEquals(2, groww.transactions.size)
         assertEquals(1, groww.skippedRows)
         assertEquals("GRW-ORD-1001", groww.transactions[0].externalId)
-        assertNull(groww.transactions[0].price)
+        // No price column in the recipe: oracle mapped.py derives
+        // price = amount/quantity at 8dp HALF_UP (12505/10).
+        assertEquals(
+            0, BigDecimal("1250.50000000").compareTo(groww.transactions[0].price),
+        )
         assertEquals(0, BigDecimal("12505.00").compareTo(groww.transactions[0].amount))
         assertTrue(groww.warnings.any { "groww_stocks_order_history" in it })
 
@@ -291,7 +295,7 @@ class BrokerParsersTest {
     }
 
     @Test
-    fun `trade id dedup is per account hash and rows sort buy before sell`() {
+    fun `trade id dedup is file level account and rows sort buy before sell`() {
         val result = TabularParsers.parseCsv(
             """
             symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id,order_id,order_execution_time,client_id
@@ -302,17 +306,22 @@ class BrokerParsersTest {
             """.trimIndent().toByteArray(),
             forced = ZerodhaTradebookParser,
         )
-        // Identical T2 in AB1234 dropped once; same T2 in CD1234 kept
-        // (masked refs collide on 1234, account hashes do not).
-        assertEquals(3, result.transactions.size)
-        assertEquals(1, result.skippedRows)
+        // Chavanni account is file-level (zerodha.py:537-543): a
+        // client_id column is not identity, so both T2 repeats
+        // drop and every row shares the one account.
+        assertEquals(2, result.transactions.size)
+        assertEquals(2, result.skippedRows)
         assertTrue(result.warnings.any { "duplicate" in it && "trade_id" in it })
         val hashes = result.transactions.map { it.rawFields["account_hash"] }
-        assertEquals(2, hashes.toSet().size)
+        assertEquals(1, hashes.toSet().size)
+        assertEquals(
+            setOf("ZERODHA-PRIMARY"),
+            result.transactions.map { it.accountMasked }.toSet(),
+        )
         assertFalse(result.toString().contains("AB1234"))
         // Chronological, buy leg before the later sell.
         assertEquals(TxType.BUY, result.transactions[0].type)
-        assertEquals(TxType.SELL, result.transactions[2].type)
+        assertEquals(TxType.SELL, result.transactions[1].type)
         assertEquals(LocalDate.of(2024, 4, 1), result.transactions[0].tradeDate)
     }
 
@@ -332,7 +341,7 @@ class BrokerParsersTest {
         assertEquals(2, result.transactions.size)
         assertEquals(1, result.skippedRows)
         assertEquals(0, BigDecimal("10").compareTo(result.transactions[0].quantity))
-        assertTrue(result.warnings.any { "differing" in it })
+        assertTrue(result.warnings.any { "identical trade_id" in it })
     }
 
     @Test
@@ -407,7 +416,7 @@ class BrokerParsersTest {
     }
 
     @Test
-    fun `kotak neo recipe matches exact ordered headings and sums total charges with stt`() {
+    fun `kotak neo recipe matches exact ordered headings and charges are total charges alone`() {
         val csv = """
             Trade Date,Trade Time,Order Time,Security Name,ISIN,Exchange,Order Source,Transaction Type,Quantity,Market Rate,Total,GST,Brokerage,Misc.,Total Charges,STT/CTT
             15-04-2025,10:15:00,10:14:58,Sample Alpha Ltd,INE000A01018,NSE,NEO,BUY,10,1250.50,12505.00,3.60,20.00,1.40,25.00,12.50
@@ -423,7 +432,9 @@ class BrokerParsersTest {
         assertEquals(0, BigDecimal("10").compareTo(first.quantity))
         assertEquals(0, BigDecimal("1250.50").compareTo(first.price))
         assertEquals(0, BigDecimal("12505.00").compareTo(first.amount))
-        assertEquals(0, BigDecimal("37.50").compareTo(first.charges))
+        // Oracle fees = Total Charges alone (mapped.py:1897);
+        // STT/CTT 12.50 is detail only, not added to charges.
+        assertEquals(0, BigDecimal("25.00").compareTo(first.charges))
         assertTrue(first.warnings.none { "Total Charges" in it })
         // Second row: GST+Brokerage+Misc (12.00) and that plus
         // STT/CTT (16.00) both differ from Total Charges (15.00),

@@ -1,0 +1,38 @@
+{
+  "cases": [
+    {
+      "expected_file": "groww_order_history.expected.json",
+      "file": "groww_order_history.csv",
+      "fixture_sha256": "53f9d4e2c6f1149b99cba5adcd8435d88034f6f6b5938dd48a1e59282aeee60e",
+      "name": "groww_order_history"
+    },
+    {
+      "expected_file": "kuvera_mf_trades.expected.json",
+      "file": "kuvera_mf_trades.csv",
+      "fixture_sha256": "4f878fb97c9ecda0f19906a1d20fa9663e7dd155978c9c6265ce397f521c7b6a",
+      "name": "kuvera_mf_trades"
+    },
+    {
+      "expected_file": "upstox_tradebook.expected.json",
+      "file": "upstox_tradebook.csv",
+      "fixture_sha256": "590d177b04c080ebc52b279de787d8756f6478d2af5722867e88461b2369acea",
+      "name": "upstox_tradebook"
+    },
+    {
+      "expected_file": "upstox_fo_known_gap.expected.json",
+      "file": "upstox_fo_known_gap.csv",
+      "fixture_sha256": "c1c042cbbe2f1e879ad21bdf199d93fb90b3efc6a9d21356435af3ec44e9b13d",
+      "name": "upstox_fo_known_gap"
+    },
+    {
+      "expected_file": "kotak_neo_statement.expected.json",
+      "file": "kotak_neo_statement.csv",
+      "fixture_sha256": "444799014eb2a7fdaa847a111241ecdcd33e70195cc02c0b1099c7fc3f91a152",
+      "name": "kotak_neo_statement"
+    }
+  ],
+  "oracle": {
+    "commit": "82c60bf17e3eb527fe77d8c1e4cc747a8d8f0bf1",
+    "parser": "mapped.py parse_with_recipe (bundled recipes)"
+  }
+}

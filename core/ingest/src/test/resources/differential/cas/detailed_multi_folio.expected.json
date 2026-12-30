@@ -1,0 +1,515 @@
+{
+ "case": "detailed_multi_folio",
+ "covers": [
+  "detailed CAMS, 2 AMCs, 3 folios, same folio number under two AMCs, leading-zero folio with /90 suffix",
+  "purchase SIP + stamp duty allocation",
+  "IDCW reinvestment and IDCW payout (no units printed)",
+  "switch out + STT allocation, switch in (other folio)",
+  "bonus units, segregated portfolio allotment",
+  "redemption + STT allocation",
+  "purchase + purchase-reversal cancelled pair",
+  "opening/closing balance reconciliation per scheme"
+ ],
+ "evidence": {
+  "homefolio_input": "positioned word-box atoms from the same text placements (parseCamsCasAtoms); PdfBox extraction on a real file is NOT covered by this harness",
+  "oracle_input": "synthetic PDF bytes (PDFium glyph extraction)",
+  "synthetic": "fake investor/PAN placeholder/folios/ISINs/AMCs; no real statement data"
+ },
+ "expected": {
+  "accounts": [
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "coverage_end": "2024-03-31",
+    "coverage_start": "2023-04-01",
+    "folio": "012345678/90",
+    "pan_masked": "XXXXX1234F"
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:87654321",
+    "amc": "Alpha Mutual Fund",
+    "coverage_end": "2024-03-31",
+    "coverage_start": "2023-04-01",
+    "folio": "87654321",
+    "pan_masked": "XXXXX1234F"
+   },
+   {
+    "account_key": "mf_folio:Beta Mutual Fund:87654321",
+    "amc": "Beta Mutual Fund",
+    "coverage_end": "2024-03-31",
+    "coverage_start": "2023-04-01",
+    "folio": "87654321",
+    "pan_masked": "XXXXX1234F"
+   }
+  ],
+  "cancelled": [
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "1000",
+    "date": "2023-11-08",
+    "description": "",
+    "detail": {},
+    "event_type": "BUY",
+    "fees": "0",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "0",
+    "quantity": "5",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "1000",
+    "date": "2023-11-09",
+    "description": "",
+    "detail": {},
+    "event_type": "TRANSFER_OUT",
+    "fees": "0",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "0",
+    "quantity": "5",
+    "stt": null
+   }
+  ],
+  "cas_type": "DETAILED",
+  "events": [
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "5000",
+    "date": "2023-04-01",
+    "description": "Purchase - SIP",
+    "detail": {},
+    "event_type": "BUY",
+    "fees": "0.25",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "100",
+    "quantity": "50",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "225",
+    "date": "2023-05-02",
+    "description": "Reinvestment of IDCW @ Rs. 1.50 per unit",
+    "detail": {},
+    "event_type": "DIVIDEND_REINVEST",
+    "fees": "0",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "150",
+    "quantity": "1.5",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "303",
+    "date": "2023-06-03",
+    "description": "IDCW - Payout @ Rs.2.00 per unit",
+    "detail": {},
+    "event_type": "DIVIDEND",
+    "fees": "0",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "0",
+    "quantity": "0",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "2000",
+    "date": "2023-07-04",
+    "description": "Switch Out",
+    "detail": {},
+    "event_type": "SWITCH_OUT",
+    "fees": "0",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "200",
+    "quantity": "10",
+    "stt": "0.2"
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "0",
+    "date": "2023-08-05",
+    "description": "Bonus Units Allotted",
+    "detail": {
+     "bonus_credit": true
+    },
+    "event_type": "BUY",
+    "fees": "0",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "140",
+    "quantity": "14.15",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "0",
+    "date": "2023-09-06",
+    "description": "Segregated Portfolio Allotment",
+    "detail": {
+     "acquired_known": false,
+     "cost_known": false
+    },
+    "event_type": "SEGREGATION",
+    "fees": "0",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "10",
+    "quantity": "2",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "amount": "3000",
+    "date": "2023-10-07",
+    "description": "Redemption",
+    "detail": {},
+    "event_type": "SELL",
+    "fees": "0",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "200",
+    "quantity": "15",
+    "stt": "0.3"
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:87654321",
+    "amc": "Alpha Mutual Fund",
+    "amount": "2000",
+    "date": "2023-07-04",
+    "description": "Switch In",
+    "detail": {},
+    "event_type": "SWITCH_IN",
+    "fees": "0",
+    "folio": "87654321",
+    "isin": "MF:ALPHA_INDEX_FUND_-_GROWTH",
+    "price": "160",
+    "quantity": "12.5",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:87654321",
+    "amc": "Alpha Mutual Fund",
+    "amount": "4000",
+    "date": "2023-12-01",
+    "description": "Purchase - SIP",
+    "detail": {},
+    "event_type": "BUY",
+    "fees": "0.2",
+    "folio": "87654321",
+    "isin": "MF:ALPHA_INDEX_FUND_-_GROWTH",
+    "price": "160",
+    "quantity": "25",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Beta Mutual Fund:87654321",
+    "amc": "Beta Mutual Fund",
+    "amount": "3300",
+    "date": "2024-01-10",
+    "description": "Purchase",
+    "detail": {},
+    "event_type": "BUY",
+    "fees": "0",
+    "folio": "87654321",
+    "isin": "MF:BETA_FLEXI_CAP_FUND_-_GROWTH",
+    "price": "110",
+    "quantity": "30",
+    "stt": null
+   }
+  ],
+  "file_type": "CAMS",
+  "parser_version": "cas-v3",
+  "raw_schemes": [
+   {
+    "amc": "Alpha Mutual Fund",
+    "close": "142.65",
+    "close_calculated": "142.65",
+    "folio": "012345678 / 90",
+    "isin": null,
+    "open": "100",
+    "rta": "CAMS",
+    "rta_code": "ABC123",
+    "scheme": "Alpha Flexi Cap Fund - Growth",
+    "transactions": [
+     {
+      "amount": "5000",
+      "balance": "150",
+      "date": "2023-04-01",
+      "description": "Purchase - SIP",
+      "nav": "100",
+      "type": "PURCHASE_SIP",
+      "units": "50"
+     },
+     {
+      "amount": "0.25",
+      "balance": "150",
+      "date": "2023-04-01",
+      "description": "Stamp Duty",
+      "nav": null,
+      "type": "STAMP_DUTY_TAX",
+      "units": null
+     },
+     {
+      "amount": "225",
+      "balance": "151.5",
+      "date": "2023-05-02",
+      "description": "Reinvestment of IDCW @ Rs. 1.50 per unit",
+      "nav": "150",
+      "type": "DIVIDEND_REINVEST",
+      "units": "1.5"
+     },
+     {
+      "amount": "303",
+      "balance": "151.5",
+      "date": "2023-06-03",
+      "description": "IDCW - Payout @ Rs.2.00 per unit",
+      "nav": null,
+      "type": "DIVIDEND_PAYOUT",
+      "units": null
+     },
+     {
+      "amount": "-2000",
+      "balance": "141.5",
+      "date": "2023-07-04",
+      "description": "Switch Out",
+      "nav": "200",
+      "type": "SWITCH_OUT",
+      "units": "-10"
+     },
+     {
+      "amount": "0.2",
+      "balance": "141.5",
+      "date": "2023-07-04",
+      "description": "STT Paid",
+      "nav": null,
+      "type": "STT_TAX",
+      "units": null
+     },
+     {
+      "amount": "0",
+      "balance": "155.65",
+      "date": "2023-08-05",
+      "description": "Bonus Units Allotted",
+      "nav": "140",
+      "type": "BONUS",
+      "units": "14.15"
+     },
+     {
+      "amount": null,
+      "balance": "157.65",
+      "date": "2023-09-06",
+      "description": "Segregated Portfolio Allotment",
+      "nav": "10",
+      "type": "SEGREGATION",
+      "units": "2"
+     },
+     {
+      "amount": "-3000",
+      "balance": "142.65",
+      "date": "2023-10-07",
+      "description": "Redemption",
+      "nav": "200",
+      "type": "REDEMPTION",
+      "units": "-15"
+     },
+     {
+      "amount": "0.3",
+      "balance": "142.65",
+      "date": "2023-10-07",
+      "description": "STT Paid",
+      "nav": null,
+      "type": "STT_TAX",
+      "units": null
+     },
+     {
+      "amount": "1000",
+      "balance": "147.65",
+      "date": "2023-11-08",
+      "description": "Purchase",
+      "nav": "200",
+      "type": "PURCHASE",
+      "units": "5"
+     },
+     {
+      "amount": "-1000",
+      "balance": "142.65",
+      "date": "2023-11-09",
+      "description": "Purchase Reversal",
+      "nav": "200",
+      "type": "REVERSAL",
+      "units": "-5"
+     }
+    ],
+    "valuation": {
+     "cost": "20000",
+     "date": "2024-03-31",
+     "nav": "210",
+     "value": "29956.5"
+    }
+   },
+   {
+    "amc": "Alpha Mutual Fund",
+    "close": "37.5",
+    "close_calculated": "37.5",
+    "folio": "87654321",
+    "isin": null,
+    "open": "0",
+    "rta": "CAMS",
+    "rta_code": "ABC124",
+    "scheme": "Alpha Index Fund - Growth",
+    "transactions": [
+     {
+      "amount": "2000",
+      "balance": "12.5",
+      "date": "2023-07-04",
+      "description": "Switch In",
+      "nav": "160",
+      "type": "SWITCH_IN",
+      "units": "12.5"
+     },
+     {
+      "amount": "4000",
+      "balance": "37.5",
+      "date": "2023-12-01",
+      "description": "Purchase - SIP",
+      "nav": "160",
+      "type": "PURCHASE_SIP",
+      "units": "25"
+     },
+     {
+      "amount": "0.2",
+      "balance": "37.5",
+      "date": "2023-12-01",
+      "description": "Stamp Duty",
+      "nav": null,
+      "type": "STAMP_DUTY_TAX",
+      "units": null
+     }
+    ],
+    "valuation": {
+     "cost": "6000",
+     "date": "2024-03-31",
+     "nav": "170",
+     "value": "6375"
+    }
+   },
+   {
+    "amc": "Beta Mutual Fund",
+    "close": "50",
+    "close_calculated": "50",
+    "folio": "87654321",
+    "isin": null,
+    "open": "20",
+    "rta": "CAMS",
+    "rta_code": "XYZ9",
+    "scheme": "Beta Flexi Cap Fund - Growth",
+    "transactions": [
+     {
+      "amount": "3300",
+      "balance": "50",
+      "date": "2024-01-10",
+      "description": "Purchase",
+      "nav": "110",
+      "type": "PURCHASE",
+      "units": "30"
+     }
+    ],
+    "valuation": {
+     "cost": "5200",
+     "date": "2024-03-31",
+     "nav": "115",
+     "value": "5750"
+    }
+   }
+  ],
+  "snapshots": [
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678/90",
+    "amc": "Alpha Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "012345678/90",
+    "isin": "MF:ALPHA_FLEXI_CAP_FUND_-_GROWTH",
+    "reported_units": "142.65",
+    "reported_value": "29956.5"
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:87654321",
+    "amc": "Alpha Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "87654321",
+    "isin": "MF:ALPHA_INDEX_FUND_-_GROWTH",
+    "reported_units": "37.5",
+    "reported_value": "6375"
+   },
+   {
+    "account_key": "mf_folio:Beta Mutual Fund:87654321",
+    "amc": "Beta Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "87654321",
+    "isin": "MF:BETA_FLEXI_CAP_FUND_-_GROWTH",
+    "reported_units": "50",
+    "reported_value": "5750"
+   }
+  ],
+  "source_kind": "cas_cams",
+  "statement_period": {
+   "from": "01-Apr-2023",
+   "to": "31-Mar-2024"
+  },
+  "warnings": [
+   "Matched and cancelled REVERSAL on 2023-11-09 in folio 012345678/90 (Alpha Flexi Cap Fund - Growth)."
+  ]
+ },
+ "known_divergences": {
+  "items": [
+   "detailed printed ISIN: Homefolio keeps the inline printed ISIN; casparser detailed returns ISIN only from its MFISIN database, so a fake/unlisted ISIN yields oracle identity MF:<scheme name>. Scheme name/AMC/folio/amounts are still oracle-compared exactly.",
+   "summary folio identity: casparser summary keys folios by folio number alone (same folio under two AMCs merges into the first AMC's folio/account); Homefolio keys (amc, folio).",
+   "MISC and figure-less UNKNOWN rows: oracle drops them (cas_pdf.py:1083-1084); Homefolio auto-excludes them counted-skipped, never NeedsReview. TDS, figured UNKNOWN and emit-dropped (negative/zero) dividend rows stay visible as type=null non-committable review copies (TDS is a tax credit, not an expense/CHARGE; flagged decision for Keshav/Shantanu to reverse explicitly). None enter the reversal pool or emit as cancelled legs. Counts/amounts are derived from the oracle raw layer in the test.",
+   "dividend payout with no NAV printed: oracle price 0, Homefolio null (unknown is null in its model; quantity is 0 in both).",
+   "summary opening lot: oracle OPENING_LOT event vs Homefolio summary-opening holding; detailed opening balance: oracle snapshot only vs Homefolio snapshot-reconcile holding (committable=false).",
+   "summary opening lot with no cost printed: oracle OPENING_LOT amount falls back to valuation value with cost_known=false (cas_pdf.py:1316-1317); Homefolio summary-opening holding keeps costValue absent and costKnown=false with currentValue=value and price=NAV (or value/close), so the value is never mistaken for a known cost. Asserted exactly in the test, not hidden."
+  ],
+  "provenance": "classified-reference"
+ },
+ "oracle": "Chavanni v0.7.0 @82c60bf cas_pdf._parse_cas_pdf_local + pinned casparser read_cas_pdf, run on the synthetic PDF detailed_multi_folio.pdf generated by gen_cas.py",
+ "printed_schemes": {
+  "provenance": "construction",
+  "schemes": [
+   {
+    "amc": "Alpha Mutual Fund",
+    "folio": "012345678/90",
+    "isin": "INF000A01011",
+    "scheme": "Alpha Flexi Cap Fund - Growth"
+   },
+   {
+    "amc": "Alpha Mutual Fund",
+    "folio": "87654321",
+    "isin": "INF000A01029",
+    "scheme": "Alpha Index Fund - Growth"
+   },
+   {
+    "amc": "Beta Mutual Fund",
+    "folio": "87654321",
+    "isin": "INF000B01019",
+    "scheme": "Beta Flexi Cap Fund - Growth"
+   }
+  ]
+ },
+ "provenance": "oracle",
+ "source_hint": "CAMS_CAS"
+}

@@ -1,0 +1,37 @@
+{
+  "case": "upstox_fo_known_gap",
+  "events": [
+    {
+      "amount": "1234.50",
+      "detail": {
+        "transaction_id": "T1"
+      },
+      "event_type": "BUY",
+      "fees": "0",
+      "isin": "INE123A01012",
+      "kind": "equity",
+      "price": "123.45",
+      "quantity": "10",
+      "trade_date": "2024-04-05"
+    },
+    {
+      "amount": "1000.00",
+      "detail": {
+        "transaction_id": "T2"
+      },
+      "event_type": "BUY",
+      "fees": "0",
+      "isin": "INE123A01012",
+      "kind": "equity",
+      "price": "20.00",
+      "quantity": "50",
+      "trade_date": "2024-04-05"
+    }
+  ],
+  "file": "upstox_fo_known_gap.csv",
+  "homefolio_event_count": 1,
+  "known_gap": "Recipe fields Segment=ignore, so oracle imports the FO row as equity; Homefolio skips non-delivery segment rows with a warning (flagged design divergence).",
+  "provenance": "oracle: mapped.py parse_with_recipe, bundled recipe, pinned commit",
+  "recipe": "upstox_equity_tradebook",
+  "warnings": []
+}

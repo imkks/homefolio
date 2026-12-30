@@ -180,11 +180,11 @@ class AdversarialRound2Test {
         assertTrue(result.skippedRows >= 1, "skip must be counted")
     }
 
-    // CURRENT: FAIL. Same flip for rejected/dishonoured wording even
-    // WITH an unchanged balance: the skip list only knows
-    // cancelled/canceled, classifyCas flips on the wider list.
+    // Oracle reversal wording stages for MfCasStaged matching
+    // (cas_pdf.py:1018-1068): unmatched, it is a non-taxable
+    // transfer, never a taxable purchase and never skipped.
     @Test
-    fun `p0 rejected purchase with unchanged balance is skipped not flipped`() {
+    fun `rejected purchase stages as unmatched reversal transfer`() {
         val result = mfCas(
             """
             Folio No: 12345678
@@ -194,11 +194,9 @@ class AdversarialRound2Test {
             Closing Unit Balance: 100.000
             """,
         )
-        assertTrue(
-            result.transactions.isEmpty(),
-            "rejected row must not import, got ${result.transactions}",
-        )
-        assertTrue(result.skippedRows >= 1, "skip must be counted")
+        val tx = result.transactions.single()
+        assertEquals(TxType.TRANSFER_IN, tx.type)
+        assertEquals("true", tx.rawFields["mfReversal"])
     }
 
     // CURRENT: FAIL. Space-grouped amounts below one lakh have no
@@ -323,9 +321,8 @@ class AdversarialRound2Test {
         val tx = result.transactions.single()
         assertEquals("INF204K01UN9", tx.instrument.isin)
         assertEquals("Alpha Flexi Cap Fund Direct Growth", tx.instrument.name)
-        // Closing snapshot plus the distinct opening-lot holding for
-        // the 100 opening units (see opening-lot test below; a single
-        // 150 holding would lose the opening units downstream).
+        // Closing snapshot plus the snapshot-reconcile holding for
+        // the 100 opening units (CAMS detailed opening-lot gating).
         assertEquals(2, result.holdings.size)
         bd(
             "150.000",
@@ -336,7 +333,7 @@ class AdversarialRound2Test {
         bd(
             "100.000",
             result.holdings.single {
-                it.rawFields["holdingKind"] == "opening"
+                it.rawFields["holdingKind"] == "snapshot-reconcile"
             }.quantity,
         )
     }

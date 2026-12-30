@@ -54,7 +54,7 @@ class ParserParityRound2Test {
         bd("40950.00", closing[0].currentValue)
         bd("33000.00", closing[0].rawFields["costValue"]?.let(::BigDecimal))
         val opening = result.holdings.filter {
-            it.rawFields["holdingKind"] == "opening"
+            it.rawFields["holdingKind"] == "snapshot-reconcile"
         }
         assertEquals(1, opening.size, "holdings=${result.holdings}")
         bd("120", opening[0].quantity)

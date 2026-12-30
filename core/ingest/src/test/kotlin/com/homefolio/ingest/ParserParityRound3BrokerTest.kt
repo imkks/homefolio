@@ -184,18 +184,52 @@ class ParserParityRound3BrokerTest {
         fingerprint = "0".repeat(64),
     )
 
-    // common.py _cross_source_conflicts: same trade 1-2 days apart
-    // from another source is a conflict, not a second import.
+    // common.py _cross_source_conflicts + preview.py:1443-1461:
+    // same trade 1-2 days apart in ANOTHER account of the same
+    // effective PAN is a conflict, not a second import. The
+    // earlier form of this test asserted the conflict with no
+    // PAN and no account on either side — that was the bug
+    // (legacy date-shift fallthrough with no PAN gate), not a
+    // stale expectation: oracle cross-source only runs with an
+    // effective PAN, own-account otherwise.
     @Test
     fun `cross source date shifted twin conflicts`() {
-        val ledger = buy(source = SourceKind.CDSL_CAS)
-        val incoming = buy(date = LocalDate.of(2024, 4, 2))
+        val ledger = buy(source = SourceKind.CDSL_CAS).copy(
+            accountMasked = "••••••5678",
+            panMasked = "••••••1234",
+        )
+        val incoming = buy(date = LocalDate.of(2024, 4, 2)).copy(
+            accountMasked = "XXX1234",
+            panMasked = "XXXXX1234F",
+        )
         val preview = buildPreview(
             ParseResult(SourceKind.ZERODHA_TRADEBOOK, listOf(incoming)),
-            existing = listOf(existingFrom(ledger)),
+            existing = listOf(
+                existingFrom(ledger).copy(
+                    accountMasked = ledger.accountMasked,
+                    panMasked = ledger.panMasked,
+                ),
+            ),
         )
         assertEquals(1, preview.conflictCount, preview.transactions.toString())
         assertEquals(0, preview.newCount)
+
+        // Same shape, no effective PAN: another account's trade
+        // does not clash (own-account otherwise).
+        val noPan = buildPreview(
+            ParseResult(
+                SourceKind.ZERODHA_TRADEBOOK,
+                listOf(incoming.copy(panMasked = null)),
+            ),
+            existing = listOf(
+                existingFrom(ledger).copy(
+                    accountMasked = ledger.accountMasked,
+                    panMasked = ledger.panMasked,
+                ),
+            ),
+        )
+        assertEquals(1, noPan.newCount, noPan.transactions.toString())
+        assertEquals(0, noPan.conflictCount)
 
         // Same source next-day repeat stays new.
         val sameSource = buildPreview(

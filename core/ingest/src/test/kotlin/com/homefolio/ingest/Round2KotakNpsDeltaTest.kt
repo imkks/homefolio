@@ -76,12 +76,13 @@ class Round2KotakNpsDeltaTest {
         }
         bd("4010", result.transactions[0].amount)
         bd("2525", result.transactions[1].amount)
-        // Total Charges = components in every fixture row, so
-        // charges = Total Charges + STT/CTT (fees + stt separate).
-        bd("4.81", result.transactions[0].charges)
-        bd("0.72", result.transactions[1].charges)
+        // Total Charges = components in every fixture row, and
+        // oracle fees = Total Charges alone (mapped.py:1897);
+        // STT/CTT is detail only, never added to charges.
+        bd("0.8", result.transactions[0].charges)
+        bd("0.09", result.transactions[1].charges)
         bd("0.18", result.transactions[2].charges)
-        bd("5.11", result.transactions[3].charges)
+        bd("0.19", result.transactions[3].charges)
     }
 
     @Test
@@ -119,7 +120,7 @@ class Round2KotakNpsDeltaTest {
     fun `kotak charges three way reconciliation`() {
         val result = TabularParsers.parseCsv(
             kotakCsv(
-                // Total = components -> Total + STT.
+                // Total = components -> Total alone (oracle fees).
                 kotakRow(),
                 // Total = components + STT -> Total alone + warning.
                 kotakRow(totalCharges = "1.50"),
@@ -134,7 +135,7 @@ class Round2KotakNpsDeltaTest {
             ),
         )
         assertEquals(7, result.transactions.size, result.warnings.toString())
-        bd("1.50", result.transactions[0].charges)
+        bd("0.50", result.transactions[0].charges)
         bd("1.50", result.transactions[1].charges)
         assertTrue(
             result.transactions[1].warnings.any {

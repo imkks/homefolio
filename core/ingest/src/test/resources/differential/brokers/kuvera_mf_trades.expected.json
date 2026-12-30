@@ -1,0 +1,31 @@
+{
+  "case": "kuvera_mf_trades",
+  "events": [
+    {
+      "amount": "1017.40",
+      "detail": {},
+      "event_type": "BUY",
+      "fees": "0",
+      "isin": "INF123A01011",
+      "kind": "mutual_fund",
+      "price": "10.1234",
+      "quantity": "100.5",
+      "trade_date": "2024-04-05"
+    },
+    {
+      "amount": "110.00",
+      "detail": {},
+      "event_type": "SELL",
+      "fees": "0",
+      "isin": "INF123A01011",
+      "kind": "mutual_fund",
+      "price": "11.00",
+      "quantity": "10",
+      "trade_date": "2024-04-06"
+    }
+  ],
+  "file": "kuvera_mf_trades.csv",
+  "provenance": "oracle: mapped.py parse_with_recipe, bundled recipe, pinned commit",
+  "recipe": "kuvera_mf_trades",
+  "warnings": []
+}
