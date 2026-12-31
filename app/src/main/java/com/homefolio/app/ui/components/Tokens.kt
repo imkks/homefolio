@@ -1,65 +1,114 @@
 package com.homefolio.app.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.homefolio.app.ui.theme.PassbookPalette
+import com.homefolio.app.ui.theme.PassbookPalettes
+import com.homefolio.app.ui.theme.PassbookScale
 
 /**
- * Midnight Champagne design tokens. Direction: a private family wealth
- * ledger kept at home on the phone — calm, exact, warm; ink, ledger paper
- * at night, brass. Flat colour only, no gradients, no green anywhere:
- * gains are champagne with ▲/+, losses muted rose with ▼/−.
+ * Design tokens: Chavanni web **Passbook** (khadi / indigo /
+ * vermilion / marigold), light + dark, exact values in
+ * `ui/theme/PassbookTokens.kt` (map Appendix A.1). Midnight
+ * Champagne is superseded. Following the web exactly means gains
+ * are GREEN (`--cv-gain` #1f5d43 / #64c99a) — the old no-green rule
+ * is deliberately dropped, recorded here so nobody "fixes" it back
+ * without a new direction from Keshav.
  *
- * One tinted neutral ramp (ink-navy → raised → higher → hairline), three
- * text roles (ivory, secondary, muted slate) and one accent (champagne),
- * used rarely: primary action, selection, the figure that matters.
- * Contrast on Raised: ivory 15.1:1, secondary 6.8:1, muted slate 5.4:1,
- * champagne 7.6:1, loss rose 5.3:1 — all pass WCAG AA for text.
+ * [HfColors] keeps the legacy role names every existing screen
+ * already reads, but each is a getter onto the live [PassbookPalette]
+ * held in snapshot state: reading a colour in composition (or in a
+ * draw lambda) subscribes that scope, so flipping System/Light/Dark
+ * repaints untouched screens too, with no call-site changes outside
+ * this part's ownership. New code should read the palette directly
+ * via `LocalPassbook.current` and use web role names.
+ *
+ * Legacy role mapping (web has exactly two ink roles, so Secondary
+ * and MutedSlate both land on ink-muted; size/weight carry the
+ * hierarchy the old ramp carried by colour):
+ * Background=surface, Raised=surface-raised, Higher=surface-sunken,
+ * Ivory=ink, Champagne=accent (vermilion), ChampagneTint=accent-soft,
+ * Hairline=rule, LossRose=loss, Segment*=chart-1…6.
  */
 object HfColors {
-    val Background = Color(0xFF0B1020)
-    val Raised = Color(0xFF141A2E)
-    val Higher = Color(0xFF1A2138)
-    val Ivory = Color(0xFFF4EFE6)
-    val Secondary = Color(0xFFA8A29A)
-    val MutedSlate = Color(0xFF8891A5)
-    val Champagne = Color(0xFFC9A86A)
-    val ChampagneTint = Color(0xFF2A2438)
-    val Hairline = Color(0xFF262E47)
-    val LossRose = Color(0xFFC47A7A)
-    val OnChampagne = Color(0xFF14100A)
+    private val paletteState = mutableStateOf(PassbookPalettes.Light)
 
-    // Chart / asset-mix segments. Never green, teal, mint, lime or sage.
-    val SegmentIvory = Color(0xFFEDE6D6)
-    val SegmentSlate = Color(0xFF5E6880)
-    val SegmentMauve = Color(0xFF8A7A8C)
-    val SegmentRose = Color(0xFFB98A8A)
-    val SegmentSand = Color(0xFFC2B299)
-    val SegmentPlum = Color(0xFF6E5A7E)
+    /** The live palette. Snapshot-backed; safe to read anywhere. */
+    val palette: PassbookPalette get() = paletteState.value
 
-    /** Interactive outline (WCAG 1.4.11): field borders, secondary
-     *  buttons, unselected chips. Hairline is decorative only. */
-    val Outline = SegmentSlate
+    /** Called by PassbookTheme (and once pre-composition by the shell). */
+    fun applyPalette(next: PassbookPalette) {
+        if (paletteState.value != next) paletteState.value = next
+    }
 
-    /** Text/icons on a ChampagneTint wash. */
-    val OnChampagneWash = Ivory
+    val Background: Color get() = palette.surface
+    val Raised: Color get() = palette.surfaceRaised
+    val Higher: Color get() = palette.surfaceSunken
+    val Ivory: Color get() = palette.ink
+    val Secondary: Color get() = palette.inkMuted
+    val MutedSlate: Color get() = palette.inkMuted
+    val Champagne: Color get() = palette.accent
+    val ChampagneTint: Color get() = palette.accentSoft
+    val Hairline: Color get() = palette.rule
+    val LossRose: Color get() = palette.loss
+    val LossInk: Color get() = palette.lossInk
+    val OnChampagne: Color get() = palette.accentInk
 
-    // Named alpha colours. Use these instead of ad-hoc `.copy(alpha = …)`
-    // at call sites, so every translucent surface is a deliberate token.
+    // Ink & Marigold semantic roles (see ui/theme/InkMarigold.kt).
+    // Primary is the bright marigold fill; Champagne/accent is the
+    // text-safe accent. Never use the fill as text on paper.
+    val Primary: Color get() = palette.primary
+    val OnPrimary: Color get() = palette.primaryInk
+    val AccentText: Color get() = palette.accent
+    val AccentFill: Color get() = palette.primary
+    val OnAccentFill: Color get() = palette.primaryInk
+
+    // Web semantic tones, named as on the web for new code.
+    val Gain: Color get() = palette.gain
+    val GainSoft: Color get() = palette.gainSoft
+    val Loss: Color get() = palette.loss
+    val LossSoft: Color get() = palette.lossSoft
+    val Warning: Color get() = palette.warning
+    val WarningSoft: Color get() = palette.warningSoft
+    val Highlight: Color get() = palette.highlight
+    val HighlightSoft: Color get() = palette.highlightSoft
+    val AccentSoft: Color get() = palette.accentSoft
+    val RuleStrong: Color get() = palette.ruleStrong
+    val Sunken: Color get() = palette.surfaceSunken
+    val Track: Color get() = palette.surfaceTrack
+    val Indicator: Color get() = palette.indicator
+    val ChartMain: Color get() = palette.chartMain
+    val ChartCompare: Color get() = palette.chartCompare
+
+    // Chart / asset-mix segments: web chart-1…6 (chart-4 is green).
+    val SegmentIvory: Color get() = palette.chart1
+    val SegmentSlate: Color get() = palette.chart5
+    val SegmentMauve: Color get() = palette.chart6
+    val SegmentRose: Color get() = palette.chart2
+    val SegmentSand: Color get() = palette.chart3
+    val SegmentPlum: Color get() = palette.chart4
+
+    /** Interactive outline (WCAG 1.4.11): web rule-control. */
+    val Outline: Color get() = palette.ruleControl
+
+    /** Text/icons on an accent-soft wash. */
+    val OnChampagneWash: Color get() = palette.ink
+
     /** Chart ledger grid rules, quieter than a [Hairline] divider. */
-    val GridLine = Hairline.copy(alpha = 0.55f)
+    val GridLine: Color get() = palette.rule.copy(alpha = 0.55f)
 
-    /** Barely-there ivory wash under the LineChart line. Flat, no gradient. */
-    val IvoryWash = Ivory.copy(alpha = 0.04f)
-
+    /** Barely-there ink wash under a chart line (web chart-area). */
+    val IvoryWash: Color get() = palette.chartAreaFrom
 }
 
 /**
- * Bundled families (see Typography.kt and docs/fonts.md): Source Serif 4 for
- * display/figures, Inter for body, IBM Plex Mono for codes. For text use
- * HfTextStyles: every style carries tabular numbers ("tnum") by default,
- * so figures in any style align in ledger columns.
+ * Bundled families, identical to the web Passbook stack (map §2.3):
+ * Inter text, Source Serif 4 display, IBM Plex Mono code/label.
+ * For text use HfTextStyles: every style carries tabular numbers
+ * ("tnum") by default, so figures align in ledger columns.
  */
 object HfType {
     val Display: FontFamily = HomefolioSerif
@@ -67,13 +116,7 @@ object HfType {
     val Mono: FontFamily = HomefolioMono
 }
 
-/**
- * Spacing on a strict 4dp grid. Space inside a group is smaller than space
- * between groups; page edges are 20dp ([HfShape.PageMargin]), card padding
- * 20dp ([CardPadding]), rows 12dp. [SectionGap] separates sections on a
- * screen (28dp above a section, 12dp from its title to its content — see
- * SectionBlock in Components.kt); use it instead of stacking spacers.
- */
+/** Spacing on the web 4px grid; page padding 16 phone / 24 sm+. */
 object HfSpace {
     val Xs = 4.dp
     val Sm = 8.dp
@@ -82,53 +125,54 @@ object HfSpace {
     val Xl = 20.dp
     val Xxl = 24.dp
     val Xxxl = 32.dp
-    val CardPadding = 20.dp
+    val CardPadding = 16.dp
 
-    /** Between major sections on a screen. */
-    val SectionGap = 28.dp
+    /** Between major sections on a screen (web space-y-5 = 20). */
+    val SectionGap = 20.dp
 }
 
 /**
- * Nested radii: cards 16, controls 12, small insets 8, chips pill (and
- * only chips). The hero card and dialogs keep the signature double-arch
- * top corners at 32 over a 16 bottom.
+ * Passbook corners: everything 2dp (control/field/card/box/popup/
+ * item/track/badge), total rule 3px double. The old double-arch
+ * radii are gone; the arch mark itself remains only as the brand
+ * seal glyph until the BrandMark port replaces it.
  */
 object HfShape {
     val CardRadius = 16.dp
     val HeroRadius = 16.dp
-    val ArchTopRadius = 32.dp
-    val ControlRadius = 12.dp
 
-    /** Small insets: thumbnails, inline fields, nested wells. */
-    val SmallRadius = 8.dp
+    /** Arch hero top radius; the arch itself is ArchHeroShape. */
+    val ArchTopRadius = 72.dp
+    val ControlRadius = PassbookScale.Radius
+    val SmallRadius = PassbookScale.Radius
 
-    /** Chips and progress tracks only — never cards or buttons. */
+    /** Range/filter chips are pills (one component, SPEC-FIXES §4). */
     val PillRadius = 999.dp
-
-    /** Dialog bottom corners; the top corners use [ArchTopRadius]. */
-    val DialogRadius = 16.dp
-
-    /** Widest a dialog ever gets, however wide the window is. */
+    val DialogRadius = 24.dp
     val DialogMaxWidth = 520.dp
-    val BarRadius = 4.dp
+    val BarRadius = 999.dp
+
+    /** Reading column for non-Summary screens; Summary widens in shell. */
     val ContentMaxWidth = 640.dp
     val PageMargin = 20.dp
-    val MinTouchTarget = 48.dp
+    val MinTouchTarget = PassbookScale.MinTouchTarget
     val IconSize = 20.dp
-
-    /**
-     * The double-arch mark has exactly three sizes: 28 in screen headers,
-     * 40 in empty/loading states, 48 as a screen's one bright moment
-     * (lock screen, empty ledger). No stretched or in-between marks.
-     */
     val ArchMarkSmall = 28.dp
     val ArchMarkMedium = 40.dp
     val ArchMarkLarge = 48.dp
 }
 
-/** One easing, two durations. Motion explains; it never loops or bounces. */
+/**
+ * Motion (MOTION.md): EaseOutQuint enter, EaseInOut move, EaseIn
+ * exit (exit faster than enter). Frequency gate: frequent actions
+ * are near-instant; sheets standard; nothing loops or pulses.
+ */
 object HfMotion {
-    val Easing = FastOutSlowInEasing
-    const val DurationMs = 240
-    const val EntranceMs = 240
+    val Easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    val MoveEasing = CubicBezierEasing(0.42f, 0f, 0.2f, 1f)
+    val ExitEasing = CubicBezierEasing(0.4f, 0f, 1f, 1f)
+    const val FastMs = PassbookScale.MotionFastMs
+    const val DurationMs = PassbookScale.MotionBaseMs
+    const val EntranceMs = PassbookScale.MotionBaseMs
+    const val SlowMs = PassbookScale.MotionSlowMs
 }

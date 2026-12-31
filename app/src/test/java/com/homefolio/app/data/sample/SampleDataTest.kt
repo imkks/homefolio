@@ -16,9 +16,9 @@ class SampleDataTest {
     private val snapshot = SampleData.snapshot()
 
     private fun assertMoney(expected: String, actual: BigDecimal?) {
-        assertNotNull(actual)
+        assertNotNull(actual, "expected $expected but was unknown (null)")
         assertEquals(
-            0, BigDecimal(expected).compareTo(actual),
+            0, BigDecimal(expected).compareTo(actual!!),
             "expected $expected but was $actual",
         )
     }
@@ -28,7 +28,9 @@ class SampleDataTest {
         assertMoney("18426540", snapshot.netWorth)
         assertMoney("13240000", snapshot.invested)
         assertMoney("5186540", snapshot.gain)
-        assertEquals(0, SampleData.DESIGN_NET_WORTH.compareTo(snapshot.netWorth))
+        assertEquals(0, SampleData.DESIGN_NET_WORTH.compareTo(
+            checkNotNull(snapshot.netWorth) { "sample net worth unknown" },
+        ))
         assertTrue(snapshot.isSample)
     }
 
@@ -69,7 +71,8 @@ class SampleDataTest {
         assertEquals(0, BigDecimal("9").compareTo(share("Fixed & gold")))
         val mixTotal = snapshot.assetMix.map { it.marketValue }
             .fold(BigDecimal.ZERO, BigDecimal::add)
-        assertEquals(0, snapshot.netWorth.compareTo(mixTotal))
+        assertEquals(0, checkNotNull(snapshot.netWorth) { "sample net worth unknown" }
+            .compareTo(mixTotal))
     }
 
     @Test
@@ -77,9 +80,11 @@ class SampleDataTest {
         val byName = snapshot.people.associateBy { it.displayName }
         assertEquals("••••••4821", byName.getValue("Keshav").maskedIdentifier)
         assertEquals("••••••7390", byName.getValue("Meera").maskedIdentifier)
-        val peopleTotal = snapshot.people.map { it.netWorth }
-            .fold(BigDecimal.ZERO, BigDecimal::add)
-        assertEquals(0, snapshot.netWorth.compareTo(peopleTotal))
+        val peopleTotal = snapshot.people.map {
+            checkNotNull(it.netWorth) { "${it.displayName} net worth unknown" }
+        }.fold(BigDecimal.ZERO, BigDecimal::add)
+        assertEquals(0, checkNotNull(snapshot.netWorth) { "sample net worth unknown" }
+            .compareTo(peopleTotal))
     }
 
     @Test
@@ -118,7 +123,11 @@ class SampleDataTest {
         }
         assertEquals(
             0,
-            snapshot.invested.add(snapshot.gain!!).compareTo(snapshot.netWorth),
+            checkNotNull(snapshot.invested) { "sample invested unknown" }
+                .add(snapshot.gain!!)
+                .compareTo(
+                    checkNotNull(snapshot.netWorth) { "sample net worth unknown" },
+                ),
         )
     }
 

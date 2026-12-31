@@ -1,6 +1,9 @@
 package com.homefolio.app.feature.datahealth
 
 import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.app.data.repository.ImportBatch
+import com.homefolio.app.data.repository.ImportBatchStatus
+import com.homefolio.ingest.SourceKind
 import com.homefolio.app.feature.healthdepth.Alerts
 import com.homefolio.ledger.PriceQuote
 import com.homefolio.model.Account
@@ -87,6 +90,11 @@ class DataHealthDepthTest {
         val report = DataHealth.compute(data, asOf)
         assertEquals(1, report.countOf(DataHealthKind.OVERSOLD))
         assertEquals(1, report.countOf(DataHealthKind.SALE_PROCEEDS_UNKNOWN))
+        // Depth items count toward holdings affected, not only
+        // the per-holding groups: never "across 0 holdings"
+        // above a non-empty list.
+        assertEquals(1, report.holdingsChecked)
+        assertEquals(1, report.holdingsAffected)
     }
 
     @Test
@@ -139,6 +147,7 @@ class DataHealthDepthTest {
         val report = DataHealth.compute(data, asOf)
         assertEquals(1, report.countOf(DataHealthKind.OWNER_MISMATCH))
         assertTrue(report.countOf(DataHealthKind.PEOPLE_SUGGESTION) >= 1)
+        assertEquals(1, report.holdingsAffected)
     }
 
     @Test
@@ -170,4 +179,24 @@ class DataHealthDepthTest {
         val report = DataHealth.compute(data, asOf)
         assertEquals(1, report.countOf(DataHealthKind.ISIN_LINK_SUGGESTION))
     }
+    @Test
+    fun `statement facts carry no fabricated coverage periods`() {
+        fun batch(at: String) = ImportBatch(
+            id = id(), source = SourceKind.CAMS_CAS, fileName = null,
+            createdAt = Instant.parse(at),
+            status = ImportBatchStatus.COMMITTED,
+            newCount = 0, duplicateCount = 0, conflictCount = 0,
+            needsReviewCount = 0,
+        )
+        val facts = statementFactsFrom(
+            listOf(
+                batch("2026-01-10T00:00:00Z"),
+                batch("2026-06-10T00:00:00Z"),
+            ),
+        )
+        // Import days are not coverage: no gap may be derived.
+        assertEquals(emptyList<Pair<LocalDate, LocalDate>>(), facts.single().coverage)
+        assertEquals(LocalDate.of(2026, 6, 10), facts.single().latestImportDate)
+    }
+
 }

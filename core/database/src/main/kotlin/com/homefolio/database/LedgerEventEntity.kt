@@ -16,7 +16,7 @@ import java.util.UUID
 
 /** Discriminator for the single-table ledger; mirrors core:model LedgerEvent subtypes 1:1. */
 enum class LedgerEventType {
-    BUY, SELL, DIVIDEND, INTEREST, SPLIT, BONUS,
+    BUY, SELL, DIVIDEND, DIVIDEND_REINVEST, INTEREST, SPLIT, BONUS,
     OPENING_LOT, REVERSAL, TRANSFER_IN, TRANSFER_OUT, FEE,
 }
 
@@ -139,15 +139,15 @@ data class LedgerEventEntity(
     @ColumnInfo(name = "reversal_reason") val reversalReason: String? = null,
 
     // --- Type-specific payload (NULL when not applicable / unknown) ---
-    /** BUY/SELL/OPENING_LOT/TRANSFER_IN/TRANSFER_OUT quantity (> 0). */
+    /** BUY/SELL/DIVIDEND_REINVEST/OPENING_LOT/TRANSFER_IN/TRANSFER_OUT quantity (> 0). */
     @ColumnInfo(name = "quantity") val quantity: BigDecimal? = null,
-    /** BUY/SELL per-unit price; NULL = unknown. */
+    /** BUY/SELL/DIVIDEND_REINVEST per-unit price; NULL = unknown. */
     @ColumnInfo(name = "price_per_unit") val pricePerUnit: BigDecimal? = null,
-    /** BUY/OPENING_LOT/TRANSFER_IN total cost incl. charges when known. */
+    /** BUY/DIVIDEND_REINVEST/OPENING_LOT/TRANSFER_IN total cost incl. charges when known. */
     @ColumnInfo(name = "total_cost") val totalCost: BigDecimal? = null,
     /** SELL net proceeds when known. */
     @ColumnInfo(name = "total_proceeds") val totalProceeds: BigDecimal? = null,
-    /** BUY/SELL charges when separated by the source. */
+    /** BUY/SELL/DIVIDEND_REINVEST charges when separated by the source. */
     @ColumnInfo(name = "fees") val fees: BigDecimal? = null,
     /** DIVIDEND/INTEREST/FEE amount. */
     @ColumnInfo(name = "amount") val amount: BigDecimal? = null,

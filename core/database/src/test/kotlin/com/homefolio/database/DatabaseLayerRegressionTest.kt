@@ -1,6 +1,9 @@
 package com.homefolio.database
 
 import com.homefolio.model.AssetClass
+import com.homefolio.model.DividendReinvest
+import com.homefolio.model.EventMeta
+import com.homefolio.model.Money
 import com.homefolio.model.QualityReason
 import java.io.File
 import java.math.BigDecimal
@@ -157,6 +160,31 @@ class DatabaseLayerRegressionTest {
                 feedInstrumentKey = "120716",
             )
         }
+    }
+
+    @Test
+    fun `dividend reinvestment round-trips through the entity mapper`() {
+        val event = DividendReinvest(
+            meta = EventMeta(
+                accountId = UUID.randomUUID(),
+                instrumentId = UUID.randomUUID(),
+                businessDate = LocalDate.parse("2025-06-02"),
+                recordedAt = now,
+                dedupKey = "ingest:synthetic",
+            ),
+            quantity = BigDecimal("25"),
+            pricePerUnit = BigDecimal("20"),
+            totalCost = Money.of("500.50"),
+            fees = Money.of("0.50"),
+        )
+        val entity = event.toEntity()
+        assertEquals(LedgerEventType.DIVIDEND_REINVEST, entity.type)
+        assertEquals(event, entity.toDomain())
+        // Gross dividend is the lot cost less separately-stated fees.
+        assertEquals(
+            0,
+            BigDecimal("500").compareTo(event.dividendAmount!!.amount),
+        )
     }
 
     private fun readSource(relative: String): String {

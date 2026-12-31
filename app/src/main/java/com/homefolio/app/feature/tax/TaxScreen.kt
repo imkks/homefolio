@@ -31,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,14 +44,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.homefolio.app.feature.scope.ScopeSelection
+import com.homefolio.app.ui.components.AssetBucket
 import com.homefolio.app.ui.components.Hairline
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
-import com.homefolio.app.ui.components.HideAmountsIconButton
 import com.homefolio.app.ui.components.FitText
 import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.EmptyState
@@ -65,8 +68,7 @@ import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfMotion
 import com.homefolio.app.ui.components.KeyValueRow
 import com.homefolio.app.ui.components.PrimaryButton
-import com.homefolio.app.ui.components.ScopeChips
-import com.homefolio.app.ui.components.ScreenHeader
+import com.homefolio.app.ui.components.QuietAction
 import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
@@ -78,7 +80,27 @@ import com.homefolio.app.ui.state.moneyText
 import com.homefolio.app.ui.state.toLongRupeesOrNull
 import com.homefolio.app.ui.state.shareText
 import com.homefolio.tax.FiscalYear
+import com.homefolio.tax.SectionKind
 import java.math.BigDecimal
+
+/** Screen h1: the shell top bar carries scope/bucket, not the title. */
+@Composable
+private fun TaxTitle() {
+    Text(
+        text = "Tax",
+        modifier = Modifier
+            .padding(
+                start = HfShape.PageMargin,
+                end = HfShape.PageMargin,
+                top = HfSpace.Xl,
+                bottom = HfSpace.Md,
+            )
+            .semantics { heading() },
+        style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
+        maxLines = 1,
+        softWrap = false,
+    )
+}
 
 /**
  * Tax, wired to core:tax through the ledger mapper. Scope is shared with
@@ -93,35 +115,49 @@ import java.math.BigDecimal
  * with ▲, losses muted rose with ▼, never green, never colour alone.
  */
 @Composable
-fun TaxScreen(state: HomefolioStateHolder) {
+fun TaxScreen(
+    state: HomefolioStateHolder,
+    bucket: AssetBucket = AssetBucket.All,
+    onBucket: (AssetBucket) -> Unit = {},
+) {
     val data by state.data.collectAsState()
     val scope by state.scope.collectAsState()
-    val scopeId by state.scopeId.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
     val financialYear by state.financialYear.collectAsState()
     val taxOverrides by state.taxOverrides.collectAsState()
+    var taxTabName by rememberSaveable { mutableStateOf(TaxTab.REALIZED.name) }
+    val taxTab = TaxTab.entries.firstOrNull { it.name == taxTabName }
+        ?: TaxTab.REALIZED
     var yearMenuOpen by remember { mutableStateOf(false) }
     var exportPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var taxPackRefusal by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
 
+    // Tax scope is person + FY only (SPEC-FIXES §5): bucket/fund
+    // chosen on Overview/Holdings never filter the tax estimate,
+    // sections or exports, and are restored unchanged on leaving
+    // Tax. The bucket parameter stays for the shell call site.
+    val bucketData = data
     // taxOverrides is a key so editing a fund's tax class or 2018 value
     // on its holding page recomputes these figures.
     // Off the main thread: tax projection over a large ledger must
-    // not jank/crash composition. Null = loaded gate.
+    // not jank/crash composition. Null = loaded gate. The producer
+    // clears first: produceState otherwise keeps the previous
+    // scope/FY/bucket figures on screen while recomputing.
     val taxOrNull by produceState<TaxUiState?>(
-        null, data, scope, financialYear, taxOverrides,
+        null, bucketData, scope, financialYear, taxOverrides,
     ) {
+        value = null
         value = kotlinx.coroutines.withContext(
             kotlinx.coroutines.Dispatchers.Default,
-        ) { state.taxState(data, scope, financialYear) }
+        ) { state.taxState(bucketData, scope, financialYear) }
     }
     val tax = taxOrNull ?: run {
         Column(
             modifier = Modifier.fillMaxSize().background(HfColors.Background),
         ) {
-            ScreenHeader(title = "Tax")
-            Hairline()
+            TaxTitle()
             com.homefolio.app.ui.components.LedgerLoadingState(
                 message = "Working out your tax estimate",
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -130,35 +166,38 @@ fun TaxScreen(state: HomefolioStateHolder) {
         return
     }
 
+    // Foreign tab visibility is per PAN scope: another PAN's
+    // foreign holding must not surface in this scope.
+    val foreignHeld = remember(bucketData, scope) {
+        val heldIds = ScopeSelection.scopedEvents(bucketData, scope)
+            .map { it.meta.instrumentId }.toSet()
+        bucketData.instruments.any { instrument ->
+            instrument.id in heldIds &&
+                (instrument.currency != "INR" ||
+                    instrument.isin?.startsWith("IN") == false)
+        }
+    }
+    val effectiveTaxTab = if (taxTab == TaxTab.FOREIGN && !foreignHeld) {
+        TaxTab.REALIZED
+    } else {
+        taxTab
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(HfColors.Background),
     ) {
-        ScreenHeader(
-            title = "Tax",
-            trailing = {
-                HideAmountsIconButton(
-                    hidden = amountsHidden,
-                    onToggle = { state.toggleAmountsHidden() },
-                )
-            },
-        )
-        Hairline()
-
+        // No ScopeChips / privacy eye: the shell top bar already
+        // carries scope, bucket and masking. The h1 title is the
+        // screen's own, since the shell bar shows scope, not "Tax".
+        TaxTitle()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(top = HfSpace.Lg, bottom = HfSpace.Xl),
+                .padding(top = HfSpace.Sm, bottom = HfSpace.Xl),
             verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
         ) {
-            ScopeChips(
-                options = state.scopeOptions(data),
-                selectedId = scopeId,
-                onSelect = { state.selectScopeId(it) },
-            )
-
             Column(
                 modifier = Modifier.padding(horizontal = HfShape.PageMargin),
                 verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
@@ -228,7 +267,77 @@ fun TaxScreen(state: HomefolioStateHolder) {
                     }
                 }
 
-                if (tax.people.isEmpty()) {
+                // Scope pill (§7.1): PAN label + masked PAN, or
+                // Family Scope. Masked only — raw PAN is never stored.
+                Text(
+                    text = if (tax.isFamilyScope) {
+                        "Family Scope"
+                    } else {
+                        val person = tax.people.firstOrNull()
+                        listOfNotNull(
+                            person?.personName,
+                            person?.maskedIdentifier,
+                        ).joinToString(" · ").ifBlank { "Family Scope" }
+                    } + " · FY ${financialYear.label.replace("-", "–")} (Apr–Mar)",
+                    style = HfTextStyles.BodySmall.copy(
+                        color = HfColors.Secondary,
+                    ),
+                )
+                TaxTabStrip(
+                    selected = effectiveTaxTab,
+                    realizedCount = (tax.people +
+                        listOfNotNull(tax.unattributed))
+                        .sumOf { it.estimate.classified.size },
+                    // Scoped count: another PAN's payouts must
+                    // not inflate this scope's income tab.
+                    incomeCount = ScopeSelection
+                        .scopedEvents(bucketData, scope)
+                        .count { event ->
+                            event.meta.businessDate?.let {
+                                it in financialYear
+                            } == true &&
+                                (event is com.homefolio.model.Dividend ||
+                                    event is com.homefolio.model.Interest ||
+                                    event is
+                                    com.homefolio.model.DividendReinvest)
+                        },
+                    showForeign = foreignHeld,
+                    familyScope = tax.isFamilyScope,
+                    onSelect = { taxTabName = it.name },
+                )
+
+                // PAN picker (Chavanni TaxPanPicker): in family
+                // scope on the gains tabs, pick one family member
+                // to see their own worksheet — 112A exemption is
+                // per PAN, so family totals can mislead. Picking a
+                // person sets the shared scope; Whole family keeps
+                // the aggregate view.
+                if (tax.isFamilyScope && tax.people.isNotEmpty() &&
+                    (effectiveTaxTab == TaxTab.REALIZED ||
+                        effectiveTaxTab == TaxTab.HARVESTING)
+                ) {
+                    TaxPanPicker(
+                        tax = tax,
+                        financialYear = financialYear,
+                        amountsHidden = amountsHidden,
+                        onSelectPerson = { personId ->
+                            state.selectScopeId(personId.toString())
+                        },
+                    )
+                } else if (!tax.isFamilyScope) {
+                    QuietAction(
+                        text = "Back to family scope",
+                        contentDescription = "Back to family scope " +
+                            "for tax",
+                        onClick = {
+                            state.selectScopeId(
+                                HomefolioStateHolder.FAMILY_SCOPE_ID,
+                            )
+                        },
+                    )
+                }
+
+                if (tax.people.isEmpty() && tax.unattributed == null) {
                     EmptyState(
                         title = "No people shown yet",
                         body = "Add holdings, or explore the sample data, and tax " +
@@ -251,43 +360,120 @@ fun TaxScreen(state: HomefolioStateHolder) {
                             },
                     )
                 } else {
+                    ExemptionStrip(tax = tax, amountsHidden = amountsHidden)
+                    when (effectiveTaxTab) {
+                    TaxTab.REALIZED -> Column(
+                        verticalArrangement =
+                            Arrangement.spacedBy(HfSpace.SectionGap),
+                    ) {
+                    // Fix rows first (SPEC-FIXES §7): unattributed
+                    // rows sit above the sections until fixed.
+                    // Family totals already include this bucket;
+                    // show it as one quiet row so the figures
+                    // reconcile visibly, never as a PAN with
+                    // headroom of its own.
+                    tax.unattributed?.let { bucket ->
+                        UnattributedBucket(
+                            bucket = bucket,
+                            amountsHidden = amountsHidden,
+                        )
+                    }
                     RealisedLedger(
                         tax = tax,
                         amountsHidden = amountsHidden,
-                        
                     )
                     Text(
-                        text = "Estimate only, based on rules checked " +
-                            "${tax.rulesCheckedDate.dateText()}. Not tax advice. " +
-                            "Confirm with your CA before filing.",
+                        text = "Estimate · rules checked " +
+                            "${tax.rulesCheckedDate.dateText()} · " +
+                            "not tax advice. Confirm with your CA " +
+                            "before filing.",
                         style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
                     )
-                    HeadroomPanel(
+                    // Per-PAN panels only when a person exists;
+                    // a bucket-only family gets totals + the
+                    // quiet row above, not empty panels.
+                    if (tax.people.isNotEmpty()) {
+                        HeadroomPanel(
+                            tax = tax,
+                            amountsHidden = amountsHidden,
+                        )
+                    }
+                    TaxRealizedSections(
                         tax = tax,
+                        data = bucketData,
+                        scope = scope,
                         amountsHidden = amountsHidden,
-                        
                     )
-                    HarvestingLedger(
+                    }
+                    TaxTab.HARVESTING -> Column(
+                        verticalArrangement =
+                            Arrangement.spacedBy(HfSpace.SectionGap),
+                    ) {
+                        TaxHarvestingIntro(
+                            tax = tax,
+                            amountsHidden = amountsHidden,
+                        )
+                        if (tax.people.isNotEmpty()) {
+                            HarvestingLedger(
+                                tax = tax,
+                                amountsHidden = amountsHidden,
+                            )
+                        }
+                    }
+                    TaxTab.INCOME -> TaxIncomeSections(
                         tax = tax,
+                        data = bucketData,
+                        scope = scope,
                         amountsHidden = amountsHidden,
-                        
                     )
+                    TaxTab.FOREIGN -> TaxForeignSection(
+                        tax = tax,
+                        data = bucketData,
+                        scope = scope,
+                        amountsHidden = amountsHidden,
+                    )
+                    }
 
                     Column(
                         
                         verticalArrangement = Arrangement.spacedBy(HfSpace.Md),
                     ) {
                         PrimaryButton(
-                            text = "Preview Schedule 112A worksheet",
+                            text = if (effectiveTaxTab == TaxTab.INCOME) {
+                                "Export Income CSV"
+                            } else {
+                                "Preview Schedule 112A worksheet"
+                            },
                             onClick = {
-                                exportPreview =
+                                exportPreview = if (
+                                    effectiveTaxTab == TaxTab.INCOME
+                                ) {
+                                    "Homefolio income FY ${financialYear.label}" to
+                                        incomeCsv(tax)
+                                } else {
                                     "Schedule 112A worksheet FY ${financialYear.label}" to
                                         worksheetCsv(tax)
+                                }
                             },
                         )
-                        SecondaryButton(
-                            text = "Share tax pack CSVs",
+                        // Tax pack lives in the hero overflow in
+                        // spec; here it is a quiet row under the
+                        // sections, never a hero button (§5).
+                        QuietAction(
+                            text = "Download tax pack",
+                            contentDescription = "Download tax pack, share CSVs",
                             onClick = {
+                                if (amountsHidden) {
+                                    // §8.13 inline refusal at the
+                                    // download action; nothing is
+                                    // shared while amounts hidden.
+                                    taxPackRefusal =
+                                        "Amounts are hidden. Show " +
+                                            "amounts to download the " +
+                                            "tax pack."
+                                    return@QuietAction
+                                }
+                                taxPackRefusal = null
                                 // TaxPack bundle (capital gains, totals,
                                 // 112A, dividends, left-out) per person,
                                 // one CSV file with file markers.
@@ -306,6 +492,14 @@ fun TaxScreen(state: HomefolioStateHolder) {
                                 )
                             },
                         )
+                        taxPackRefusal?.let { refusal ->
+                            Text(
+                                text = refusal,
+                                style = HfTextStyles.BodySmall.copy(
+                                    color = HfColors.Secondary,
+                                ),
+                            )
+                        }
                         SecondaryButton(
                             text = "Preview tax summary CSV",
                             onClick = {
@@ -342,27 +536,43 @@ fun TaxScreen(state: HomefolioStateHolder) {
             },
             dismissText = "Close",
         ) {
-            Column(
-                // No verticalScroll here: HfDialog content already
-                // scrolls vertically (bounded); nesting a second
-                // vertical scrollable is the v0.4.0 crash class.
-                modifier = Modifier
-                    .horizontalScroll(rememberScrollState()),
-            ) {
-                // CSV columns only line up unwrapped; wrapping broke
-                // every row mid-figure. Scroll sideways instead.
+            if (amountsHidden) {
+                // Privacy masking is on: the raw CSV must not render
+                // (or be read out) here. Share still sends the file
+                // the user explicitly asked for.
                 Text(
-                    // Preview only: rendering a 5000-line CSV in a
-                    // dialog janks/crashes; share sends the full file.
-                    text = csv.lineSequence().take(80).joinToString("\n") +
-                        if (csv.count { it == '\n' } > 80) {
-                            "\n… preview only; Share sends the full CSV"
-                        } else {
-                            ""
-                        },
-                    style = HfTextStyles.MonoCaption.copy(color = HfColors.Secondary),
-                    softWrap = false,
+                    text = "Amounts are hidden, so this CSV is not " +
+                        "previewed. Turn off privacy masking to " +
+                        "preview it, or Share to send the full CSV.",
+                    style = HfTextStyles.BodySmall.copy(
+                        color = HfColors.Secondary,
+                    ),
                 )
+            } else {
+                Column(
+                    // No verticalScroll here: HfDialog content already
+                    // scrolls vertically (bounded); nesting a second
+                    // vertical scrollable is the v0.4.0 crash class.
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    // CSV columns only line up unwrapped; wrapping broke
+                    // every row mid-figure. Scroll sideways instead.
+                    Text(
+                        // Preview only: rendering a 5000-line CSV in a
+                        // dialog janks/crashes; share sends the full file.
+                        text = csv.lineSequence().take(80).joinToString("\n") +
+                            if (csv.count { it == '\n' } > 80) {
+                                "\n… preview only; Share sends the full CSV"
+                            } else {
+                                ""
+                            },
+                        style = HfTextStyles.MonoCaption.copy(
+                            color = HfColors.Secondary,
+                        ),
+                        softWrap = false,
+                    )
+                }
             }
         }
     }
@@ -378,6 +588,20 @@ private fun worksheetCsv(tax: TaxUiState): String =
     }
 
 // ------------------------------------------------------------------ ledger
+
+/**
+ * (known, unknown) classified-gain counts for a section predicate.
+ * A total over only-unknown gains is unknown ("—"), never ₹0; a
+ * total with some unknowns is partial and must say so at the figure.
+ */
+private fun TaxUiState.gainCounts(
+    predicate: (SectionKind) -> Boolean,
+): Pair<Int, Int> {
+    val rows = (people + listOfNotNull(unattributed))
+        .flatMap { it.estimate.classified }
+        .filter { predicate(it.sectionKind) }
+    return rows.count { it.gain != null } to rows.count { it.gain == null }
+}
 
 @Composable
 private fun RealisedLedger(
@@ -406,22 +630,84 @@ private fun RealisedLedger(
             style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
         )
         Spacer(Modifier.height(HfSpace.Md))
+        val (knownGains, unknownGains) = tax.gainCounts { true }
         DeltaText(
-            amount = tax.realisedTotal.toLongRupeesOrNull(),
-            hidden = amountsHidden,
+            amount = if (knownGains == 0 && unknownGains > 0) {
+                null
+            } else {
+                tax.realisedTotal.toLongRupeesOrNull()
+            },
+            // Unknown is "—", never masked.
+            hidden = amountsHidden && !(knownGains == 0 && unknownGains > 0),
             style = HfTextStyles.FigureLarge,
         )
+        if (unknownGains > 0) {
+            Text(
+                text = if (knownGains == 0) {
+                    "Unknown — $unknownGains sale" +
+                        "${if (unknownGains == 1) "" else "s"} with " +
+                        "unknown cost or date, none counted as ₹0."
+                } else {
+                    "Partial total — $unknownGains sale" +
+                        "${if (unknownGains == 1) "" else "s"} with " +
+                        "unknown gain left out."
+                },
+                style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+            )
+        }
         Spacer(Modifier.height(HfSpace.Md))
         Hairline()
-        GainRow("Long-term (equity)", tax.longTermEquity, amountsHidden)
+        GainRow(
+            "Long-term (equity)", tax.longTermEquity, amountsHidden,
+            counts = tax.gainCounts { it == SectionKind.EQUITY_LTCG },
+        )
         Hairline()
-        GainRow("Short-term (equity)", tax.shortTermEquity, amountsHidden)
+        GainRow(
+            "Short-term (equity)", tax.shortTermEquity, amountsHidden,
+            counts = tax.gainCounts { it == SectionKind.EQUITY_STCG },
+        )
         Hairline()
-        GainRow("Other gains", tax.otherGains, amountsHidden)
+        GainRow(
+            "Other gains", tax.otherGains, amountsHidden,
+            counts = tax.gainCounts {
+                it != SectionKind.EQUITY_LTCG &&
+                    it != SectionKind.EQUITY_STCG &&
+                    it != SectionKind.UNKNOWN
+            },
+        )
+        if (tax.speculativeMatchCount > 0) {
+            Hairline()
+            KeyValueRow(
+                label = "Speculative (same-day) income",
+                supporting = "Taxed at slab; a loss carries forward " +
+                    "against speculation profit only",
+                value = tax.speculativeNetGain
+                    .moneyText(hidden = amountsHidden),
+                valueColor = HfColors.Ivory,
+            )
+        }
         Hairline()
+        val unknownIncome = (tax.people + listOfNotNull(tax.unattributed))
+            .sumOf { it.incomeSummary.unknownAmountCount }
         KeyValueRow(
             label = "Dividends and interest",
-            value = tax.dividendsAndInterest.moneyText(hidden = amountsHidden),
+            supporting = when {
+                unknownIncome == 0 -> null
+                tax.dividendsAndInterest.signum() == 0 ->
+                    "Unknown — $unknownIncome entr" +
+                        "${if (unknownIncome == 1) "y" else "ies"} " +
+                        "with unknown amount, none counted as ₹0"
+                else -> "Partial — $unknownIncome entr" +
+                    "${if (unknownIncome == 1) "y" else "ies"} " +
+                    "with unknown amount left out"
+            },
+            value = if (unknownIncome > 0 &&
+                tax.dividendsAndInterest.signum() == 0
+            ) {
+                "—"
+            } else {
+                tax.dividendsAndInterest.moneyText(hidden = amountsHidden)
+            },
             valueColor = HfColors.Ivory,
         )
         if (tax.exemptIncome.signum() > 0 || tax.conditionalIncome.signum() > 0) {
@@ -453,7 +739,7 @@ private fun RealisedLedger(
                 Hairline()
                 KeyValueRow(
                     // ai-design-check-ignore-next-line sentence-case -- EPF/NPS are correct acronyms
-                    label = "Conditional (EPF / NPS)",
+                    label = "Conditional · EPF / NPS",
                     // subRow owns the indent + smaller label; the old
                     // manual padding kept the full-size label, so the
                     // breakdown read at the same weight as its parent.
@@ -467,7 +753,13 @@ private fun RealisedLedger(
             Hairline()
             KeyValueRow(
                 label = "Estimated tax (special-rate gains)",
-                supporting = "Excludes slab-rate tax and surcharge",
+                supporting = "Excludes slab-rate tax and surcharge" +
+                    if (tax.unknownGainCount > 0) {
+                        " · partial: ${tax.unknownGainCount} sale(s) " +
+                            "with unknown gain left out"
+                    } else {
+                        ""
+                    },
                 value = tax.estimatedKnownTax.moneyText(hidden = amountsHidden),
                 valueColor = HfColors.Ivory,
             )
@@ -550,8 +842,76 @@ private fun RealisedLedger(
     }
 }
 
+/**
+ * The family-unattributed bucket: gains/income with no owner.
+ * Already counted in every family total above; this quiet row
+ * is the reconciliation, not another person — no 112A
+ * headroom, no harvesting, muted ivory/slate only (never
+ * green, never champagne-as-gain).
+ */
 @Composable
-private fun GainRow(label: String, amount: BigDecimal, amountsHidden: Boolean) {
+private fun UnattributedBucket(
+    bucket: PersonTaxState,
+    amountsHidden: Boolean,
+) {
+    SectionCard(
+        contentPadding = PaddingValues(
+            start = HfSpace.CardPadding,
+            end = HfSpace.CardPadding,
+            top = HfSpace.Md,
+            bottom = HfSpace.Xs,
+        ),
+    ) {
+        KeyValueRow(
+            label = "Unattributed — assign to a person",
+            supporting = "Included in family totals · " +
+                "no 112A headroom until assigned",
+            value = bucket.realisedTotal
+                .moneyText(hidden = amountsHidden),
+            valueColor = HfColors.Secondary,
+            spokenValue = if (amountsHidden) {
+                "Unattributed realised gains, amounts hidden, " +
+                    "included in family totals"
+            } else {
+                "Unattributed realised gains " +
+                    "${bucket.realisedTotal.moneyText()}, " +
+                    "included in family totals, no section " +
+                    "112A headroom until assigned to a person"
+            },
+        )
+        if (bucket.dividendsAndInterest.signum() != 0) {
+            Hairline()
+            KeyValueRow(
+                label = "Dividends and interest",
+                subRow = true,
+                value = bucket.dividendsAndInterest
+                    .moneyText(hidden = amountsHidden),
+                valueColor = HfColors.Secondary,
+            )
+        }
+        if (bucket.unknownGainCount > 0) {
+            Text(
+                text = "${bucket.unknownGainCount} sale" +
+                    "${if (bucket.unknownGainCount == 1) "" else "s"} " +
+                    "with unknown cost or date left out.",
+                modifier = Modifier.padding(bottom = HfSpace.Md),
+                style = HfTextStyles.Caption.copy(
+                    color = HfColors.MutedSlate,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GainRow(
+    label: String,
+    amount: BigDecimal,
+    amountsHidden: Boolean,
+    counts: Pair<Int, Int> = 1 to 0,
+) {
+    val (known, unknown) = counts
+    val allUnknown = known == 0 && unknown > 0
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -559,7 +919,11 @@ private fun GainRow(label: String, amount: BigDecimal, amountsHidden: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = label,
+            text = label + when {
+                allUnknown -> " (unknown)"
+                unknown > 0 -> " (partial)"
+                else -> ""
+            },
             modifier = Modifier.weight(1f),
             style = HfTextStyles.Body.copy(color = HfColors.Secondary),
             maxLines = 2,
@@ -567,8 +931,8 @@ private fun GainRow(label: String, amount: BigDecimal, amountsHidden: Boolean) {
         )
         Spacer(Modifier.width(HfSpace.Lg))
         DeltaText(
-            amount = amount.toLongRupeesOrNull(),
-            hidden = amountsHidden,
+            amount = if (allUnknown) null else amount.toLongRupeesOrNull(),
+            hidden = amountsHidden && !allUnknown,
             style = HfTextStyles.Figure,
             textAlign = TextAlign.End,
         )
@@ -998,6 +1362,118 @@ private fun FySelector(
                         vertical = HfSpace.Md,
                     ),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * "Select a Family Member (PAN)" picker for family scope: each
+ * person's exemption and headroom are their own, so the worksheet
+ * is per PAN. Masked PAN only — raw PAN is never stored.
+ */
+@Composable
+private fun TaxPanPicker(
+    tax: TaxUiState,
+    financialYear: FiscalYear,
+    amountsHidden: Boolean,
+    onSelectPerson: (java.util.UUID) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+        SectionTitle("Select a Family Member (PAN)")
+        Text(
+            text = "Section 112A exemption is per PAN. Family " +
+                "totals below add every person together; pick a " +
+                "person to see their own FY ${financialYear.label} " +
+                "worksheet and headroom.",
+            style = HfTextStyles.BodySmall.copy(
+                color = HfColors.Secondary,
+            ),
+        )
+        SectionCard(
+            contentPadding = PaddingValues(
+                horizontal = HfSpace.Xl,
+                vertical = HfSpace.Sm,
+            ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = HfSpace.Md)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription =
+                            "Whole family, currently selected"
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Whole family",
+                        style = HfTextStyles.CardTitle.copy(
+                            color = HfColors.Ivory,
+                        ),
+                    )
+                    Spacer(Modifier.height(HfSpace.Xs))
+                    Text(
+                        text = "Family Scope · selected",
+                        style = HfTextStyles.BodySmall.copy(
+                            color = HfColors.Secondary,
+                        ),
+                    )
+                }
+            }
+            tax.people.forEach { person ->
+                Hairline()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(HfShape.ControlRadius))
+                        .clickable(role = Role.Button) {
+                            onSelectPerson(person.personId)
+                        }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription =
+                                "View FY ${financialYear.label} tax " +
+                                "worksheet for ${person.personName}"
+                        }
+                        .padding(vertical = HfSpace.Md),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = person.personName,
+                            style = HfTextStyles.CardTitle.copy(
+                                color = HfColors.Ivory,
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(HfSpace.Xs))
+                        Text(
+                            text = listOfNotNull(
+                                person.maskedIdentifier
+                                    ?.takeIf { !amountsHidden },
+                                "112A room left " +
+                                    person.effectiveHeadroom
+                                        .moneyText(
+                                            hidden = amountsHidden,
+                                        ),
+                            ).joinToString(" · "),
+                            style = HfTextStyles.BodySmall.copy(
+                                color = HfColors.Secondary,
+                            ),
+                        )
+                    }
+                    Spacer(Modifier.width(HfSpace.Md))
+                    Text(
+                        text = "View FY ${financialYear.label} " +
+                            "worksheet",
+                        style = HfTextStyles.Label.copy(
+                            color = HfColors.Champagne,
+                        ),
+                        textAlign = TextAlign.End,
+                    )
+                }
             }
         }
     }

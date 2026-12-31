@@ -126,6 +126,105 @@ interface InstrumentDao {
     )
     suspend fun updateAmfiCategory(id: UUID, category: String, at: Instant)
 
+    /**
+     * Backfill the AMFI scheme code an ISIN match proved (Chavanni
+     * amfi.py: amfi_code = COALESCE(new, old) — the matched row's code
+     * wins over a stale saved one). Targeted column update, like
+     * [updateAmfiCategory], so a concurrent edit is never reverted.
+     */
+    @Query(
+        "UPDATE instruments SET scheme_code = :schemeCode, updated_at = :at WHERE id = :id",
+    )
+    suspend fun updateSchemeCode(id: UUID, schemeCode: String, at: Instant)
+
+    /**
+     * Backfill an exchange symbol only when none is saved (Chavanni
+     * nse_bhavcopy.py: ticker = COALESCE(ticker, symbol)); a saved
+     * symbol is never overwritten by a bulk-file match. An empty
+     * string is "none saved" too — plain COALESCE(symbol, ...) kept
+     * '' forever, so the backfill silently never landed. The proving
+     * exchange is recorded in the same update, only when the symbol
+     * was actually backfilled.
+     */
+    @Query(
+        "UPDATE instruments SET " +
+            "symbol_exchange = CASE WHEN symbol IS NULL OR symbol = '' " +
+            "THEN :exchange ELSE symbol_exchange END, " +
+            "symbol = CASE WHEN symbol IS NULL OR symbol = '' " +
+            "THEN :symbol ELSE symbol END, " +
+            "updated_at = :at WHERE id = :id",
+    )
+    suspend fun updateSymbolIfMissing(
+        id: UUID,
+        symbol: String,
+        exchange: String?,
+        at: Instant,
+    )
+
+    /**
+     * Recognition backfill (bulk registry): fill only what is missing.
+     * A saved name is replaced only when it is a placeholder (blank, the
+     * ISIN itself, or "Unknown instrument"); asset class only moves out
+     * of OTHER; sector/cap only fill when empty. Targeted columns so a
+     * concurrent edit is never reverted. Null parameters keep the
+     * stored value (COALESCE), except name/class which need the
+     * placeholder/OTHER guard in SQL.
+     */
+    @Query(
+        "UPDATE instruments SET " +
+            "name = CASE WHEN :name IS NOT NULL AND " +
+            "(trim(name) = '' OR upper(name) = upper(COALESCE(isin, '')) OR " +
+            "name = 'Unknown instrument') THEN :name ELSE name END, " +
+            "asset_class = CASE WHEN :assetClass IS NOT NULL AND " +
+            "asset_class = 'OTHER' THEN :assetClass ELSE asset_class END, " +
+            "scheme_code = COALESCE(NULLIF(trim(scheme_code), ''), :schemeCode), " +
+            "symbol_exchange = CASE WHEN symbol IS NULL OR symbol = '' " +
+            "THEN COALESCE(:symbolExchange, symbol_exchange) " +
+            "ELSE symbol_exchange END, " +
+            "symbol = COALESCE(NULLIF(trim(symbol), ''), :symbol), " +
+            "sector = COALESCE(NULLIF(trim(sector), ''), :sector), " +
+            "market_cap = COALESCE(NULLIF(trim(market_cap), ''), :marketCap), " +
+            "updated_at = :at WHERE id = :id",
+    )
+    suspend fun applyRecognitionBackfill(
+        id: UUID,
+        name: String?,
+        assetClass: String?,
+        schemeCode: String?,
+        symbol: String?,
+        symbolExchange: String?,
+        sector: String?,
+        marketCap: String?,
+        at: Instant,
+    )
+
+    /** Sector/cap fill-only update (equity metadata / industry votes). */
+    @Query(
+        "UPDATE instruments SET " +
+            "sector = COALESCE(NULLIF(trim(sector), ''), :sector), " +
+            "market_cap = COALESCE(NULLIF(trim(market_cap), ''), :marketCap), " +
+            "updated_at = :at WHERE id = :id",
+    )
+    suspend fun backfillSectorCap(
+        id: UUID,
+        sector: String?,
+        marketCap: String?,
+        at: Instant,
+    )
+
+    /**
+     * Delete-data plan ONLY: clear feed-proved symbol provenance
+     * when the price cache (or the instruments themselves) is
+     * wiped, so a surviving instrument row never keeps claiming
+     * an exchange a deleted cache proved.
+     */
+    @Query("UPDATE instruments SET symbol_exchange = NULL")
+    suspend fun clearAllSymbolExchange()
+
+    /** Delete-data plan ONLY: sector/cap are bulk reference data. */
+    @Query("UPDATE instruments SET sector = NULL, market_cap = NULL")
+    suspend fun clearAllSectorCap()
+
     /** Delete-data plan ONLY. Events/prices referencing instruments must go first. */
     @Query("DELETE FROM instruments")
     suspend fun wipeAllInstruments()
@@ -143,10 +242,11 @@ interface PriceDao {
      */
     @Query(
         """
-        INSERT INTO prices (instrument_id, source, as_of, price, fetched_at, feed_instrument_key, currency)
-        VALUES (:instrumentId, :source, :asOf, :price, :fetchedAt, :feedInstrumentKey, :currency)
+        INSERT INTO prices (instrument_id, source, as_of, price, prev_close, fetched_at, feed_instrument_key, currency)
+        VALUES (:instrumentId, :source, :asOf, :price, :prevClose, :fetchedAt, :feedInstrumentKey, :currency)
         ON CONFLICT(instrument_id, source, as_of) DO UPDATE SET
             price = excluded.price,
+            prev_close = excluded.prev_close,
             fetched_at = excluded.fetched_at,
             feed_instrument_key = excluded.feed_instrument_key,
             currency = excluded.currency
@@ -158,10 +258,26 @@ interface PriceDao {
         source: String,
         asOf: LocalDate,
         price: BigDecimal,
+        prevClose: BigDecimal?,
         fetchedAt: Instant,
         feedInstrumentKey: String,
         currency: String,
     )
+
+    /**
+     * Insert-or-ignore batch (Chavanni historical_mf.py:
+     * ON CONFLICT(instrument_id, as_of, source) DO NOTHING). The bulk
+     * archive must never overwrite a price another source already
+     * proved for the same day; [upsert] is for latest-file refresh.
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPricesIgnore(prices: List<PriceEntity>): List<Long>
+
+    /** Dates already priced by one source, per instrument (AMFI skip set). */
+    @Query(
+        "SELECT instrument_id, as_of FROM prices WHERE source = :source",
+    )
+    suspend fun datesBySource(source: String): List<PriceDateRow>
 
     /** All observations; repository derives latest + previous per instrument. */
     @Query("SELECT * FROM prices ORDER BY instrument_id ASC, as_of ASC, fetched_at ASC")
@@ -174,6 +290,13 @@ interface PriceDao {
     /** Delete-data plan ONLY (price-cache category; also auto-included when holdings/identity are deleted). */
     @Query("DELETE FROM prices")
     suspend fun wipeAllPrices()
+
+    /** Chavanni copy: a zero/negative cash balance clears its price. */
+    @Query(
+        "DELETE FROM prices WHERE instrument_id = :instrumentId " +
+            "AND source = :source",
+    )
+    suspend fun deletePricesForSource(instrumentId: UUID, source: String)
 }
 
 /** Convenience wrapper so callers can pass a whole [PriceEntity]. */
@@ -182,6 +305,7 @@ suspend fun PriceDao.upsert(price: PriceEntity) = upsert(
     source = price.source,
     asOf = price.asOf,
     price = price.price,
+    prevClose = price.prevClose,
     fetchedAt = price.fetchedAt,
     feedInstrumentKey = price.feedInstrumentKey,
     currency = price.currency,
@@ -198,6 +322,10 @@ interface RequestLogDao {
 
     @Query("SELECT COALESCE(SUM(response_bytes), 0) FROM request_log")
     suspend fun totalResponseBytes(): Long
+
+    /** One-shot newest-first snapshot, for background refresh bookkeeping. */
+    @Query("SELECT * FROM request_log ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    suspend fun recentSnapshot(limit: Int): List<RequestLogEntity>
 
     /**
      * Retention cap (mirrors core:feeds RequestLog maxEntries = 500):
@@ -299,6 +427,48 @@ interface ImportDao {
     @Query("UPDATE imports SET status = 'UNDONE', undone_at = :at WHERE id = :id")
     suspend fun markUndone(id: UUID, at: Instant)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertCancelledLegs(legs: List<ImportCancelledLegEntity>)
+
+    /**
+     * Cancelled legs remembered by COMMITTED folio-CAS batches
+     * (Chavanni `_cancelled_counts` reads only committed
+     * cas_cams/cas_kfintech/cas_mfcentral files): undoing a
+     * batch drops its legs from this set with it.
+     */
+    @Query(
+        """
+        SELECT l.* FROM import_cancelled_legs l
+        JOIN imports i ON i.id = l.import_id
+        WHERE i.status = 'COMMITTED'
+          AND i.source_kind IN ('CAMS_CAS', 'KFINTECH_CAS', 'MFCENTRAL_CAS')
+        ORDER BY i.committed_at ASC, l.id ASC
+        """,
+    )
+    fun observeCommittedCancelledLegs(): Flow<List<ImportCancelledLegEntity>>
+
+    /** One-shot form of [observeCommittedCancelledLegs], for
+     *  the commit transaction's staleness re-check. */
+    @Query(
+        """
+        SELECT l.* FROM import_cancelled_legs l
+        JOIN imports i ON i.id = l.import_id
+        WHERE i.status = 'COMMITTED'
+          AND i.source_kind IN ('CAMS_CAS', 'KFINTECH_CAS', 'MFCENTRAL_CAS')
+        ORDER BY i.committed_at ASC, l.id ASC
+        """,
+    )
+    suspend fun getCommittedCancelledLegsSnapshot():
+        List<ImportCancelledLegEntity>
+
+    /** One-shot snapshot of every remembered leg, for encrypted backup export. */
+    @Query("SELECT * FROM import_cancelled_legs ORDER BY import_id ASC, id ASC")
+    suspend fun getAllCancelledLegsSnapshot(): List<ImportCancelledLegEntity>
+
+    /** Delete-data plan ONLY. Legs reference imports, so wipe legs first. */
+    @Query("DELETE FROM import_cancelled_legs")
+    suspend fun wipeAllCancelledLegs()
+
     /** Delete-data plan ONLY. Items reference imports/events, so wipe items first. */
     @Query("DELETE FROM import_items")
     suspend fun wipeAllImportItems()
@@ -390,4 +560,159 @@ data class ImportProvenanceRow(
     @androidx.room.ColumnInfo(name = "event_id") val eventId: UUID,
     @androidx.room.ColumnInfo(name = "source_kind") val sourceKind: String,
     @androidx.room.ColumnInfo(name = "external_id") val externalId: String?,
+)
+
+/**
+ * Persisted feed bookkeeping (see FeedStateEntity). Key/value rows
+ * written by price refresh in one transaction per pass; a missing
+ * row means empty state, never an error. The app layer also keeps
+ * per-import statement closing-balance snapshots here under its
+ * own key prefix (StatementSnapshotStore): same encrypted store,
+ * same delete-all/restore wipe, no schema change.
+ */
+@Dao
+interface FeedStateDao {
+    @Query("SELECT * FROM feed_state")
+    suspend fun getAllSnapshot(): List<FeedStateEntity>
+
+    @Query("SELECT * FROM feed_state")
+    fun observeAll(): Flow<List<FeedStateEntity>>
+
+    @Query("SELECT * FROM feed_state WHERE key = :key")
+    suspend fun get(key: String): FeedStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(rows: List<FeedStateEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: FeedStateEntity)
+
+    /** Delete-data plan ONLY (consent & settings / price-cache category). */
+    @Query("DELETE FROM feed_state")
+    suspend fun wipeAllFeedState()
+
+    /**
+     * Delete-data plan, price-cache/consent categories only: feed
+     * bookkeeping goes, but rows under [keepPrefix] (statement
+     * snapshots, which describe the ledger, not the price cache)
+     * survive. Holdings/identity deletes and backup restore use
+     * [wipeAllFeedState] instead. substr comparison, not LIKE:
+     * prefixes contain `_`, a LIKE wildcard.
+     */
+    @Query(
+        "DELETE FROM feed_state " +
+            "WHERE substr(key, 1, length(:keepPrefix)) <> :keepPrefix",
+    )
+    suspend fun wipeFeedStateExceptPrefix(keepPrefix: String)
+
+    /**
+     * Price-cache wipe: feed bookkeeping goes, but statement
+     * snapshots AND the Chavanni-copy tenant (identity map +
+     * preserved rows, which describe the ledger, not the cache)
+     * survive. substr, not LIKE, as above.
+     */
+    @Query(
+        "DELETE FROM feed_state " +
+            "WHERE substr(key, 1, length(:keepPrefixA)) <> :keepPrefixA " +
+            "AND substr(key, 1, length(:keepPrefixB)) <> :keepPrefixB",
+    )
+    suspend fun wipeFeedStateExceptPrefixes(
+        keepPrefixA: String,
+        keepPrefixB: String,
+    )
+
+    /**
+     * Ledger-replace paths only (sample load / manual start):
+     * rows under [deletePrefix] (statement snapshots) describe
+     * the replaced ledger and must not outlive it as orphans,
+     * while feed bookkeeping for this device survives.
+     * substr comparison, not LIKE, as above.
+     */
+    @Query(
+        "DELETE FROM feed_state " +
+            "WHERE substr(key, 1, length(:deletePrefix)) = :deletePrefix",
+    )
+    suspend fun wipeFeedStateWithPrefix(deletePrefix: String)
+}
+
+/**
+ * Bulk-download reference data (DB v7): MF disclosures + ISIN registry.
+ * Replace rules live with the callers' transactions: disclosure
+ * delete+insert per scheme/month/source, registry upsert-merged in
+ * Chavanni source order. A failed/cancelled sync writes nothing here.
+ */
+@Dao
+interface BulkDao {
+    @Query(
+        "DELETE FROM mf_portfolio_holdings " +
+            "WHERE scheme_id = :schemeId AND month = :month AND source = :source",
+    )
+    suspend fun deleteDisclosures(schemeId: UUID, month: String, source: String)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertDisclosures(rows: List<MfPortfolioHoldingEntity>)
+
+    /** Merge-restore / re-copy: existing disclosure ids win. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDisclosuresIgnore(
+        rows: List<MfPortfolioHoldingEntity>,
+    ): List<Long>
+
+    /** All stored disclosure rows, newest month first per scheme. */
+    @Query(
+        "SELECT * FROM mf_portfolio_holdings " +
+            "ORDER BY scheme_id ASC, month DESC, holding_name ASC",
+    )
+    suspend fun getAllDisclosures(): List<MfPortfolioHoldingEntity>
+
+    @Query("SELECT * FROM mf_portfolio_holdings ORDER BY scheme_id ASC, month DESC")
+    fun observeDisclosures(): Flow<List<MfPortfolioHoldingEntity>>
+
+    @Query("SELECT COUNT(*) FROM mf_portfolio_holdings")
+    suspend fun disclosureCount(): Int
+
+    /**
+     * Backfill sector/market-cap on disclosure rows that lack them
+     * (Chavanni equity_metadata.py mf_holdings update: COALESCE fill,
+     * never overwrite a published value).
+     */
+    @Query(
+        "UPDATE mf_portfolio_holdings SET " +
+            "market_cap = COALESCE(NULLIF(trim(market_cap), ''), :marketCap), " +
+            "sector = COALESCE(NULLIF(trim(sector), ''), :sector) " +
+            "WHERE UPPER(holding_isin) = :isin AND " +
+            "(market_cap IS NULL OR trim(market_cap) = '' OR " +
+            "sector IS NULL OR trim(sector) = '')",
+    )
+    suspend fun backfillDisclosureMeta(
+        isin: String,
+        sector: String?,
+        marketCap: String?,
+    ): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRegistry(rows: List<IsinRegistryEntity>)
+
+    @Query("SELECT * FROM isin_registry ORDER BY isin ASC")
+    suspend fun getAllRegistry(): List<IsinRegistryEntity>
+
+    @Query("SELECT * FROM isin_registry WHERE isin IN (:isins)")
+    suspend fun getRegistry(isins: List<String>): List<IsinRegistryEntity>
+
+    @Query("SELECT COUNT(*) FROM isin_registry")
+    suspend fun registryCount(): Int
+
+    /** Delete-data plan ONLY (price-cache/reference category). */
+    @Query("DELETE FROM mf_portfolio_holdings")
+    suspend fun wipeAllDisclosures()
+
+    /** Delete-data plan ONLY (price-cache/reference category). */
+    @Query("DELETE FROM isin_registry")
+    suspend fun wipeAllRegistry()
+}
+
+/** One (instrument, date) price observation key. */
+data class PriceDateRow(
+    @androidx.room.ColumnInfo(name = "instrument_id") val instrumentId: UUID,
+    @androidx.room.ColumnInfo(name = "as_of") val asOf: LocalDate,
 )

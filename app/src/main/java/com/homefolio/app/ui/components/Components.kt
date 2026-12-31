@@ -41,7 +41,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextFieldColors
@@ -91,11 +90,11 @@ import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 
 /**
- * The Homefolio design system. Quiet chrome, one accent, richness only in
- * the moments: the serif figure and the crafted chart. Signature detail is
- * the double arch (from the app icon) with ledger hairlines and serif
- * tabular figures. Everything sits on the 4dp grid; cards 16, controls 12,
- * chips pill and only chips. Copy is sentence case, plain, no exclamation.
+ * The Homefolio design system: Chavanni web Passbook (khadi/indigo/
+ * vermilion/marigold, 2dp corners, ledger rules, serif tabular
+ * figures, uppercase mono eyebrows). Gains are web green; losses
+ * vermilion. Everything sits on the 4dp grid. Touch targets stay
+ * 48dp where web controls are smaller.
  */
 
 // ---------------------------------------------------------------------------
@@ -176,35 +175,47 @@ fun Modifier.hfEntrance(delayMillis: Int = 0): Modifier {
 // ---------------------------------------------------------------------------
 
 /**
- * The double arch with its champagne lamp dot. This is the single
- * implementation (the Privacy/Settings/AppLockGate local copies and the
- * old ArchMark near-twin are merged into it); pass a token size via
- * [modifier], e.g. `Modifier.size(HfShape.ArchMarkMedium)`.
+ * Passbook BrandMark (map §2.4): seal disc — fill-seal, seal-ring
+ * stroke, seal-ink glyph. The glyph is the ledger arch, kept from
+ * the app icon inside the web seal. Legacy name/API retained so
+ * untouched screens keep compiling; [tint] is accepted for source
+ * compatibility and no longer recolours the seal.
  */
 @Composable
 fun DoubleArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champagne) {
+    val palette = HfColors.palette
     Canvas(
         modifier = modifier
             .size(HfShape.ArchMarkSmall)
             .clearAndSetSemantics { }
     ) {
         val stroke = (size.minDimension * 0.055f).coerceAtLeast(1.dp.toPx())
-        fun arch(inset: Float, color: Color) {
-            val path = Path().apply {
-                moveTo(inset, size.height - stroke)
-                lineTo(inset, size.height * 0.44f)
-                quadraticTo(inset, inset, size.width / 2f, inset)
-                quadraticTo(size.width - inset, inset, size.width - inset, size.height * 0.44f)
-                lineTo(size.width - inset, size.height - stroke)
-            }
-            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
-        }
-        arch(stroke, tint)
-        arch(size.width * 0.18f, HfColors.SegmentSlate)
+        drawCircle(color = palette.seal, radius = size.minDimension / 2f)
         drawCircle(
-            color = tint,
-            radius = size.minDimension * 0.07f,
-            center = Offset(size.width / 2f, size.height * 0.60f),
+            color = palette.sealRing,
+            radius = size.minDimension / 2f - stroke,
+            style = Stroke(width = stroke),
+        )
+        val inset = size.width * 0.28f
+        val base = size.height * 0.72f
+        val path = Path().apply {
+            moveTo(inset, base)
+            lineTo(inset, size.height * 0.48f)
+            quadraticTo(inset, size.height * 0.28f, size.width / 2f, size.height * 0.28f)
+            quadraticTo(size.width - inset, size.height * 0.28f, size.width - inset, size.height * 0.48f)
+            lineTo(size.width - inset, base)
+        }
+        drawPath(
+            path,
+            color = palette.sealInk,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawLine(
+            color = palette.brandIcon,
+            start = Offset(size.width * 0.24f, base),
+            end = Offset(size.width * 0.76f, base),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
         )
     }
 }
@@ -214,11 +225,16 @@ fun DoubleArchMark(modifier: Modifier = Modifier, tint: Color = HfColors.Champag
 // Cards and hairlines
 // ---------------------------------------------------------------------------
 
-/** Standard raised section card, 16dp radius, hairline border, no shadow. */
+/**
+ * Open section, not a card (Ink & Marigold unboxed layout): sections
+ * are separated by space + hairline ledger rules, never boxed.
+ * The name/API is retained so every screen unboxes at once; the one
+ * contained surface per screen is the arch hero or a sheet.
+ */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(HfSpace.CardPadding),
+    contentPadding: PaddingValues = PaddingValues(vertical = HfSpace.Sm),
     onClick: (() -> Unit)? = null,
     contentDescription: String? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -235,8 +251,7 @@ fun SectionCard(
                 .fillMaxWidth()
                 .then(semanticsModifier),
             shape = shape,
-            color = HfColors.Raised,
-            border = BorderStroke(1.dp, HfColors.Hairline),
+            color = Color.Transparent,
             onClick = onClick
         ) {
             Column(modifier = Modifier.padding(contentPadding), content = content)
@@ -247,30 +262,34 @@ fun SectionCard(
                 .fillMaxWidth()
                 .then(semanticsModifier),
             shape = shape,
-            color = HfColors.Raised,
-            border = BorderStroke(1.dp, HfColors.Hairline)
+            color = Color.Transparent
         ) {
             Column(modifier = Modifier.padding(contentPadding), content = content)
         }
     }
 }
 
-/** Hero card: arch-top corners; content padding 20dp like every card. */
+/**
+ * The arch hero (SPEC-FIXES §3): identical geometry in both themes,
+ * full content width, asymmetric arch radius, interior text
+ * left-aligned with 24dp padding, never on the curve, never cropped.
+ * The one contained surface on its screen.
+ */
 @Composable
 fun HeroCard(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(HfSpace.Xl),
+    contentPadding: PaddingValues = PaddingValues(HfSpace.Xxl),
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(
             topStart = HfShape.ArchTopRadius,
-            topEnd = HfShape.ArchTopRadius,
+            topEnd = 28.dp,
             bottomStart = HfShape.HeroRadius,
             bottomEnd = HfShape.HeroRadius
         ),
-        color = HfColors.Raised,
+        color = HfColors.Higher,
         border = BorderStroke(1.dp, HfColors.Hairline)
     ) {
         Column(modifier = Modifier.padding(contentPadding), content = content)
@@ -566,7 +585,13 @@ private fun ChevronSlot(chevron: Boolean) {
 // Chips are the only pill in the system.
 // ---------------------------------------------------------------------------
 
-data class ScopeOption(val id: String, val name: String, val maskedPan: String? = null)
+data class ScopeOption(
+    val id: String,
+    val name: String,
+    val maskedPan: String? = null,
+    /** Net-worth caption in the scope sheet, when known. */
+    val caption: String? = null,
+)
 
 @Composable
 fun ScopeChips(
@@ -651,7 +676,7 @@ fun ScopeChips(
 }
 
 // ---------------------------------------------------------------------------
-// Switch: champagne track + dark knob when on, slate outline + ivory knob off
+// Switch: vermilion check track + check-ink knob when on, rule outline + raised knob off
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -666,11 +691,11 @@ fun HomefolioSwitch(
         onCheckedChange = onCheckedChange,
         modifier = modifier.semantics { this.contentDescription = contentDescription },
         colors = SwitchDefaults.colors(
-            checkedTrackColor = HfColors.Champagne,
-            checkedThumbColor = HfColors.Background,
-            checkedBorderColor = HfColors.Champagne,
+            checkedTrackColor = HfColors.palette.check,
+            checkedThumbColor = HfColors.palette.checkInk,
+            checkedBorderColor = HfColors.palette.checkEdge,
             uncheckedTrackColor = HfColors.Higher,
-            uncheckedThumbColor = HfColors.Ivory,
+            uncheckedThumbColor = HfColors.Raised,
             uncheckedBorderColor = HfColors.MutedSlate
         )
     )
@@ -791,7 +816,7 @@ fun NavRow(
 
 // ---------------------------------------------------------------------------
 // Gain / loss text. Colour is never the only signal: ▲/▼ plus sign always.
-// Gains champagne, losses muted rose, never green.
+// Gains web green, losses vermilion (Passbook; colour never alone).
 // ---------------------------------------------------------------------------
 
 /**
@@ -841,7 +866,7 @@ fun DeltaText(
         style = style.copy(
             color = when {
                 neutral -> HfColors.Ivory
-                isGain -> HfColors.Champagne
+                isGain -> HfColors.Gain
                 else -> HfColors.LossRose
             },
         ),
@@ -1017,7 +1042,7 @@ fun FitText(
     textAlign: TextAlign = TextAlign.Start,
 ) = FitFigure(text = text, style = style, modifier = modifier, textAlign = textAlign)
 
-/** Quiet champagne text action, 48dp target, optional leading icon. */
+/** Quiet accent text action, 48dp target, optional leading icon. */
 @Composable
 fun QuietAction(
     text: String,
@@ -1055,8 +1080,7 @@ fun QuietAction(
                 color = if (enabled) HfColors.Champagne else HfColors.MutedSlate,
                 fontWeight = FontWeight.SemiBold,
             ),
-            softWrap = false,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1182,7 +1206,7 @@ fun BackHeader(
 }
 
 // ---------------------------------------------------------------------------
-// Buttons: champagne primary (dark text), raised secondary (hairline).
+// Buttons: vermilion primary (primary-ink text), raised secondary (hairline).
 // Control radius 12, one height, haptic on the primary action.
 // ---------------------------------------------------------------------------
 
@@ -1192,7 +1216,11 @@ fun PrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    destructive: Boolean = false
+    destructive: Boolean = false,
+    // Second line in caption size (SPEC-FIXES §6.1: the import Add
+    // button's clause — replaces/skips/still-waiting — so the button
+    // never under-describes what it does at 320dp / font_scale 1.3).
+    clause: String? = null
 ) {
     val haptics = LocalHapticFeedback.current
     Button(
@@ -1207,8 +1235,8 @@ fun PrimaryButton(
         shape = RoundedCornerShape(HfShape.ControlRadius),
         contentPadding = PaddingValues(horizontal = HfSpace.Lg, vertical = HfSpace.Md),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (destructive) HfColors.LossRose else HfColors.Champagne,
-            contentColor = HfColors.OnChampagne,
+            containerColor = if (destructive) HfColors.LossRose else HfColors.Primary,
+            contentColor = if (destructive) HfColors.LossInk else HfColors.OnPrimary,
             disabledContainerColor = HfColors.Higher,
             disabledContentColor = HfColors.MutedSlate
         ),
@@ -1218,15 +1246,36 @@ fun PrimaryButton(
         // 112A worksheet" at font_scale 1.3) previously ragged left
         // inside a centred button. Two lines at most, then ellipsis —
         // a button label is an action, not a paragraph.
-        Text(
-            text = text,
-            style = HfTextStyles.CardTitle.copy(
-                color = if (enabled) HfColors.OnChampagne else HfColors.MutedSlate,
-            ),
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = text,
+                style = HfTextStyles.CardTitle.copy(
+                    color = when {
+                        !enabled -> HfColors.MutedSlate
+                        destructive -> HfColors.LossInk
+                        else -> HfColors.OnPrimary
+                    },
+                ),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (clause != null) {
+                Text(
+                    text = clause,
+                    style = HfTextStyles.Caption.copy(
+                        color = when {
+                            !enabled -> HfColors.MutedSlate
+                            destructive -> HfColors.LossInk
+                            else -> HfColors.OnPrimary
+                        },
+                    ),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -1443,6 +1492,7 @@ fun EmptyState(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    art: EmptyArt = EmptyArt.Ledger,
 ) {
     // v0.4.1 crash fix: EmptyState used to always verticalScroll, but
     // callers place it inside already-scrollable parents (Summary/Tax
@@ -1472,7 +1522,7 @@ fun EmptyState(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-        DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
+        EmptyArtImage(art = art)
         Spacer(Modifier.height(HfSpace.Lg))
         Text(
             text = title,
@@ -1511,27 +1561,21 @@ fun LedgerLoadingState(message: String, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
+        // No looping spinner (MOTION.md): the arch outline plus the
+        // stage text is the progress indication; where a true
+        // fraction exists the caller shows ImportArchFill instead.
+        ArchMark(size = 72.dp)
         Spacer(Modifier.height(HfSpace.Lg))
         Text(
             text = message,
             style = HfTextStyles.Body.copy(color = HfColors.Secondary),
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(HfSpace.Lg))
-        LinearProgressIndicator(
-            modifier = Modifier
-                .width(128.dp)
-                .height(HfSpace.Xs)
-                .clip(RoundedCornerShape(HfShape.PillRadius)),
-            color = HfColors.Champagne,
-            trackColor = HfColors.Hairline,
-        )
     }
 }
 
 // ---------------------------------------------------------------------------
-// Range selector (1M / 6M / 1Y / All) and the champagne line chart
+// Range selector (1M / 6M / 1Y / All) and the chart-main line chart
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -1541,24 +1585,64 @@ fun RangeSelector(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // One range-chip component everywhere (SPEC-FIXES §4): 36dp
+    // visual pill inside a 48dp target, hairline outline, selected
+    // = accent fill with on-accent-fill text.
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(HfSpace.Sm)
     ) {
         options.forEach { option ->
-            HfChip(
-                label = option,
-                selected = option == selected,
-                onClick = { onSelect(option) },
-                modifier = Modifier.weight(1f),
-                contentDescription = "Range $option",
-            )
+            val isSelected = option == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = HfShape.MinTouchTarget)
+                    .selectable(selected = isSelected, role = Role.RadioButton) {
+                        onSelect(option)
+                    }
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Range $option"
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(HfShape.PillRadius))
+                        .background(
+                            if (isSelected) HfColors.AccentFill
+                            else HfColors.Raised
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelected) HfColors.AccentFill
+                            else HfColors.Hairline,
+                            RoundedCornerShape(HfShape.PillRadius),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = option,
+                        style = HfTextStyles.Label.copy(
+                            color = if (isSelected) {
+                                HfColors.OnAccentFill
+                            } else {
+                                HfColors.Secondary
+                            },
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * The crafted chart: one champagne line over a muted ledger grid, a very
+ * The crafted chart: one chart-main line over a muted ledger grid, a very
  * subtle neutral wash beneath it, an ivory-ringed end dot, no glow and no
  * gradient. Draws itself in once, left to right, when the series changes.
  * [points] are normalised 0f..1f values, oldest first, so the chart itself
@@ -1699,7 +1783,7 @@ fun HfChip(
     val shape = RoundedCornerShape(HfShape.PillRadius)
     val container by animateColorAsState(
         targetValue = when {
-            selected -> HfColors.ChampagneTint
+            selected -> HfColors.AccentFill
             else -> HfColors.Raised
         },
         animationSpec = tween(HfMotion.DurationMs, easing = HfMotion.Easing),
@@ -1725,7 +1809,7 @@ fun HfChip(
             style = HfTextStyles.Label.copy(
                 color = when {
                     !enabled -> HfColors.MutedSlate
-                    selected -> HfColors.OnChampagneWash
+                    selected -> HfColors.OnAccentFill
                     else -> HfColors.Secondary
                 },
             ),
@@ -1736,7 +1820,7 @@ fun HfChip(
     }
 }
 
-/** The one field colour set: Outline unfocused (1.4.11), champagne focused. */
+/** The one field colour set: Outline unfocused (1.4.11), accent focused. */
 @Composable
 fun hfFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = HfColors.Background,

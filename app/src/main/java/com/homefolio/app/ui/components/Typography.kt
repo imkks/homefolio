@@ -7,11 +7,11 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.unit.sp
+import com.homefolio.app.ui.theme.HfTypeScale
 import com.homefolio.app.R
 
 /**
- * Bundled Midnight Champagne typefaces (see docs/fonts.md for sources,
+ * Bundled Passbook typefaces (web stack: Inter / Source Serif 4 / IBM Plex Mono) (see docs/fonts.md for sources,
  * versions, hashes and licences). Static weights instantiated from the
  * official variable fonts and subset to Latin + ₹▲▼—· etc., so screens get
  * deterministic rendering on every API level we ship (minSdk 26) with no
@@ -106,9 +106,8 @@ object HfTextStyles {
     val DisplayFigure: TextStyle = TextStyle(
         fontFamily = HomefolioSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 36.sp,
-        lineHeight = 40.sp,
-        letterSpacing = (-0.5).sp,
+        fontSize = HfTypeScale.Hero,
+        lineHeight = HfTypeScale.HeroLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -121,9 +120,8 @@ object HfTextStyles {
     val FigureLarge: TextStyle = TextStyle(
         fontFamily = HomefolioSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        lineHeight = 32.sp,
-        letterSpacing = (-0.25).sp,
+        fontSize = HfTypeScale.Hero,
+        lineHeight = HfTypeScale.HeroLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -133,19 +131,19 @@ object HfTextStyles {
     val ScreenTitle: TextStyle = TextStyle(
         fontFamily = HomefolioSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
-        lineHeight = 28.sp,
+        fontSize = HfTypeScale.Title,
+        lineHeight = HfTypeScale.TitleLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
 
-    /** Serif section heading inside a card. */
+    /** Section heading: sans 16 semibold in both themes (SPEC-FIXES §3). */
     val SectionTitle: TextStyle = TextStyle(
-        fontFamily = HomefolioSerif,
+        fontFamily = HomefolioSans,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 22.sp,
+        fontSize = HfTypeScale.Section,
+        lineHeight = HfTypeScale.SectionLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -155,8 +153,8 @@ object HfTextStyles {
     val CardTitle: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 20.sp,
+        fontSize = HfTypeScale.Body,
+        lineHeight = HfTypeScale.BodyLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -166,8 +164,8 @@ object HfTextStyles {
     val Input: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 20.sp,
+        fontSize = HfTypeScale.Body,
+        lineHeight = HfTypeScale.BodyLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -177,8 +175,8 @@ object HfTextStyles {
     val Body: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontSize = HfTypeScale.Body,
+        lineHeight = HfTypeScale.BodyLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -188,8 +186,8 @@ object HfTextStyles {
     val BodySmall: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = HfTypeScale.Dense,
+        lineHeight = HfTypeScale.DenseLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -199,8 +197,8 @@ object HfTextStyles {
     val Label: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = HfTypeScale.Dense,
+        lineHeight = HfTypeScale.DenseLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -209,9 +207,8 @@ object HfTextStyles {
     val Caption: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.1.sp,
+        fontSize = HfTypeScale.Caption,
+        lineHeight = HfTypeScale.CaptionLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -221,8 +218,8 @@ object HfTextStyles {
     val Figure: TextStyle = TextStyle(
         fontFamily = HomefolioSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 20.sp,
+        fontSize = HfTypeScale.Body,
+        lineHeight = HfTypeScale.DenseLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -232,8 +229,8 @@ object HfTextStyles {
     val FigureSmall: TextStyle = TextStyle(
         fontFamily = HomefolioSans,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
+        fontSize = HfTypeScale.Dense,
+        lineHeight = HfTypeScale.DenseLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
@@ -243,12 +240,25 @@ object HfTextStyles {
     val MonoCaption: TextStyle = TextStyle(
         fontFamily = HomefolioMono,
         fontWeight = FontWeight.Normal,
-        fontSize = 11.5.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.1.sp,
+        fontSize = HfTypeScale.Micro,
+        lineHeight = HfTypeScale.MicroLine,
         fontFeatureSettings = HfTabularFigures,
         platformStyle = HfPlatformTextStyle,
         lineHeightStyle = HfLineHeightStyle,
     )
 
+    /**
+     * Micro label: sans 11 medium, sentence case, no tracking
+     * (SPEC-FIXES copy rules). Replaces the old uppercase mono
+     * eyebrow; the name is retained for call-site compatibility.
+     */
+    val Eyebrow: TextStyle = TextStyle(
+        fontFamily = HomefolioSans,
+        fontWeight = FontWeight.Medium,
+        fontSize = HfTypeScale.Micro,
+        lineHeight = HfTypeScale.MicroLine,
+        fontFeatureSettings = HfTabularFigures,
+        platformStyle = HfPlatformTextStyle,
+        lineHeightStyle = HfLineHeightStyle,
+    )
 }

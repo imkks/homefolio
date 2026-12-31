@@ -20,22 +20,59 @@ import kotlin.math.abs
 /**
  * BigDecimal-first display formatting for feature screens.
  *
- * Locked rules: unknown (null) renders as "—", never ₹0; hidden amounts
- * render as [MASKED_AMOUNT]; money is never routed through Double except
+ * Locked rules: unknown (null) renders as "—", never ₹0 and never
+ * masked (masking an unknown would claim a figure exists); hidden
+ * known amounts render as [MASKED_AMOUNT]; percentages stay visible
+ * while amounts are hidden (web rule — a share/return reveals no
+ * absolute figure); money is never routed through Double except
  * where a component API (DeltaText) requires a Long/Double, in which case
  * the value is rounded to whole rupees / percent points first.
  */
 
 fun BigDecimal?.moneyText(hidden: Boolean = false, decimals: Int = 0): String {
-    if (hidden) return MASKED_AMOUNT
     if (this == null) return UNKNOWN_VALUE
+    if (hidden) return MASKED_AMOUNT
     return Money(this).formatIndian(decimals = decimals)
+}
+
+/**
+ * Currency-preserving money: INR renders as ₹; any other currency
+ * keeps its own symbol/code ("$1,234.56", "GBP 1,234.56") instead of
+ * being silently relabelled rupees. Null -> "—" even when hidden.
+ */
+fun Money?.moneyText(hidden: Boolean = false, decimals: Int = 0): String {
+    if (this == null) return UNKNOWN_VALUE
+    if (hidden) return MASKED_AMOUNT
+    if (currency == Money.INR) return formatIndian(decimals = decimals)
+    val format = java.text.NumberFormat.getCurrencyInstance(Locale.US)
+    return try {
+        format.currency = java.util.Currency.getInstance(currency)
+        format.minimumFractionDigits = decimals
+        format.maximumFractionDigits = decimals
+        format.format(amount)
+    } catch (e: IllegalArgumentException) {
+        // Not an ISO code the platform knows: keep the code visible
+        // rather than dropping the currency on the floor.
+        "$currency ${formatIndianAmount(amount, decimals = decimals, symbol = "")}"
+    }
+}
+
+/** Signed currency-preserving money: +$1,234 / −GBP 48 ; null -> "—". */
+fun Money?.signedMoneyText(hidden: Boolean = false, decimals: Int = 0): String {
+    if (this == null) return UNKNOWN_VALUE
+    if (hidden) return MASKED_AMOUNT
+    return when {
+        amount.signum() > 0 -> "+" + moneyText(decimals = decimals)
+        amount.signum() < 0 ->
+            "−" + Money(amount.abs(), currency).moneyText(decimals = decimals)
+        else -> moneyText(decimals = decimals)
+    }
 }
 
 /** +₹86,420 / −₹48,210 / ₹0 ; null -> "—". */
 fun BigDecimal?.signedMoneyText(hidden: Boolean = false): String {
-    if (hidden) return MASKED_AMOUNT
     if (this == null) return UNKNOWN_VALUE
+    if (hidden) return MASKED_AMOUNT
     return when {
         signum() > 0 -> "+" + Money(this).formatIndian(decimals = 0)
         signum() < 0 -> "−" + Money(abs()).formatIndian(decimals = 0)
@@ -43,9 +80,13 @@ fun BigDecimal?.signedMoneyText(hidden: Boolean = false): String {
     }
 }
 
-/** Percent points (39.17 -> "+39.2%"); null -> "—". */
+/**
+ * Percent points (39.17 -> "+39.2%"); null -> "—". [hidden] is
+ * accepted for call-site symmetry but percentages stay visible
+ * while amounts are hidden (web rule).
+ */
+@Suppress("UNUSED_PARAMETER")
 fun BigDecimal?.percentPointsText(hidden: Boolean = false, decimals: Int = 1): String {
-    if (hidden) return "•••••"
     if (this == null) return UNKNOWN_VALUE
     val scaled = setScale(decimals, RoundingMode.HALF_UP)
     val sign = when {
@@ -59,9 +100,13 @@ fun BigDecimal?.percentPointsText(hidden: Boolean = false, decimals: Int = 1): S
     return "$sign${scaled.abs().toPlainString()}%"
 }
 
-/** Percent points as Double (XIRR); null -> "—", never a fabricated 0%. */
+/**
+ * Percent points as Double (XIRR); null -> "—", never a fabricated
+ * 0%. Percentages stay visible while amounts are hidden (web rule),
+ * so [hidden] does not mask.
+ */
+@Suppress("UNUSED_PARAMETER")
 fun Double?.percentText(hidden: Boolean = false, suffix: String = ""): String {
-    if (hidden) return "•••••"
     if (this == null || !isFinite()) return UNKNOWN_VALUE
     val sign = if (this > 0) "+" else if (this < 0) "−" else ""
     if (abs(this) > 9999.9) return ">$sign" + "9,999.9%$suffix"

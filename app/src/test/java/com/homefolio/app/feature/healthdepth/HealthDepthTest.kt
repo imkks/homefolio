@@ -205,6 +205,16 @@ class HealthDepthTest {
             Alerts.mmDdToFyDate("03-01", LocalDate.of(2025, 4, 1)),
         )
         assertNull(Alerts.mmDdToFyDate("02-30", LocalDate.of(2025, 4, 1)))
+        // 02-29 valid config, clamps to 02-28 in a non-leap FY.
+        assertEquals(
+            LocalDate.of(2026, 2, 28),
+            Alerts.mmDdToFyDate("02-29", LocalDate.of(2025, 4, 1)),
+        )
+        assertTrue(
+            Alerts.validateConfig(
+                Alerts.Config(headroomWindowStartMmDd = "02-29"),
+            ).isEmpty(),
+        )
     }
 
     @Test
@@ -247,6 +257,9 @@ class HealthDepthTest {
                         "cas_cams", LocalDate.of(2026, 1, 1),
                     ),
                 ),
+                holdings = (9..12).map {
+                    Alerts.HoldingWeight(uuid(it), "Fund$it", bd("25"))
+                },
                 feedDataDates = mapOf("sync-nav" to LocalDate.of(2026, 3, 1)),
                 pendingCorporateActionReviews = 2,
                 headroomInr = bd("80000"),
@@ -268,6 +281,81 @@ class HealthDepthTest {
             today = today,
         )
         assertEquals(alerts.size - 2, visible.size)
+    }
+
+    @Test
+    fun `balance incomplete body and dedup fingerprint`() {
+        val today = LocalDate.of(2026, 12, 28)
+        fun eval(holdings: List<Alerts.HoldingWeight>) = Alerts.evaluate(
+            Alerts.Config(),
+            Alerts.Inputs(today = today, holdings = holdings),
+        ).single()
+        val balanceOnly = eval(
+            listOf(
+                Alerts.HoldingWeight(
+                    uuid(1), "Priced", bd("100"), balanceIncomplete = true,
+                ),
+            ),
+        )
+        assertTrue(balanceOnly.body.contains("incomplete balance"))
+        assertTrue(!balanceOnly.body.contains("no current price"))
+        val mixed = eval(
+            listOf(
+                Alerts.HoldingWeight(uuid(1), "Priced", bd("100"), balanceIncomplete = true),
+                Alerts.HoldingWeight(uuid(2), "Unpriced", null),
+            ),
+        )
+        assertTrue(mixed.body.contains("no current price or may have"))
+        // A newly incomplete holding changes the dedup key, so a
+        // dismissal of the old alert does not hide it.
+        assertTrue(balanceOnly.dedupKey != mixed.dedupKey)
+    }
+
+    @Test
+    fun `concentration pct rounds half even and headroom wording`() {
+        val today = LocalDate.of(2026, 3, 15)
+        // 245/1000 = 24.5% exactly at 1dp boundary -> half-even 24.5
+        // stays; use 25.25% -> 25.2 half-even (25.3 half-up).
+        val alerts = Alerts.evaluate(
+            Alerts.Config(concentrationMaxPct = bd("25")),
+            Alerts.Inputs(
+                today = today,
+                holdings = listOf(
+                    Alerts.HoldingWeight(uuid(1), "Big", bd("2525")),
+                    Alerts.HoldingWeight(uuid(2), "Rest", bd("7475")),
+                ),
+                headroomInr = bd("80000"),
+            ),
+        )
+        val conc = alerts.first { it.ruleId == Alerts.RuleId.HOLDING_CONCENTRATION }
+        assertTrue(conc.body.contains("25.2%"), conc.body)
+        val headroom = alerts.first { it.ruleId == Alerts.RuleId.LTCG_112A_HEADROOM }
+        assertTrue(headroom.body.contains("is above your threshold"))
+        assertTrue(!headroom.body.contains("at or above"))
+    }
+
+    @Test
+    fun `each coverage gap alerts with its own dedup key`() {
+        val today = LocalDate.of(2026, 12, 28)
+        val alerts = Alerts.evaluate(
+            Alerts.Config(),
+            Alerts.Inputs(
+                today = today,
+                statements = listOf(
+                    Alerts.StatementFact(
+                        sourceKind = "cas_cams",
+                        latestImportDate = today,
+                        coverage = listOf(
+                            LocalDate.of(2026, 1, 1) to LocalDate.of(2026, 1, 31),
+                            LocalDate.of(2026, 3, 1) to LocalDate.of(2026, 3, 31),
+                            LocalDate.of(2026, 5, 1) to LocalDate.of(2026, 5, 31),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, alerts.size)
+        assertEquals(2, alerts.map { it.dedupKey }.toSet().size)
     }
 
     // ----------------------------------------------------------- reconcile
@@ -304,21 +392,95 @@ class HealthDepthTest {
         assertEquals(Reconcile.Status.MISMATCH, mismatch.status)
         assertTrue(mismatch.corporateActionHint!!.contains("1:1 bonus"))
 
-        val cantCompare = Reconcile.compute(
+        // Multi-date: one account, two statement dates — each date
+        // is its own check against the ledger on that date; the
+        // older date is not silently dropped for the latest.
+        val multiDate = Reconcile.compute(
             balances = listOf(
                 Reconcile.StatementBalance(
                     demat.id, instrumentId, LocalDate.of(2026, 3, 31), bd("100"),
                 ),
                 Reconcile.StatementBalance(
-                    demat.id, instrumentId, LocalDate.of(2026, 2, 28), bd("100"),
+                    demat.id, instrumentId, LocalDate.of(2026, 2, 28), bd("90"),
+                ),
+            ),
+            accountsById = accounts,
+            instrumentNames = names,
+            computedUnitsAt = { _, _, asOf ->
+                if (asOf == LocalDate.of(2026, 2, 28)) bd("90") else bd("100")
+            },
+        )
+        assertEquals(2, multiDate.size)
+        assertTrue(multiDate.all { it.status == Reconcile.Status.MATCH })
+        // Latest date first within the holding.
+        assertEquals(LocalDate.of(2026, 3, 31), multiDate.first().asOf)
+        assertEquals(LocalDate.of(2026, 2, 28), multiDate.last().asOf)
+
+        // Exact repeat of account + instrument + date: last wins.
+        val repeated = Reconcile.compute(
+            balances = listOf(
+                Reconcile.StatementBalance(
+                    folio.id, instrumentId, LocalDate.of(2026, 3, 31), bd("50"),
+                ),
+                Reconcile.StatementBalance(
+                    folio.id, instrumentId, LocalDate.of(2026, 3, 31), bd("100"),
                 ),
             ),
             accountsById = accounts,
             instrumentNames = names,
             computedUnitsAt = { _, _, _ -> bd("100") },
         )
-        // Latest per account wins, so this is a single-date match.
-        assertEquals(Reconcile.Status.MATCH, cantCompare.single().status)
+        assertEquals(Reconcile.Status.MATCH, repeated.single().status)
+
+        // Two demat accounts of one person: a date both share is
+        // summed; a date only one has cannot be totalled for the
+        // person and stays can't-compare, never a partial total.
+        val broker = Account(uuid(5), personId, AccountType.DEMAT, "Broker")
+        val dematAccounts = accounts + (broker.id to broker)
+        val grouped = Reconcile.compute(
+            balances = listOf(
+                Reconcile.StatementBalance(
+                    demat.id, instrumentId, LocalDate.of(2026, 3, 31), bd("60"),
+                ),
+                Reconcile.StatementBalance(
+                    broker.id, instrumentId, LocalDate.of(2026, 3, 31), bd("40"),
+                ),
+                Reconcile.StatementBalance(
+                    demat.id, instrumentId, LocalDate.of(2026, 2, 28), bd("60"),
+                ),
+            ),
+            accountsById = dematAccounts,
+            instrumentNames = names,
+            computedUnitsAt = { accountId, _, _ ->
+                if (accountId == demat.id) bd("60") else bd("40")
+            },
+        )
+        assertEquals(2, grouped.size)
+        val summed = grouped.first { it.asOf == LocalDate.of(2026, 3, 31) }
+        assertEquals(Reconcile.Status.MATCH, summed.status)
+        assertEquals(2, summed.breakdown.size)
+        val leftover = grouped.first { it.asOf == LocalDate.of(2026, 2, 28) }
+        assertEquals(Reconcile.Status.CANT_COMPARE, leftover.status)
+
+        // No shared date at all across demat accounts: one
+        // can't-compare row, balances never added up.
+        val noCommonDate = Reconcile.compute(
+            balances = listOf(
+                Reconcile.StatementBalance(
+                    demat.id, instrumentId, LocalDate.of(2026, 3, 31), bd("60"),
+                ),
+                Reconcile.StatementBalance(
+                    broker.id, instrumentId, LocalDate.of(2026, 2, 28), bd("40"),
+                ),
+            ),
+            accountsById = dematAccounts,
+            instrumentNames = names,
+            computedUnitsAt = { _, _, _ -> bd("100") },
+        )
+        assertEquals(
+            Reconcile.Status.CANT_COMPARE,
+            noCommonDate.single().status,
+        )
     }
 
     @Test

@@ -13,11 +13,13 @@ import com.homefolio.ledger.AppendResult
 import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.EventSource
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.QualityReason
 import com.homefolio.model.Sell
 import com.homefolio.model.Split
+import com.homefolio.model.TransferIn
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.UUID
@@ -77,6 +79,35 @@ class IngestLedgerMapperTest {
         assertEquals(EventSource.CAS_IMPORT, event.meta.source)
         assertEquals(LocalDate.of(2026, 1, 15), event.meta.businessDate)
         assertTrue(event.meta.quality.isComplete)
+    }
+
+    @Test
+    fun `dividend reinvestment maps to reinvest event not buy`() {
+        val parsed = tx(
+            type = TxType.DIVIDEND_REINVEST,
+            quantity = "25", price = "20", amount = "500",
+            charges = "0.50",
+        )
+        val event = mapped(IngestLedgerMapper.map(parsed, context))
+            as DividendReinvest
+        assertEquals(BigDecimal("25"), event.quantity)
+        // Lot cost includes charges; gross dividend excludes them.
+        assertEquals(
+            0, BigDecimal("500.50").compareTo(event.totalCost!!.amount),
+        )
+        assertEquals(
+            0, BigDecimal("500").compareTo(event.dividendAmount!!.amount),
+        )
+        // Legacy re-import dedup: the fingerprint is the PURCHASE
+        // form older builds stored for this row, so re-importing
+        // over a legacy Buy dedups instead of double-counting.
+        val legacy = tx(
+            type = TxType.PURCHASE,
+            quantity = "25", price = "20", amount = "500",
+            charges = "0.50",
+        )
+        assertEquals(legacy.fingerprint(), parsed.fingerprint())
+        assertEquals("ingest:" + legacy.fingerprint(), event.meta.dedupKey)
     }
 
     @Test
@@ -365,6 +396,135 @@ class IngestLedgerMapperTest {
                 ),
                 context,
             ) is MappingResult.NeedsReview,
+        )
+    }
+
+    @Test
+    fun `mf bonus maps to nil cost buy not ratio bonus`() {
+        val event = mapped(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = "10",
+                    price = "100",
+                    amount = "0",
+                    charges = "0.25",
+                    rawType = "Bonus Units Allotted",
+                    rawFields = mapOf(
+                        "mfRawType" to "BONUS",
+                        "bonusCredit" to "true",
+                    ),
+                ),
+                context,
+            ),
+        ) as Buy
+        assertEquals(BigDecimal("10"), event.quantity)
+        assertEquals(0, BigDecimal.ZERO.compareTo(event.pricePerUnit!!))
+        assertEquals(
+            0, BigDecimal("0.25").compareTo(event.totalCost!!.amount),
+        )
+        assertTrue(event.meta.quality.isComplete)
+    }
+
+    @Test
+    fun `mf segregation maps to transfer in with quality flags`() {
+        val event = mapped(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.CORPORATE_ACTION,
+                    quantity = "2",
+                    price = "100",
+                    amount = null,
+                    rawFields = mapOf(
+                        "mfRawType" to "SEGREGATION",
+                        "costKnown" to "false",
+                        "acquiredKnown" to "false",
+                    ),
+                ),
+                context,
+            ),
+        ) as TransferIn
+        assertEquals(BigDecimal("2"), event.quantity)
+        assertNull(event.totalCost)
+        assertNull(event.acquiredDate)
+        assertTrue(
+            QualityReason.UNKNOWN_COST in event.meta.quality.reasons,
+        )
+        assertTrue(
+            QualityReason.UNKNOWN_DATE in event.meta.quality.reasons,
+        )
+    }
+
+    @Test
+    fun `gift transfer in ignores statement amount as cost`() {
+        val event = mapped(
+            IngestLedgerMapper.map(
+                tx(
+                    type = TxType.TRANSFER_IN,
+                    quantity = "5",
+                    price = "100",
+                    amount = "500",
+                    rawFields = mapOf(
+                        "mfRawType" to "GIFT_IN",
+                        "costKnown" to "false",
+                        "acquiredKnown" to "false",
+                    ),
+                ),
+                context,
+            ),
+        ) as TransferIn
+        assertNull(event.totalCost)
+        assertNull(event.costPerUnit)
+        assertTrue(
+            QualityReason.UNKNOWN_COST in event.meta.quality.reasons,
+        )
+    }
+
+    @Test
+    fun `holding dedup key includes account folio and amount`() {
+        fun holding(
+            accountId: UUID,
+            hash: String,
+            value: String,
+        ): OpeningLot {
+            val result = IngestLedgerMapper.mapHolding(
+                ParsedHolding(
+                    source = SourceKind.CAMS_CAS,
+                    instrument = InstrumentRef(
+                        isin = "INF204K01XI5",
+                        name = "Sample Fund",
+                        folioMasked = "XXXX5678",
+                    ),
+                    quantity = BigDecimal("25"),
+                    averageCost = BigDecimal("80"),
+                    currentValue = BigDecimal(value),
+                    asOfDate = LocalDate.of(2024, 3, 31),
+                    rawFields = mapOf(
+                        "holdingKind" to "closing",
+                        "amc" to "Alpha Mutual Fund",
+                        "mfIdentityHash" to hash,
+                    ),
+                ),
+                context.copy(accountId = accountId),
+            )
+            return mapped(result) as OpeningLot
+        }
+        val base = holding(context.accountId, "hash-a", "2500")
+        assertNotEquals(
+            base.meta.dedupKey,
+            holding(UUID.randomUUID(), "hash-a", "2500").meta.dedupKey,
+        )
+        assertNotEquals(
+            base.meta.dedupKey,
+            holding(context.accountId, "hash-b", "2500").meta.dedupKey,
+        )
+        assertNotEquals(
+            base.meta.dedupKey,
+            holding(context.accountId, "hash-a", "2600").meta.dedupKey,
+        )
+        assertEquals(
+            base.meta.dedupKey,
+            holding(context.accountId, "hash-a", "2500").meta.dedupKey,
         )
     }
 }

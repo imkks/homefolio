@@ -36,12 +36,17 @@ class RepositoriesTest {
         val source = InMemoryPortfolioDataSource(SampleData.portfolioData())
         val repository = DefaultPortfolioRepository(source) { SampleData.DEFAULT_AS_OF }
         val snapshot = repository.observeSnapshot().first()
-        assertEquals(0, BigDecimal("18426540").compareTo(snapshot.netWorth))
+        assertEquals(0, BigDecimal("18426540").compareTo(
+            checkNotNull(snapshot.netWorth) { "sample net worth unknown" },
+        ))
         assertEquals(2, snapshot.people.size)
 
         val keshavOnly = repository.snapshot(PanScope.PersonScope(SampleData.keshavId))
         assertEquals(1, keshavOnly.people.size)
-        assertTrue(keshavOnly.netWorth < snapshot.netWorth)
+        assertTrue(
+            checkNotNull(keshavOnly.netWorth) { "person net worth unknown" } <
+                checkNotNull(snapshot.netWorth) { "sample net worth unknown" },
+        )
     }
 
     @Test
@@ -106,8 +111,10 @@ class RepositoriesTest {
 
         privacy.grantFeedConsent()
         assertTrue(privacy.state.value.feedConsent.canFetch(FeedSource.AMFI_NAV))
-        // Yahoo stays opt-in even after consent.
-        assertFalse(privacy.state.value.feedConsent.canFetch(FeedSource.YAHOO_CHART))
+        // Per-holding fallback defaults on under the grant (disclosed
+        // in the consent dialog); NPS stays off.
+        assertTrue(privacy.state.value.feedConsent.canFetch(FeedSource.YAHOO_CHART))
+        assertFalse(privacy.state.value.feedConsent.canFetch(FeedSource.NPS_NAV))
         privacy.setFeedSourcesEnabled(mapOf(FeedSource.AMFI_NAV to false))
         assertFalse(privacy.state.value.feedConsent.canFetch(FeedSource.AMFI_NAV))
 
@@ -122,21 +129,26 @@ class RepositoriesTest {
     }
 
     @Test
-    fun `single switch grant enables only that source`() {
+    fun `single switch grant enables that source plus defaults`() {
         val privacy = InMemoryPrivacyRepository()
         // What HomefolioState.setFeedEnabled writes from NOT_ASKED:
-        // explicit toggles for every source, only the named one on.
+        // grantEnabling toggles (named source + source defaults).
         privacy.grantFeedConsentWithToggles(
-            FeedSource.entries.associateWith { it == FeedSource.AMFI_NAV },
+            com.homefolio.feeds.FeedConsent()
+                .grantEnabling(
+                    java.time.Instant.parse("2026-12-26T10:00:00Z"),
+                    mapOf(FeedSource.AMFI_NAV to true),
+                ).toggles,
         )
         val consent = privacy.state.value.feedConsent
         assertEquals(ConsentState.GRANTED, consent.state)
         assertTrue(consent.canFetch(FeedSource.AMFI_NAV))
-        // Default-on sources the user never switched on stay off.
-        assertFalse(consent.canFetch(FeedSource.NSE_BHAVCOPY))
-        assertFalse(consent.canFetch(FeedSource.BENCHMARK_NIFTY50))
-        assertFalse(consent.canFetch(FeedSource.MFAPI_HISTORY))
-        assertFalse(consent.canFetch(FeedSource.YAHOO_CHART))
+        // No consent trap: defaults come on with the single switch.
+        assertTrue(consent.canFetch(FeedSource.NSE_BHAVCOPY))
+        assertTrue(consent.canFetch(FeedSource.BENCHMARK_NIFTY50))
+        assertTrue(consent.canFetch(FeedSource.MFAPI_HISTORY))
+        assertTrue(consent.canFetch(FeedSource.YAHOO_CHART))
+        assertFalse(consent.canFetch(FeedSource.NPS_NAV))
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.homefolio.app.ui.state
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.homefolio.app.feature.healthdepth.Alerts
 import com.homefolio.app.feature.healthdepth.InstrumentDepth
 import com.homefolio.app.feature.healthdepth.PeopleDepth
 import com.homefolio.app.feature.manual.CorporateActionKind
@@ -13,6 +14,8 @@ import com.homefolio.app.data.mapper.TaxOverride
 import com.homefolio.app.data.mapper.TaxOverrideStore
 import com.homefolio.app.data.mapper.TaxInstrumentInfo
 import com.homefolio.app.data.model.HoldingRow
+import com.homefolio.app.data.model.MergedRowActions
+import com.homefolio.app.data.model.UNATTRIBUTED_PERSON_ID
 import com.homefolio.app.data.model.PortfolioData
 import com.homefolio.app.data.model.PortfolioSnapshot
 import com.homefolio.app.data.model.PortfolioSnapshotBuilder
@@ -22,9 +25,20 @@ import com.homefolio.app.data.repository.ImportCommitResult
 import com.homefolio.app.data.repository.ImportRepository
 import com.homefolio.app.data.backup.PreRestoreSnapshot
 import com.homefolio.app.data.backup.RoomBackupStore
+import com.homefolio.app.data.chavannicopy.ChavanniCopyImporter
+import com.homefolio.app.data.feeds.BulkDownloadController
+import com.homefolio.app.data.feeds.BulkDownloadControllerImpl
+import com.homefolio.app.data.feeds.BulkSyncRunner
+import com.homefolio.app.data.feeds.isUnmeteredConnection
+import com.homefolio.feeds.MfDisclosureRow
 import com.homefolio.app.data.backup.ScheduledBackupStore
 import com.homefolio.app.data.export.CsvSafety
 import com.homefolio.app.data.persistence.AppPreferences
+import com.homefolio.app.data.persistence.StatementSnapshot
+import com.homefolio.app.data.persistence.StatementSnapshotStore
+import com.homefolio.app.feature.datahealth.InstrumentQuestions
+import com.homefolio.app.feature.healthdepth.FreshnessThresholds
+import com.homefolio.app.feature.lookthrough.MfDisclosureSync
 import com.homefolio.app.data.persistence.RoomPortfolioDataSource
 import com.homefolio.app.data.persistence.RoomImportRepository
 import com.homefolio.app.data.persistence.RoomPrivacyRepository
@@ -35,6 +49,7 @@ import com.homefolio.app.data.importing.StatementImportException
 import com.homefolio.app.data.importing.PdfBoxTextExtractor
 import com.homefolio.app.data.importing.StatementFormatDetector
 import com.homefolio.app.data.importing.StatementIdentityResolver
+import com.homefolio.app.data.importing.StatementFormat
 import com.homefolio.app.data.importing.StatementParser
 import com.homefolio.app.data.importing.CommittedColumnMappingSave
 import com.homefolio.app.data.importing.MapperLifecycle
@@ -47,6 +62,7 @@ import com.homefolio.app.data.importing.blockingNeedsAcknowledgement
 import com.homefolio.app.data.importing.NeedsReviewRow
 import com.homefolio.app.data.importing.RowConflictChoice
 import com.homefolio.app.data.importing.existingTransactions
+import com.homefolio.app.data.importing.defaultReviewEdits
 import com.homefolio.app.data.importing.needsReviewRows
 import com.homefolio.app.data.importing.planImportRows
 import com.homefolio.app.data.importing.validateNeedsReviewEdit
@@ -56,24 +72,31 @@ import com.homefolio.ingest.PdfExtractionException
 import com.homefolio.ingest.WrongPdfPasswordException
 import com.homefolio.ingest.sanitizeFileName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import com.homefolio.database.DatabaseFactory
 import com.homefolio.app.data.feeds.PriceRefreshResult
 import com.homefolio.app.data.feeds.PriceRefreshRunner
 import com.homefolio.app.data.feeds.PriceRefreshWorker
+import com.homefolio.app.data.feeds.isAnyHeldPriceStaleForAppOpen
 import com.homefolio.app.data.repository.PortfolioRepository
 import com.homefolio.app.data.repository.PrivacyRepository
 import com.homefolio.app.data.repository.PrivacyState
 import com.homefolio.app.data.sample.SampleData
+import com.homefolio.app.feature.scope.ScopeSelection
 import com.homefolio.app.ui.components.ScopeOption
 import com.homefolio.feeds.ConsentState
 import com.homefolio.feeds.FeedSource
 import com.homefolio.ingest.AmountBasis
 import com.homefolio.ingest.Classification
+import com.homefolio.ingest.ChavanniCsvParser
 import com.homefolio.ingest.ColumnMapper
 import com.homefolio.ingest.ColumnMapping
 import com.homefolio.ingest.DateOrder
 import com.homefolio.ingest.ExistingTransaction
+import com.homefolio.ingest.FileImportKey
+import com.homefolio.ingest.INGEST_PARSER_VERSION
 import com.homefolio.ingest.ImportPreview
 import com.homefolio.ingest.MappedField
 import com.homefolio.ingest.MappedFileKind
@@ -84,6 +107,16 @@ import com.homefolio.ingest.SavedColumnMapping
 import com.homefolio.ingest.SheetChoiceRequiredException
 import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.SpreadsheetSheetInfo
+import com.homefolio.ingest.TabularParser
+import com.homefolio.ingest.TabularParsers
+import com.homefolio.ingest.XlsxImport
+import com.homefolio.ingest.GrowwParser
+import com.homefolio.ingest.KotakNeoParser
+import com.homefolio.ingest.KuveraParser
+import com.homefolio.ingest.UpstoxParser
+import com.homefolio.ingest.ZerodhaTradebookParser
+import com.homefolio.ingest.DepositoryTabularParser
+import com.homefolio.ingest.GenericCsvParser
 import com.homefolio.ingest.TabularData
 import com.homefolio.ingest.TypeSource
 import com.homefolio.ingest.buildPreview
@@ -102,6 +135,7 @@ import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.DataQuality
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.EventMeta
 import com.homefolio.model.EventSource
 import com.homefolio.model.Fee
@@ -123,6 +157,8 @@ import com.homefolio.privacy.AmountVisibility
 import com.homefolio.privacy.DataCategory
 import com.homefolio.privacy.DeleteDataPlan
 import com.homefolio.privacy.LockMethod
+import com.homefolio.tax.BonusLotHeld
+import com.homefolio.tax.BonusStripping
 import com.homefolio.tax.FiscalYear
 import com.homefolio.tax.Harvesting
 import com.homefolio.tax.HarvestingReport
@@ -138,6 +174,7 @@ import com.homefolio.tax.TaxEstimator
 import com.homefolio.tax.TaxRulesCatalog
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -325,12 +362,17 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private var hideOnOpenApplied = false
+    private var appOpenPriceCheckDone = false
+    private var consentTrapRepairChecked = false
 
     private val _scope = MutableStateFlow<PanScope>(PanScope.Family)
     val scope: StateFlow<PanScope> = _scope.asStateFlow()
 
     private val _hideAmountsOnOpen = MutableStateFlow(false)
     val hideAmountsOnOpen: StateFlow<Boolean> = _hideAmountsOnOpen.asStateFlow()
+
+    private val _priceRefresh = MutableStateFlow(PriceRefreshUi())
+    val priceRefresh: StateFlow<PriceRefreshUi> = _priceRefresh.asStateFlow()
 
     init {
         com.homefolio.app.StartupCheckpoint.write(
@@ -348,6 +390,58 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 .collect { state ->
                     if (state.feedConsent.state == ConsentState.GRANTED) {
                         PriceRefreshWorker.schedule(getApplication())
+                        // Legacy consent-trap repair, once per process
+                        // (persisted flag makes it once ever): disclose
+                        // in the refresh message when defaults are
+                        // restored under the user.
+                        if (!consentTrapRepairChecked &&
+                            state.feedConsent
+                                .hasLegacyConsentTrapSignature()
+                        ) {
+                            consentTrapRepairChecked = true
+                            viewModelScope.launch {
+                                val repaired = runCatching {
+                                    PriceRefreshRunner
+                                        .repairLegacyConsentTrap(database)
+                                }.getOrDefault(false)
+                                if (repaired &&
+                                    !_priceRefresh.value.running
+                                ) {
+                                    // Positional, not copy(message = ...):
+                                    // InitOrderRegressionTest scans init
+                                    // for bare identifiers matching later
+                                    // property declarations, and `message`
+                                    // is a data-class field below.
+                                    _priceRefresh.value = PriceRefreshUi(
+                                        false,
+                                        PriceRefreshRunner
+                                            .CONSENT_TRAP_REPAIR_MESSAGE,
+                                        _priceRefresh.value.lastResult,
+                                    )
+                                }
+                            }
+                        }
+                        // App-open stale check (see helper): per held
+                        // instrument, flag not consumed on sample or
+                        // empty data.
+                        if (!appOpenPriceCheckDone) {
+                            maybeAppOpenPriceRefresh(awaitCurrent())
+                        }
+                    }
+                }
+        }
+        // Portfolio arriving after the consent emission (sample ->
+        // real import, empty -> first holding) must still get its
+        // app-open check: the flag is only consumed on real held data.
+        viewModelScope.launch {
+            source.currentFlow
+                .catchStartupError(::reportStartupError)
+                .collect { current ->
+                    if (current != null && !appOpenPriceCheckDone &&
+                        privacyRepository.state.value.feedConsent.state ==
+                        ConsentState.GRANTED
+                    ) {
+                        maybeAppOpenPriceRefresh(current)
                     }
                 }
         }
@@ -355,12 +449,25 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             preferences.prefs
                 .catchStartupError(::reportStartupError)
                 .collect { prefs ->
-                    _scope.value = if (prefs.scopeId == FAMILY_SCOPE_ID) {
+                    val restoredScope = if (prefs.scopeId == FAMILY_SCOPE_ID) {
                         PanScope.Family
                     } else {
                         runCatching {
                             PanScope.PersonScope(UUID.fromString(prefs.scopeId))
                         }.getOrDefault(PanScope.Family)
+                    }
+                    // A saved PAN scope whose person is gone
+                    // resolves to Family once data has loaded
+                    // (web clears a selected PAN meta no longer
+                    // lists); before load, keep it and let the
+                    // data collector below resolve it.
+                    val loadedDataForScope = source.currentFlow.value
+                    _scope.value = if (loadedDataForScope != null) {
+                        ScopeSelection.resolved(
+                            restoredScope, loadedDataForScope.people,
+                        )
+                    } else {
+                        restoredScope
                     }
                     _hideAmountsOnOpen.value = prefs.hideAmountsOnOpen
                     if (!hideOnOpenApplied) {
@@ -368,6 +475,24 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         if (prefs.hideAmountsOnOpen && !prefs.amountsHidden) {
                             preferences.setAmountsHidden(true)
                         }
+                    }
+                }
+        }
+        // Stale PAN scope: if the scoped person disappears
+        // (archived, deleted, replaced by restore/import), fall
+        // back to Family instead of filtering every screen to
+        // nobody under a "Family (All PANs)" label. Web clears a
+        // selected PAN its meta no longer lists the same way.
+        viewModelScope.launch {
+            source.currentFlow
+                .catchStartupError(::reportStartupError)
+                .collect { scopeData ->
+                    if (scopeData != null &&
+                        ScopeSelection.resolved(
+                            _scope.value, scopeData.people,
+                        ) != _scope.value
+                    ) {
+                        selectScopeId(FAMILY_SCOPE_ID)
                     }
                 }
         }
@@ -403,25 +528,17 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         safeLaunch { preferences.setScopeId(normalized) }
     }
 
-    /** Family chip + one chip per person, with masked identifiers only. */
+    /**
+     * Family (All PANs) + one option per person/PAN, labelled
+     * with that person's masked PAN — never an account/folio
+     * identifier dressed up as a PAN.
+     */
     fun scopeOptions(data: PortfolioData): List<ScopeOption> =
-        listOf(ScopeOption(id = FAMILY_SCOPE_ID, name = "Family")) +
-            data.people.map { person ->
-                ScopeOption(
-                    id = person.id.toString(),
-                    name = person.displayName,
-                    maskedPan = data.accounts
-                        .firstOrNull { it.personId == person.id && it.identifierMasked != null }
-                        ?.identifierMasked
-                        ?: person.panMasked,
-                )
-            }
+        ScopeSelection.options(data.people)
 
-    fun scopeName(data: PortfolioData, scope: PanScope): String = when (scope) {
-        PanScope.Family -> "Family"
-        is PanScope.PersonScope ->
-            data.peopleById[scope.personId]?.displayName ?: "Family"
-    }
+    /** Web scope label: "Family (All PANs)" / "Name · masked PAN". */
+    fun scopeName(data: PortfolioData, scope: PanScope): String =
+        ScopeSelection.labelFor(data.people, scope)
 
     // -------------------------------------------------------- portfolio
 
@@ -484,8 +601,50 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     /** Manual start: empty database; real data is never wiped here. */
     fun startManually() = startEmpty()
 
-    /** Import start: empty database, ready for a statement import. */
-    fun startImport() = startEmpty()
+    /**
+     * Import preparation (clear sample/empty start) in flight.
+     * [importPickedFiles] joins it before queueing, so a fast
+     * pick can never be classified against sample data, wiped
+     * by a late replaceAll, or reset by a late resetImport.
+     */
+    private var firstRunImportPrep: kotlinx.coroutines.Job? = null
+
+    /**
+     * Import start from onboarding: clear a sample/empty start
+     * ready for a statement, but do NOT mark onboarded — that
+     * happens on commit. Flipping onboarded here rerouted the
+     * shell to Summary while the system picker was open,
+     * uncomposing the picker/password host: the picked file's
+     * result was lost, a staged preview/password prompt had no
+     * host, and returning from the picker could app-lock.
+     * Cancelling the picker now simply stays on first-run.
+     */
+    fun startImport() {
+        // Synchronous reset before the picker launches, only
+        // when nothing is in flight: an async reset landing
+        // after the pick wiped the queued file/preview.
+        // Explicitly choosing Import again discards a staged
+        // preview/queue (nothing was added); while reading,
+        // doors are disabled and Cancel is the exit.
+        if (!_importState.value.busy) {
+            resetImport()
+        }
+        if (firstRunImportPrep?.isActive == true) return
+        firstRunImportPrep = viewModelScope.launch {
+            try {
+                val current = awaitCurrent()
+                if (current.isSample || current.events.isEmpty()) {
+                    source.replaceAll(PortfolioData())
+                }
+                _scope.value = PanScope.Family
+                preferences.setScopeId(FAMILY_SCOPE_ID)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                reportStartupError(error)
+            }
+        }
+    }
 
     private fun startEmpty() {
         if (!firstRunInFlight.compareAndSet(false, true)) return
@@ -658,6 +817,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             is Buy -> event.copy(meta = meta)
             is Sell -> event.copy(meta = meta)
             is OpeningLot -> event.copy(meta = meta)
+            is DividendReinvest -> event.copy(meta = meta)
             is Dividend -> event.copy(meta = meta)
             is Interest -> event.copy(meta = meta)
             is Fee -> event.copy(meta = meta)
@@ -766,6 +926,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             }
             if (current.isSample) preferences.setIsSample(false)
             preferences.setOnboarded(onboarded = true, isSample = false)
+            refreshPricesAfterLedgerChange()
         }
     }
 
@@ -826,20 +987,50 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         date: LocalDate?,
     ): Boolean {
         if (quantity.signum() <= 0) return false
-        if (type == ManualTxType.SELL && quantity > row.quantity) return false
         if (type in setOf(
                 ManualTxType.DIVIDEND, ManualTxType.INTEREST, ManualTxType.FEE,
             ) && (amount == null || amount.signum() < 0)
         ) {
             return false
         }
-        safeLaunch {
-            source.appendEvents(
-                listOf(manualEvent(row, type, quantity, amount, date)),
+        // A merged row spans accounts: a sell splits across the
+        // account rows in row order (never overselling the first
+        // account while others hold units); a buy/opening/income
+        // lands in the first account row, which the row's
+        // "N accounts" label discloses as a merged target.
+        val accountRows = currentAccountRows()
+        val events = if (type == ManualTxType.SELL) {
+            val slices = MergedRowActions.sellSlices(
+                row, accountRows, quantity, amount,
+            ) ?: return false
+            slices.map { slice ->
+                manualEvent(
+                    row.copy(
+                        accountId = slice.accountId,
+                        personId = slice.personId,
+                    ),
+                    type, slice.quantity, slice.amount, date,
+                )
+            }
+        } else {
+            listOf(
+                manualEvent(
+                    MergedRowActions.firstAccountRow(row, accountRows),
+                    type, quantity, amount, date,
+                ),
             )
+        }
+        safeLaunch {
+            source.appendEvents(events)
+            refreshPricesAfterLedgerChange()
         }
         return true
     }
+
+    /** Fresh per-account rows behind merged rows, in current scope. */
+    private fun currentAccountRows(): List<HoldingRow> =
+        PortfolioSnapshotBuilder.build(data.value, asOf, _scope.value)
+            .accountRows
 
     /**
      * Repeat-monthly (Chavanni EPF/PPF/FD + SIP helper): append the same
@@ -856,9 +1047,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     ): Int {
         if (months !in 2..120 || quantity.signum() <= 0) return 0
         if (type == ManualTxType.SELL) return 0
+        val target = MergedRowActions.firstAccountRow(row, currentAccountRows())
         val existingDates = data.value.events
             .filter {
-                it.meta.accountId == row.accountId &&
+                it.meta.accountId == target.accountId &&
                     it.meta.instrumentId == row.instrumentId
             }
             .mapNotNull { it.meta.businessDate }
@@ -867,10 +1059,343 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         if (dates.isEmpty()) return 0
         safeLaunch {
             source.appendEvents(
-                dates.map { date -> manualEvent(row, type, quantity, amount, date) },
+                dates.map { date -> manualEvent(target, type, quantity, amount, date) },
             )
         }
         return dates.size
+    }
+
+
+    // ---------------------------------------------------------- NPS panel
+
+    /**
+     * Manual NAV/price entry (web NpsNavForm): a typed price
+     * observation for [date]. Feed prices for other dates are
+     * untouched; unknown stays unknown until a price exists.
+     */
+    fun setManualPrice(
+        instrumentId: UUID,
+        price: BigDecimal,
+        date: LocalDate,
+    ): Boolean {
+        if (price.signum() <= 0) return false
+        if (data.value.instrumentsById[instrumentId] == null) return false
+        safeLaunch { source.upsertManualPrice(instrumentId, price, date) }
+        return true
+    }
+
+    /**
+     * NPS contribution (web NpsContributionForm): a purchase with
+     * units in the chosen NPS account. The scheme instrument is
+     * reused by scheme code (stored as symbol) so repeat
+     * contributions land in the same scheme, never a duplicate.
+     * Employee/employer/voluntary shares are validated by the form
+     * (sum-to-total) but have no ledger field yet — only the total
+     * is recorded; that gap is stated in the form, not hidden.
+     */
+    fun recordNpsContribution(
+        accountId: UUID,
+        schemeCode: String,
+        manager: String,
+        assetClass: String?,
+        tier: String,
+        schemeName: String?,
+        date: LocalDate,
+        units: BigDecimal,
+        nav: BigDecimal,
+        total: BigDecimal,
+    ): Boolean {
+        val current = data.value
+        val account = current.accountsById[accountId] ?: return false
+        if (units.signum() <= 0 || nav.signum() <= 0 || total.signum() <= 0) {
+            return false
+        }
+        val (details, error) = InstrumentDepth.validateNps(
+            schemeCode, manager, assetClass, tier,
+        )
+        if (details == null || error != null) return false
+        val instrument = current.instruments.firstOrNull {
+            it.assetClass == AssetClass.NPS &&
+                it.symbol?.equals(details.schemeCode, ignoreCase = true) == true
+        } ?: Instrument(
+            assetClass = AssetClass.NPS,
+            name = schemeName?.trim()?.ifBlank { null }
+                ?: details.defaultName(),
+            symbol = details.schemeCode,
+        )
+        safeLaunch {
+            source.ensureReferenceData(
+                people = emptyList(),
+                accounts = emptyList(),
+                instruments = listOf(instrument),
+            )
+            source.appendEvents(
+                listOf(
+                    Buy(
+                        meta = EventMeta(
+                            accountId = account.id,
+                            instrumentId = instrument.id,
+                            personId = account.personId,
+                            businessDate = date,
+                            source = EventSource.MANUAL,
+                            dedupKey = "nps-contribution:${UUID.randomUUID()}",
+                        ),
+                        quantity = units,
+                        pricePerUnit = nav,
+                        totalCost = Money(total),
+                    ),
+                ),
+            )
+            source.upsertManualPrice(instrument.id, nav, date)
+            if (current.isSample) preferences.setIsSample(false)
+            preferences.setOnboarded(onboarded = true, isSample = false)
+            refreshPricesAfterLedgerChange()
+        }
+        return true
+    }
+
+    /** Open FIFO lots for one account+instrument, oldest first. */
+    private fun npsOpenLots(accountId: UUID, instrumentId: UUID): List<Lot> {
+        val current = data.value
+        val projection = HoldingsProjector.project(
+            current.events,
+            asOf = effectiveAsOf(current.isSample),
+            scope = PanScope.Family,
+            context = current.projectionContext(),
+        )
+        return projection.holdings
+            .filter {
+                it.key.accountId == accountId &&
+                    it.key.instrumentId == instrumentId
+            }
+            .flatMap { it.lots }
+            .filter { it.quantityRemaining.signum() > 0 }
+    }
+
+    /**
+     * NPS scheme change (web NpsSchemeChangeForm): units leave one
+     * scheme and arrive in another, cost and purchase dates carried
+     * through per FIFO lot slice, never a taxable sale. Encoded as
+     * TransferOut + per-slice TransferIn (the ledger has no NPS
+     * scheme-change event type yet); a consequence is that returns
+     * treat the transfer-out as unvalued, so the scheme is left out
+     * of XIRR until a core event type lands — stated in the form.
+     * Returns false when [unitsOut] exceeds held units and
+     * [confirmShortfall] is false (the form then offers Record
+     * anyway); confirmed excess arrives with unknown cost/date.
+     */
+    fun recordNpsSchemeChange(
+        fromAccountId: UUID,
+        fromInstrumentId: UUID,
+        toAccountId: UUID,
+        toSchemeCode: String,
+        toManager: String,
+        toAssetClass: String?,
+        toTier: String,
+        toSchemeName: String?,
+        date: LocalDate,
+        unitsOut: BigDecimal,
+        unitsIn: BigDecimal,
+        confirmShortfall: Boolean,
+    ): Boolean {
+        val current = data.value
+        val fromAccount = current.accountsById[fromAccountId] ?: return false
+        val toAccount = current.accountsById[toAccountId] ?: return false
+        if (unitsOut.signum() <= 0 || unitsIn.signum() <= 0) return false
+        val (details, error) = InstrumentDepth.validateNps(
+            toSchemeCode, toManager, toAssetClass, toTier,
+        )
+        if (details == null || error != null) return false
+        val lots = npsOpenLots(fromAccountId, fromInstrumentId)
+        val held = lots.fold(BigDecimal.ZERO) { acc, lot ->
+            acc + lot.quantityRemaining
+        }
+        if (unitsOut > held && !confirmShortfall) return false
+        val toInstrument = current.instruments.firstOrNull {
+            it.assetClass == AssetClass.NPS &&
+                it.symbol?.equals(details.schemeCode, ignoreCase = true) == true
+        } ?: Instrument(
+            assetClass = AssetClass.NPS,
+            name = toSchemeName?.trim()?.ifBlank { null }
+                ?: details.defaultName(),
+            symbol = details.schemeCode,
+        )
+        if (toInstrument.id == fromInstrumentId &&
+            toAccountId == fromAccountId
+        ) {
+            return false
+        }
+        val group = UUID.randomUUID()
+        val ratio = unitsIn.divide(unitsOut, 12, java.math.RoundingMode.HALF_UP)
+        val events = mutableListOf<LedgerEvent>(
+            TransferOut(
+                meta = EventMeta(
+                    accountId = fromAccount.id,
+                    instrumentId = fromInstrumentId,
+                    personId = fromAccount.personId,
+                    businessDate = date,
+                    source = EventSource.MANUAL,
+                    dedupKey = "nps-scheme-change:$group:out",
+                ),
+                quantity = unitsOut,
+                toAccountId = toAccount.id,
+            ),
+        )
+        var remaining = unitsOut
+        var arrived = BigDecimal.ZERO
+        for (lot in lots) {
+            if (remaining.signum() <= 0) break
+            val take = minOf(lot.quantityRemaining, remaining)
+            remaining -= take
+            val sliceIn = take.multiply(ratio)
+                .setScale(6, java.math.RoundingMode.HALF_UP)
+            if (sliceIn.signum() <= 0) continue
+            arrived += sliceIn
+            val sliceCost = lot.totalCostRemaining?.let { lotCost ->
+                if (take.compareTo(lot.quantityRemaining) == 0) {
+                    lotCost
+                } else {
+                    lotCost.multiply(take).divide(
+                        lot.quantityRemaining, 2,
+                        java.math.RoundingMode.HALF_UP,
+                    )
+                }
+            }
+            events += TransferIn(
+                meta = EventMeta(
+                    accountId = toAccount.id,
+                    instrumentId = toInstrument.id,
+                    personId = toAccount.personId,
+                    businessDate = date,
+                    source = EventSource.MANUAL,
+                    dedupKey = "nps-scheme-change:$group:in:${lot.sourceEventId}",
+                    quality = if (sliceCost == null || lot.acquiredDate == null) {
+                        DataQuality.partial(
+                            *listOfNotNull(
+                                QualityReason.UNKNOWN_COST.takeIf {
+                                    sliceCost == null
+                                },
+                                QualityReason.UNKNOWN_DATE.takeIf {
+                                    lot.acquiredDate == null
+                                },
+                            ).toTypedArray(),
+                        )
+                    } else {
+                        DataQuality.COMPLETE
+                    },
+                ),
+                quantity = sliceIn,
+                totalCost = sliceCost?.let { Money(it) },
+                acquiredDate = lot.acquiredDate,
+                fromAccountId = fromAccount.id,
+            )
+        }
+        // Confirmed shortfall / rounding remainder arrives honestly
+        // unknown rather than being dropped or guessed.
+        val remainder = unitsIn - arrived
+        if (remainder.signum() > 0) {
+            events += TransferIn(
+                meta = EventMeta(
+                    accountId = toAccount.id,
+                    instrumentId = toInstrument.id,
+                    personId = toAccount.personId,
+                    businessDate = date,
+                    source = EventSource.MANUAL,
+                    dedupKey = "nps-scheme-change:$group:in:remainder",
+                    quality = DataQuality.partial(
+                        QualityReason.UNKNOWN_COST,
+                        QualityReason.UNKNOWN_DATE,
+                    ),
+                ),
+                quantity = remainder,
+                totalCost = null,
+                acquiredDate = null,
+                fromAccountId = fromAccount.id,
+            )
+        }
+        safeLaunch {
+            source.ensureReferenceData(
+                people = emptyList(),
+                accounts = emptyList(),
+                instruments = listOf(toInstrument),
+            )
+            source.appendEvents(events)
+            refreshPricesAfterLedgerChange()
+        }
+        return true
+    }
+
+    /**
+     * NPS charge (web NpsChargeForm): units cancelled with no
+     * taxable sale, their cost kept on the remaining units. Encoded
+     * as TransferOut of the whole position + per-lot TransferIn of
+     * the surviving fraction at full lot cost/date (no core charge
+     * event type yet; same XIRR left-out consequence as scheme
+     * change, stated in the form). Returns false on shortfall
+     * unless [confirmShortfall].
+     */
+    fun recordNpsCharge(
+        accountId: UUID,
+        instrumentId: UUID,
+        date: LocalDate,
+        unitsCancelled: BigDecimal,
+        confirmShortfall: Boolean,
+    ): Boolean {
+        val current = data.value
+        val account = current.accountsById[accountId] ?: return false
+        if (unitsCancelled.signum() <= 0) return false
+        val lots = npsOpenLots(accountId, instrumentId)
+        val held = lots.fold(BigDecimal.ZERO) { acc, lot ->
+            acc + lot.quantityRemaining
+        }
+        if (held.signum() <= 0) return false
+        if (unitsCancelled > held && !confirmShortfall) return false
+        val group = UUID.randomUUID()
+        val surviving = (held - unitsCancelled).max(BigDecimal.ZERO)
+        val events = mutableListOf<LedgerEvent>(
+            TransferOut(
+                meta = EventMeta(
+                    accountId = account.id,
+                    instrumentId = instrumentId,
+                    personId = account.personId,
+                    businessDate = date,
+                    source = EventSource.MANUAL,
+                    dedupKey = "nps-charge:$group:out",
+                ),
+                quantity = held,
+                toAccountId = account.id,
+            ),
+        )
+        if (surviving.signum() > 0) {
+            val fraction = surviving.divide(
+                held, 12, java.math.RoundingMode.HALF_UP,
+            )
+            for (lot in lots) {
+                val slice = lot.quantityRemaining.multiply(fraction)
+                    .setScale(6, java.math.RoundingMode.HALF_UP)
+                if (slice.signum() <= 0) continue
+                events += TransferIn(
+                    meta = EventMeta(
+                        accountId = account.id,
+                        instrumentId = instrumentId,
+                        personId = account.personId,
+                        businessDate = date,
+                        source = EventSource.MANUAL,
+                        dedupKey = "nps-charge:$group:in:${lot.sourceEventId}",
+                        quality = lot.quality,
+                    ),
+                    quantity = slice,
+                    totalCost = lot.totalCostRemaining?.let { Money(it) },
+                    acquiredDate = lot.acquiredDate,
+                    fromAccountId = account.id,
+                )
+            }
+        }
+        safeLaunch {
+            source.appendEvents(events)
+            refreshPricesAfterLedgerChange()
+        }
+        return true
     }
 
     /** Dismissed offline alert keys, persisted in preferences. */
@@ -912,6 +1437,103 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * Freshness-threshold overrides from Settings → Sync &
+     * Backups. Quality statement sources, statement-due items
+     * and staleness alerts all read this one flow.
+     */
+    val freshnessThresholds: StateFlow<FreshnessThresholds> =
+        preferences.prefs
+            .map { FreshnessThresholds.decode(it.freshnessThresholds) }
+            .catchStartupError(::reportStartupError)
+            .stateIn(
+                viewModelScope, SharingStarted.Eagerly,
+                FreshnessThresholds.DEFAULTS,
+            )
+
+    fun setFreshnessThresholds(thresholds: FreshnessThresholds) {
+        safeLaunch {
+            preferences.setFreshnessThresholds(thresholds.encode())
+        }
+    }
+
+    /** Last Sync MF Holdings pipeline check, if ever run. */
+    val mfDisclosureCheck: StateFlow<MfDisclosureSync.CheckResult?> =
+        preferences.prefs
+            .map { prefs ->
+                val outcome = MfDisclosureSync.Outcome
+                    .fromCode(prefs.mfDisclosureCheckOutcome)
+                val at = prefs.mfDisclosureCheckedAt?.let {
+                    runCatching { java.time.Instant.parse(it) }
+                        .getOrNull()
+                }
+                if (outcome != null && at != null) {
+                    MfDisclosureSync.CheckResult(outcome, at)
+                } else {
+                    null
+                }
+            }
+            .catchStartupError(::reportStartupError)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * Run the Sync MF Holdings prerequisite check and persist
+     * its outcome (see MfDisclosureSync: sample → consent →
+     * disclosure source). Returns the result for immediate
+     * display; the flow above carries it across visits.
+     */
+    fun checkMfDisclosureSync(): MfDisclosureSync.CheckResult {
+        val result = MfDisclosureSync.check(
+            isSample = data.value.isSample,
+            consentState = privacy.value.feedConsent.state,
+        )
+        safeLaunch {
+            preferences.setMfDisclosureCheck(
+                result.checkedAt.toString(),
+                result.outcome.code,
+            )
+        }
+        return result
+    }
+
+    /**
+     * Persisted alert-rule settings (Inbox Alerts rules panel):
+     * enabled rules, per-rule severity and the rule-specific
+     * thresholds. Concentration % keeps its older separate pref.
+     */
+    val alertRuleSettings: StateFlow<AlertRuleSettings> = preferences.prefs
+        .map { AlertRuleSettings.decode(it.alertRuleSettings) }
+        .catchStartupError(::reportStartupError)
+        .stateIn(
+            viewModelScope, SharingStarted.Eagerly, AlertRuleSettings(),
+        )
+
+    /**
+     * Save alert-rule settings after validating against the same
+     * bounds the engine enforces. Returns the validation errors;
+     * empty means saved. An invalid config is never persisted, so
+     * evaluation can never silently go dark from a bad threshold.
+     */
+    fun setAlertRuleSettings(settings: AlertRuleSettings): List<String> {
+        val errors = Alerts.validateConfig(
+            settings.toConfig(concentrationLimitPct.value),
+        )
+        if (errors.isNotEmpty()) return errors
+        safeLaunch {
+            preferences.setAlertRuleSettings(settings.encode())
+        }
+        return emptyList()
+    }
+
+    fun reopenAlert(key: String) {
+        safeLaunch {
+            preferences.setDismissedAlertKeys(
+                dismissedAlertKeys.value - key,
+            )
+            preferences.setSnoozedAlerts(snoozedAlerts.value - key)
+        }
+    }
+
+    /**
      * Append a manual bonus/split to an existing holding. The ratio is
      * validated again here (the form validates too): parts are whole
      * numbers, a split is never 1:1, the effective date is required so
@@ -933,20 +1555,31 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         if (kind == CorporateActionKind.SPLIT && ratioNumerator == ratioDenominator) {
             return false
         }
-        val meta = EventMeta(
-            accountId = row.accountId,
-            instrumentId = row.instrumentId,
-            personId = row.personId,
-            businessDate = date,
-            source = EventSource.MANUAL,
-            dedupKey = "manual:${UUID.randomUUID()}",
-            quality = DataQuality.COMPLETE,
-        )
-        val event: LedgerEvent = when (kind) {
-            CorporateActionKind.BONUS -> Bonus(meta, ratioNumerator, ratioDenominator)
-            CorporateActionKind.SPLIT -> Split(meta, ratioNumerator, ratioDenominator)
-        }
-        safeLaunch { source.appendEvents(listOf(event)) }
+        // Instrument-wide: one event per account holding the
+        // instrument (projection corporate actions stay
+        // account-scoped, so a single event on the merged row's
+        // first account scaled only that account's lots). Price
+        // adjustment dedups these copies by kind/ratio/date.
+        val events = MergedRowActions
+            .corporateActionRows(row, currentAccountRows())
+            .map { part ->
+                val meta = EventMeta(
+                    accountId = part.accountId,
+                    instrumentId = row.instrumentId,
+                    personId = part.personId ?: row.personId,
+                    businessDate = date,
+                    source = EventSource.MANUAL,
+                    dedupKey = "manual:${UUID.randomUUID()}",
+                    quality = DataQuality.COMPLETE,
+                )
+                when (kind) {
+                    CorporateActionKind.BONUS ->
+                        Bonus(meta, ratioNumerator, ratioDenominator)
+                    CorporateActionKind.SPLIT ->
+                        Split(meta, ratioNumerator, ratioDenominator)
+                }
+            }
+        safeLaunch { source.appendEvents(events) }
         return true
     }
 
@@ -1064,9 +1697,20 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             // silent double-count.
             val reversalResult = source.appendEvents(listOf(reversal)).firstOrNull()
             if (reversalResult is com.homefolio.ledger.AppendResult.Appended) {
+                // The correction stays in the original event's
+                // account/person, not the merged row's first account.
                 source.appendEvents(
-                    listOf(manualEvent(row, type, quantity, amount, date)),
+                    listOf(
+                        manualEvent(
+                            row.copy(
+                                accountId = original.meta.accountId,
+                                personId = original.meta.personId,
+                            ),
+                            type, quantity, amount, date,
+                        ),
+                    ),
                 )
+                refreshPricesAfterLedgerChange()
             }
         }
         return true
@@ -1097,13 +1741,14 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * Turning a feed on is the consent moment — for that feed only.
-     * Granting via one switch must not silently enable every
-     * default-on source: from NOT_ASKED/DENIED the grant writes an
-     * explicit toggle for every source (this one on, the rest off) in
-     * the same ordered operation as the consent state. The "Allow
-     * price feeds" button is the only path that grants the defaults.
-     * Turning one off never revokes consent for the others. Switches
+     * Turning a feed on is the consent moment. From NOT_ASKED/DENIED
+     * the grant enables the named source AND every source default
+     * (bulk files + per-holding mfapi/Yahoo fallback; NPS stays off)
+     * in the same ordered operation as the consent state — the old
+     * behaviour wrote every other source off, trapping the user with
+     * e.g. AMFI on and NSE/BSE/mfapi/Yahoo silently disabled forever.
+     * Turning one off never revokes consent for the others, and any
+     * source can be switched off again after the grant. Switches
      * display `canFetch`, so nothing looks "on" before consent exists.
      */
     fun setFeedEnabled(feed: FeedSource, enabled: Boolean) {
@@ -1125,10 +1770,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         if (turningOn &&
             privacy.value.feedConsent.state != ConsentState.GRANTED
         ) {
-            // Single-switch grant: only the named sources come on.
-            val explicit = FeedSource.entries.associateWith { source ->
-                toggles[source] ?: false
-            }
+            // Single-switch grant: named sources on, defaults for the
+            // rest (explicit pre-grant toggles preserved).
+            val explicit = privacy.value.feedConsent
+                .grantEnabling(java.time.Instant.now(), toggles)
+                .toggles
             privacyRepository.grantFeedConsentWithToggles(explicit)
         } else {
             privacyRepository.setFeedSourcesEnabled(toggles)
@@ -1146,6 +1792,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         // leave a running pass fetching/writing under the old consent.
         // (The refresher also re-reads consent before each source and
         // before writing, covering the background worker.)
+        priceRefreshQueue.clear()
         priceRefreshJob?.cancel()
         privacyRepository.revokeFeedConsent()
         PriceRefreshWorker.cancel(getApplication())
@@ -1156,38 +1803,179 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     data class PriceRefreshUi(
         val running: Boolean = false,
         val message: String? = null,
+        /** Last completed pass this session, for Data Health. */
+        val lastResult: PriceRefreshResult? = null,
     )
 
-    private val _priceRefresh = MutableStateFlow(PriceRefreshUi())
-    val priceRefresh: StateFlow<PriceRefreshUi> = _priceRefresh.asStateFlow()
 
     /**
      * Manual refresh. Consent gate lives in the refresher/gateway: with
      * no consent this makes zero network requests and says so. Bulk
-     * files by default; per-scheme lookups only if explicitly enabled.
+     * files first; per-holding lookups only for holdings bulk missed.
      */
     private var priceRefreshJob: kotlinx.coroutines.Job? = null
+    // Exactly one queued rerun while a pass is running (Chavanni
+    // immediate.py _pending): a refresh requested mid-pass — import
+    // commit, manual tap — is never dropped, and never queues more
+    // than one extra pass however many requests arrive.
+    private val priceRefreshQueue =
+        com.homefolio.app.data.feeds.PriceRefreshQueue()
 
-    fun refreshPrices() {
-        if (_priceRefresh.value.running) return
-        _priceRefresh.value = PriceRefreshUi(running = true)
+    fun refreshPrices(
+        importTriggered: Boolean = false,
+        dedupKey: String? = null,
+    ) {
+        if (_priceRefresh.value.running) {
+            // Queue exactly one rerun; grant + app-open asking for
+            // the same first pass (same dedup key) queue nothing.
+            priceRefreshQueue.requestWhileRunning(
+                importTriggered, dedupKey,
+            )
+            return
+        }
+        _priceRefresh.value = _priceRefresh.value.copy(
+            running = true, message = null,
+        )
         priceRefreshJob = viewModelScope.launch {
-            val result: PriceRefreshResult = try {
-                PriceRefreshRunner.run(database)
+            var nextImportTriggered = importTriggered
+            var nextDedupKey = dedupKey
+            try {
+                while (true) {
+                    priceRefreshQueue.activeDedupKey = nextDedupKey
+                    val result: PriceRefreshResult = try {
+                        // Bulk-file parse + projection + network:
+                        // never on Main (after-Add freeze/ANR).
+                        withContext(Dispatchers.IO) {
+                            PriceRefreshRunner.run(
+                                database,
+                                importTriggered = nextImportTriggered,
+                            )
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        PriceRefreshResult(
+                            message = "Price refresh failed. " +
+                                "Showing last known prices.",
+                        )
+                    }
+                    val queued = priceRefreshQueue.takePending()
+                    if (queued == null) {
+                        _priceRefresh.value = PriceRefreshUi(
+                            running = false,
+                            message = result.message,
+                            lastResult = result,
+                        )
+                        break
+                    }
+                    // Queued rerun: stay "running", publish the
+                    // finished pass, then run exactly one more.
+                    nextImportTriggered = queued.first
+                    nextDedupKey = queued.second
+                    _priceRefresh.value = PriceRefreshUi(
+                        running = true,
+                        message = result.message,
+                        lastResult = result,
+                    )
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
+                priceRefreshQueue.clear()
                 _priceRefresh.value = PriceRefreshUi(running = false)
                 throw e
-            } catch (e: Exception) {
-                PriceRefreshResult(
-                    message = "Price refresh failed. Showing last known prices.",
-                )
+            } finally {
+                priceRefreshQueue.activeDedupKey = null
             }
-            _priceRefresh.value = PriceRefreshUi(running = false, message = result.message)
         }
     }
 
+    /**
+     * App-open stale check, once per process on real held data:
+     * refresh when ANY held instrument's price is more than one
+     * trading day old or missing (a global latest-price max hid
+     * unpriced holdings behind fresh ones). Sample data, empty
+     * portfolios and no-consent do NOT consume the check, so real
+     * data arriving later in the process still gets it.
+     */
+    private var appOpenPriceCheckInFlight = false
+
+    private fun maybeAppOpenPriceRefresh(current: PortfolioData) {
+        if (appOpenPriceCheckDone || appOpenPriceCheckInFlight ||
+            current.isSample
+        ) {
+            return
+        }
+        if (privacyRepository.state.value.feedConsent.state !=
+            ConsentState.GRANTED
+        ) {
+            return
+        }
+        // FIFO projection over the whole ledger is CPU work;
+        // this ran on Main on every data emission until the
+        // check was consumed (after every large Add).
+        appOpenPriceCheckInFlight = true
+        viewModelScope.launch {
+            try {
+                val heldIds = withContext(Dispatchers.Default) {
+                    runCatching {
+                        HoldingsProjector.project(current.events).holdings
+                            .filter { it.quantity.signum() > 0 }
+                            .map { it.key.instrumentId }
+                            .toSet()
+                    }.getOrElse {
+                        current.events.map { it.meta.instrumentId }.toSet()
+                    }
+                }
+                if (heldIds.isEmpty()) return@launch
+                appOpenPriceCheckDone = true
+                val heldLatest = heldIds.map { current.prices[it]?.asOfDate }
+                if (isAnyHeldPriceStaleForAppOpen(
+                        heldLatest,
+                        LocalDate.now(
+                            com.homefolio.app.data.feeds.PriceRefresher.IST,
+                        ),
+                    )
+                ) {
+                    refreshPrices(dedupKey = GRANT_OR_APP_OPEN_DEDUP_KEY)
+                }
+            } finally {
+                appOpenPriceCheckInFlight = false
+            }
+        }
+    }
+
+    /**
+     * Chavanni immediate.py parity: after an import commit or a manual
+     * add/edit, fetch prices at once instead of leaving new holdings
+     * unpriced until a manual Refresh. With consent granted this
+     * launches [refreshPrices]; without it, no network happens and
+     * the prompt is surfaced (committed-import state / refresh
+     * message) so the user can allow feeds in one tap.
+     */
+    private fun refreshPricesAfterLedgerChange() {
+        if (privacy.value.feedConsent.state == ConsentState.GRANTED) {
+            refreshPrices(importTriggered = true)
+        } else if (!_priceRefresh.value.running) {
+            _priceRefresh.value = _priceRefresh.value.copy(
+                running = false,
+                message = "Saved. Allow price feeds in Privacy centre " +
+                    "to fetch prices for your holdings.",
+            )
+        }
+    }
+
+    /**
+     * Committed-import Allow: the user accepted the consent
+     * disclosure on the committed screen. Clear the prompt flag
+     * first so it cannot reappear, then grant + refresh exactly
+     * like Summary's Allow.
+     */
+    fun allowPriceFeedsAfterImport() {
+        _importState.update { it.copy(priceRefreshConsentNeeded = false) }
+        grantConsentAndRefresh(importTriggered = true)
+    }
+
     /** Grant consent, wait for the Room write to land, then refresh. */
-    fun grantConsentAndRefresh() {
+    fun grantConsentAndRefresh(importTriggered: Boolean = false) {
         grantFeedConsent()
         viewModelScope.launch {
             withTimeoutOrNull(3_000) {
@@ -1195,7 +1983,13 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     it.feedConsent.state == ConsentState.GRANTED
                 }
             }
-            refreshPrices()
+            // Same dedup key as the app-open check the consent
+            // emission triggers: whichever asks first runs the pass,
+            // the other is covered and queues nothing.
+            refreshPrices(
+                importTriggered = importTriggered,
+                dedupKey = GRANT_OR_APP_OPEN_DEDUP_KEY,
+            )
         }
     }
 
@@ -1238,7 +2032,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     ) {
         viewModelScope.launch {
             val deleted = try {
-                privacyRepository.executeDelete(plan, typedConfirmation)
+                // Wipe + keystore/file deletes + cache clear:
+                // IO, never Main (large-ledger delete freeze).
+                withContext(Dispatchers.IO) {
+                    privacyRepository.executeDelete(plan, typedConfirmation)
+                }
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -1261,6 +2059,78 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     fun backupStore(): RoomBackupStore =
         RoomBackupStore(database, preferences, taxOverrideStore, getApplication())
 
+    /** Chavanni DB/backup copy importer, built on demand. */
+    fun chavanniCopyImporter(): ChavanniCopyImporter =
+        ChavanniCopyImporter(database, getApplication())
+
+    /**
+     * The ONE bulk-download controller for the app, lazily built
+     * and owned here — never `remember`ed in the Settings tab,
+     * where leaving the tab orphaned a running download and
+     * returning minted a second controller (second mutex, same
+     * temp file). Lazy, so nothing runs during construction.
+     */
+    val bulkDownloadController: BulkDownloadController by lazy {
+        BulkDownloadControllerImpl(
+            db = database,
+            cacheDir = getApplication<Application>().cacheDir,
+            scope = viewModelScope,
+            isUnmetered = { isUnmeteredConnection(getApplication()) },
+            onSyncComplete = { refreshBulkReferenceData() },
+        )
+    }
+
+    /**
+     * Stored MF disclosures + instrument sector/caps as flows:
+     * refreshed after a bulk sync lands, after a Chavanni copy,
+     * and on look-through/summary entry, so an open screen never
+     * shows pre-sync look-through.
+     */
+    private val _mfDisclosures =
+        MutableStateFlow<Map<String, List<MfDisclosureRow>>>(emptyMap())
+    val mfDisclosures: StateFlow<Map<String, List<MfDisclosureRow>>> =
+        _mfDisclosures.asStateFlow()
+    private val _sectorCaps = MutableStateFlow<
+        Map<java.util.UUID, Pair<String?, String?>>
+    >(emptyMap())
+    val sectorCaps: StateFlow<
+        Map<java.util.UUID, Pair<String?, String?>>
+    > = _sectorCaps.asStateFlow()
+
+    fun refreshBulkReferenceData() {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    BulkSyncRunner.loadDisclosures(database) to
+                        BulkSyncRunner.loadSectorCaps(database)
+                }
+            }.onSuccess { (disclosures, caps) ->
+                _mfDisclosures.value = disclosures
+                _sectorCaps.value = caps
+            }
+        }
+    }
+
+    suspend fun loadMfDisclosures(): Map<String, List<MfDisclosureRow>> =
+        BulkSyncRunner.loadDisclosures(database).also {
+            _mfDisclosures.value = it
+        }
+
+    suspend fun loadSectorCaps(): Map<java.util.UUID, Pair<String?, String?>> =
+        BulkSyncRunner.loadSectorCaps(database).also {
+            _sectorCaps.value = it
+        }
+
+    /** After a Chavanni copy lands: real data, onboarding done. */
+    fun markCopiedFromChavanni() {
+        refreshBulkReferenceData()
+        safeLaunch {
+            preferences.setOnboarded(onboarded = true, isSample = false)
+            _scope.value = PanScope.Family
+            preferences.setScopeId(FAMILY_SCOPE_ID)
+        }
+    }
+
     // ------------------------------------------------------------- tax
 
     fun currentFinancialYear(data: PortfolioData = this.data.value): FiscalYear =
@@ -1278,7 +2148,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         data.events
             .filter {
                 it !is Reversal && it.id !in reversedIds &&
-                    (it is Sell || it is Dividend || it is Interest)
+                    (it is Sell || it is Dividend ||
+                        it is DividendReinvest || it is Interest)
             }
             .mapNotNull { it.meta.businessDate }
             .forEach { date ->
@@ -1343,21 +2214,238 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * Save Quality instrument-question answers in one batch
+     * (Chavanni Save answers): fund tax classes as tax
+     * overrides (other override fields preserved), instrument
+     * kinds as asset-class updates. [onResult] reports success
+     * or the failure message; nothing is half-claimed — a
+     * failure mid-batch leaves earlier answers saved and says
+     * so via the count in the message.
+     */
+    fun answerInstrumentQuestions(
+        taxAnswers: Map<Instrument, InstrumentQuestions.TaxClassAnswer>,
+        kindAnswers: Map<Instrument, InstrumentQuestions.KindAnswer>,
+        onResult: (Boolean, String) -> Unit,
+    ) {
+        if (taxAnswers.isEmpty() && kindAnswers.isEmpty()) {
+            onResult(false, "No answers selected.")
+            return
+        }
+        safeLaunch {
+            var saved = 0
+            try {
+                for ((instrument, answer) in taxAnswers) {
+                    val key = TaxOverride.keyFor(instrument)
+                    val existing = _taxOverrides.value[key]
+                    taxOverrideStore.save(
+                        (existing ?: TaxOverride(key = key)).copy(
+                            taxAssetClass = answer.taxAssetClass,
+                        ),
+                    )
+                    saved++
+                }
+                for ((instrument, answer) in kindAnswers) {
+                    val entity = database.instrumentDao()
+                        .getById(instrument.id)
+                        ?: error("Instrument no longer exists")
+                    // Only an unknown kind is answerable; a kind
+                    // set since the question was shown wins.
+                    if (entity.assetClass == AssetClass.OTHER) {
+                        database.instrumentDao().update(
+                            entity.copy(
+                                assetClass = answer.assetClass,
+                                updatedAt = java.time.Instant.now(),
+                            ),
+                        )
+                    }
+                    saved++
+                }
+                onResult(
+                    true,
+                    "Saved $saved " +
+                        if (saved == 1) "answer." else "answers.",
+                )
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) {
+                    throw error
+                }
+                onResult(
+                    false,
+                    "Could not save the answers" +
+                        if (saved > 0) {
+                            " ($saved saved before the failure)."
+                        } else {
+                            "."
+                        },
+                )
+            }
+        }
+    }
+
+    /**
+     * Link a no-ISIN instrument into the instrument carrying
+     * its ISIN (Quality ISIN-link confirm; Chavanni
+     * ISIN_CHANGE). The ledger is append-only, so each live
+     * entry of the source is reversed and recreated under the
+     * target with the same date, quantity and cost — the
+     * account-reassign pattern — in one transaction per entry
+     * with deterministic copy ids, so a retry is a duplicate
+     * no-op. History stays visible as reversal + recreated
+     * entry; the source instrument row remains with no live
+     * entries. A tax override on the source carries to the
+     * target when the target has none.
+     */
+    fun linkInstruments(
+        sourceInstrumentId: UUID,
+        targetInstrumentId: UUID,
+        onResult: (Boolean, String) -> Unit,
+    ) {
+        if (sourceInstrumentId == targetInstrumentId) {
+            onResult(false, "Could not link the ISINs.")
+            return
+        }
+        safeLaunch {
+            try {
+                val current = awaitCurrent()
+                val sourceInstrument =
+                    current.instrumentsById[sourceInstrumentId]
+                val targetInstrument =
+                    current.instrumentsById[targetInstrumentId]
+                if (sourceInstrument == null ||
+                    targetInstrument == null ||
+                    !sourceInstrument.isin.isNullOrBlank() ||
+                    targetInstrument.isin.isNullOrBlank()
+                ) {
+                    onResult(false, "Could not link the ISINs.")
+                    return@safeLaunch
+                }
+                val reversedIds = current.events
+                    .filterIsInstance<Reversal>()
+                    .map { it.reversesEventId }.toSet()
+                val toMove = current.events.filter { event ->
+                    event !is Reversal && event.id !in reversedIds &&
+                        event.meta.instrumentId == sourceInstrumentId
+                }
+                if (toMove.isEmpty()) {
+                    onResult(false, "Could not link the ISINs.")
+                    return@safeLaunch
+                }
+                for (event in toMove) {
+                    val reversal = Reversal(
+                        meta = EventMeta(
+                            accountId = event.meta.accountId,
+                            instrumentId = event.meta.instrumentId,
+                            personId = event.meta.personId,
+                            businessDate = asOf,
+                            source = EventSource.MANUAL,
+                            dedupKey = "isin-link-reversal:${event.id}",
+                        ),
+                        reversesEventId = event.id,
+                        reason = "Linked to ${targetInstrument.name} " +
+                            "(${targetInstrument.isin}) from Quality",
+                    )
+                    val copyMeta = event.meta.copy(
+                        id = UUID.nameUUIDFromBytes(
+                            "isin-link:${event.id}:$targetInstrumentId"
+                                .toByteArray(Charsets.UTF_8),
+                        ),
+                        instrumentId = targetInstrumentId,
+                        dedupKey = event.meta.dedupKey?.let {
+                            "$it:isin-link:${event.id}"
+                        } ?: "isin-link:${event.id}",
+                    )
+                    val copy = when (event) {
+                        is Buy -> event.copy(meta = copyMeta)
+                        is Sell -> event.copy(meta = copyMeta)
+                        is OpeningLot -> event.copy(meta = copyMeta)
+                        is com.homefolio.model.DividendReinvest ->
+                            event.copy(meta = copyMeta)
+                        is Dividend -> event.copy(meta = copyMeta)
+                        is Interest -> event.copy(meta = copyMeta)
+                        is Fee -> event.copy(meta = copyMeta)
+                        is Bonus -> event.copy(meta = copyMeta)
+                        is Split -> event.copy(meta = copyMeta)
+                        is TransferIn -> event.copy(meta = copyMeta)
+                        is TransferOut -> event.copy(meta = copyMeta)
+                        is Reversal -> event.copy(meta = copyMeta)
+                    }
+                    source.appendEvents(listOf(reversal, copy))
+                }
+                // Carry the source tax override when the target
+                // has no class of its own, so linking does not
+                // silently drop a confirmed fund tax class.
+                val sourceOverride = _taxOverrides.value[
+                    TaxOverride.keyFor(sourceInstrument),
+                ]
+                val targetKey = TaxOverride.keyFor(targetInstrument)
+                if (sourceOverride != null &&
+                    _taxOverrides.value[targetKey]?.taxAssetClass == null
+                ) {
+                    taxOverrideStore.save(
+                        sourceOverride.copy(key = targetKey),
+                    )
+                }
+                refreshPricesAfterLedgerChange()
+                onResult(
+                    true,
+                    "Linked ${sourceInstrument.name} to " +
+                        "${targetInstrument.name} " +
+                        "(${targetInstrument.isin}). Its entries now " +
+                        "read as one holding.",
+                )
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) {
+                    throw error
+                }
+                onResult(false, "Could not link the ISINs.")
+            }
+        }
+    }
+
+    /**
      * Tax is always per PAN: Family scope computes one estimate per person
      * and the UI sums realised gains but keeps 112A headroom per person.
+     */
+    /**
+     * Every projection in this holder passes
+     * [PortfolioData.projectionContext] — the same instrument
+     * sets and account owners as the snapshot builder — so tax,
+     * closed positions and holding detail replay exactly the
+     * projection Holdings shows (same-day trades speculative
+     * everywhere, disposals pooling the same way).
      */
     fun taxState(data: PortfolioData, scope: PanScope, fy: FiscalYear): TaxUiState {
         val effectiveDate = effectiveAsOf(data.isSample)
         val currentFy = FiscalYear.of(effectiveDate)
+        val context = data.projectionContext()
         val people = when (scope) {
             PanScope.Family -> data.people
             is PanScope.PersonScope -> data.people.filter { it.id == scope.personId }
         }
-        val perPerson = people.map { person ->
-            val personScope = PanScope.PersonScope(person.id)
-            val projection = HoldingsProjector.project(
-                data.events, asOf = effectiveDate, scope = personScope,
-            )
+
+        fun buildPersonTax(
+            personId: UUID,
+            personName: String,
+            maskedIdentifier: String?,
+            realizedGains: List<com.homefolio.ledger.RealizedGain>,
+            speculativeAll: List<com.homefolio.ledger.SpeculativeMatch>,
+            appliedEvents: List<LedgerEvent>,
+            harvestingProjection: com.homefolio.ledger.ProjectionResult?,
+            isUnattributed: Boolean,
+        ): PersonTaxState {
+            // Same-day speculative result for this FY: slab income
+            // (profit) or speculation loss (carry-forward). Null
+            // when a match's amount is unknown — never zero-filled,
+            // and the estimator then leaves carry-forward unknown.
+            val speculativeMatches = speculativeAll.filter { it.tradeDate in fy }
+            val speculativeNetGain = if (
+                speculativeMatches.any { it.gain == null }
+            ) {
+                null
+            } else {
+                speculativeMatches.mapNotNull { it.gain }
+                    .fold(BigDecimal.ZERO, BigDecimal::add)
+            }
             val overrides = _taxOverrides.value
             val info: (UUID) -> TaxInstrumentInfo? = { instrumentId ->
                 data.instrumentsById[instrumentId]?.let { instrument ->
@@ -1368,21 +2456,321 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     )
                 }
             }
-            val mapped = LedgerTaxMapper.mapRealizedGains(projection.realizedGains, info)
-            val estimate = TaxEstimator.estimate(
-                mapped.lots, fy,
+            val mapped = LedgerTaxMapper.mapRealizedGains(realizedGains, info)
+            // Bonus stripping (s.94(8)) wiring: the pure evaluator in
+            // core:tax was previously uncalled, so a stripped loss
+            // still offset other gains here. Sales are replayed in
+            // date order (all years, so an earlier stripped loss
+            // still raises the cost of bonus units sold this FY):
+            // an ignored loss raises the original lot's cost to its
+            // proceeds (gain nil) and is spread over the bonus lots
+            // still held, raising their cost when they are later
+            // sold or harvested. Bonus lots held at the sale are
+            // reconstructed as units still open today plus bonus
+            // units sold after that sale — the ledger has no
+            // point-in-time lot snapshot, so a bonus lot fully sold
+            // before today and never recorded as a bonus consumption
+            // cannot be seen; that case stays unadjusted rather
+            // than guessed. Record date is the Bonus event date
+            // (ex-date fallback, said on the note).
+            val bonusNotes = mutableListOf<BonusStrippingNote>()
+            val bonusUnknownWarnings = mutableListOf<String>()
+            val bonusAllocationByLot = mutableMapOf<String, BigDecimal>()
+            val adjustedLots = mapped.lots.toMutableList()
+            fun adjustLotCost(lotId: String, add: BigDecimal) {
+                val idx = adjustedLots.indexOfFirst { it.id == lotId }
+                if (idx < 0 || add.signum() == 0) return
+                val lot = adjustedLots[idx]
+                val cost = lot.costTotal ?: return
+                adjustedLots[idx] = lot.copy(costTotal = cost + add)
+            }
+            run {
+                val reversedIds = data.events
+                    .filterIsInstance<Reversal>()
+                    .map { it.reversesEventId }.toSet()
+                fun effectivePerson(event: LedgerEvent): UUID? =
+                    data.accountsById[event.meta.accountId]?.personId
+                        ?: event.meta.personId
+                val bonusEvents = data.events.filterIsInstance<Bonus>()
+                    .filter { event ->
+                        event.id !in reversedIds &&
+                            event.meta.businessDate != null &&
+                            if (isUnattributed) {
+                                effectivePerson(event) == null
+                            } else {
+                                effectivePerson(event) == personId
+                            }
+                    }
+                if (bonusEvents.isNotEmpty()) {
+                    val openBonusLots = harvestingProjection?.holdings
+                        .orEmpty().flatMap { it.lots }
+                        .filter { it.isBonusLot }
+                    // Every bonus consumption ever, for held-at-sale
+                    // reconstruction and total-lot quantities.
+                    val bonusSales = realizedGains.flatMap { gain ->
+                        gain.consumptions.filter { it.isBonusLot }
+                            .map { gain to it }
+                    }
+                    fun bonusLotTotalQty(lotId: String): BigDecimal {
+                        val remaining = openBonusLots
+                            .filter { it.sourceEventId.toString() == lotId }
+                            .fold(BigDecimal.ZERO) { a, l ->
+                                a + l.quantityRemaining
+                            }
+                        val sold = bonusSales
+                            .filter {
+                                it.second.lotSourceEventId?.toString() == lotId
+                            }
+                            .fold(BigDecimal.ZERO) { a, c ->
+                                a + c.second.quantity
+                            }
+                        return remaining + sold
+                    }
+                    val salesChronological = realizedGains
+                        .filter { it.businessDate != null }
+                        .sortedBy { it.businessDate }
+                    for (gain in salesChronological) {
+                        val saleDate = gain.businessDate ?: continue
+                        gain.consumptions.forEachIndexed { index, cons ->
+                            val lotId = "${gain.sellEventId}:$index:" +
+                                (cons.lotSourceEventId?.toString()
+                                    ?: "unknown-lot")
+                            if (cons.isBonusLot) {
+                                // Bonus units sold: cost carries the
+                                // stripped loss allocated to this lot,
+                                // pro-rata to the quantity sold.
+                                val sourceId = cons.lotSourceEventId
+                                    ?.toString() ?: return@forEachIndexed
+                                val allocated =
+                                    bonusAllocationByLot[sourceId]
+                                        ?: return@forEachIndexed
+                                val totalQty = bonusLotTotalQty(sourceId)
+                                if (totalQty.signum() > 0) {
+                                    adjustLotCost(
+                                        lotId,
+                                        (allocated * cons.quantity)
+                                            .divide(
+                                                totalQty, 2,
+                                                RoundingMode.HALF_UP,
+                                            ),
+                                    )
+                                }
+                                return@forEachIndexed
+                            }
+                            val instrument = data.instrumentsById[
+                                gain.key.instrumentId,
+                            ]
+                            for (bonus in bonusEvents.filter {
+                                it.meta.instrumentId ==
+                                    gain.key.instrumentId
+                            }) {
+                                val recordDate =
+                                    bonus.meta.businessDate ?: continue
+                                if (!saleDate.isAfter(recordDate) ||
+                                    saleDate.isAfter(
+                                        recordDate.plusMonths(9),
+                                    )
+                                ) {
+                                    continue
+                                }
+                                // Bonus lots from this action still
+                                // held at the sale: open today plus
+                                // sold after the sale.
+                                val heldByLot = linkedMapOf<
+                                    String, BonusLotHeld,
+                                    >()
+                                for (lot in openBonusLots.filter {
+                                    it.key.instrumentId ==
+                                        gain.key.instrumentId &&
+                                        it.acquiredDate == recordDate
+                                }) {
+                                    val id = lot.sourceEventId.toString()
+                                    val prev = heldByLot[id]
+                                    heldByLot[id] = BonusLotHeld(
+                                        lotId = id,
+                                        quantity = (prev?.quantity
+                                            ?: BigDecimal.ZERO) +
+                                            lot.quantityRemaining,
+                                        existingCostTotal =
+                                            (prev?.existingCostTotal
+                                                ?: BigDecimal.ZERO) +
+                                                (lot.totalCostRemaining
+                                                    ?: BigDecimal.ZERO),
+                                    )
+                                }
+                                for ((soldGain, soldCons) in bonusSales) {
+                                    val soldDate = soldGain.businessDate
+                                        ?: continue
+                                    if (soldGain.key.instrumentId !=
+                                        gain.key.instrumentId ||
+                                        soldCons.acquiredDate != recordDate ||
+                                        !soldDate.isAfter(saleDate)
+                                    ) {
+                                        continue
+                                    }
+                                    val id = soldCons.lotSourceEventId
+                                        ?.toString() ?: continue
+                                    val prev = heldByLot[id]
+                                    heldByLot[id] = BonusLotHeld(
+                                        lotId = id,
+                                        quantity = (prev?.quantity
+                                            ?: BigDecimal.ZERO) +
+                                            soldCons.quantity,
+                                        existingCostTotal =
+                                            (prev?.existingCostTotal
+                                                ?: BigDecimal.ZERO) +
+                                                (soldCons.costBasis
+                                                    ?: BigDecimal.ZERO),
+                                    )
+                                }
+                                if (heldByLot.isEmpty()) continue
+                                val result = BonusStripping.evaluate(
+                                    acquisitionDate = cons.acquiredDate,
+                                    saleDate = saleDate,
+                                    costTotal = cons.costBasis,
+                                    saleConsiderationTotal =
+                                        cons.proceedsAllocated
+                                            ?: continue,
+                                    isUnit = instrument?.assetClass ==
+                                        AssetClass.MUTUAL_FUND ||
+                                        instrument?.isin?.uppercase()
+                                            ?.startsWith("INF") == true,
+                                    recordDate = recordDate,
+                                    bonusLotsHeld = heldByLot.values.toList(),
+                                )
+                                if (result.applies) {
+                                    adjustLotCost(
+                                        lotId, result.ignoredLoss,
+                                    )
+                                    result.costAddedByBonusLot
+                                        .forEach { (id, add) ->
+                                            bonusAllocationByLot[id] =
+                                                (bonusAllocationByLot[id]
+                                                    ?: BigDecimal.ZERO) + add
+                                        }
+                                    if (saleDate in fy) {
+                                        bonusNotes += BonusStrippingNote(
+                                            lotId = lotId,
+                                            instrumentName = instrument
+                                                ?.name ?: "Holding",
+                                            saleDate = saleDate,
+                                            recordDate = recordDate,
+                                            ignoredLoss =
+                                                result.ignoredLoss,
+                                            bonusCostAdded =
+                                                result.costAddedByBonusLot
+                                                    .values.fold(
+                                                        BigDecimal.ZERO,
+                                                        BigDecimal::add,
+                                                    ),
+                                            bonusCostUnknown = false,
+                                            warnings = result.warnings,
+                                        )
+                                    }
+                                    // Loss ignored once; a second
+                                    // bonus action must not ignore
+                                    // the same loss again.
+                                    break
+                                } else if (result.bonusCostUnknown &&
+                                    saleDate in fy
+                                ) {
+                                    bonusNotes += BonusStrippingNote(
+                                        lotId = lotId,
+                                        instrumentName = instrument
+                                            ?.name ?: "Holding",
+                                        saleDate = saleDate,
+                                        recordDate = recordDate,
+                                        ignoredLoss = BigDecimal.ZERO,
+                                        bonusCostAdded = BigDecimal.ZERO,
+                                        bonusCostUnknown = true,
+                                        warnings = result.warnings,
+                                    )
+                                    bonusUnknownWarnings +=
+                                        result.warnings
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Stripped-loss cost still sitting in open bonus lots,
+            // for harvesting: allocation pro-rata to units left.
+            val bonusOpenCostByLotId: Map<String, BigDecimal> =
+                bonusAllocationByLot.mapNotNull { (lotId, allocated) ->
+                    val openLots = harvestingProjection?.holdings
+                        .orEmpty().flatMap { it.lots }
+                        .filter {
+                            it.isBonusLot &&
+                                it.sourceEventId.toString() == lotId
+                        }
+                    if (openLots.isEmpty()) return@mapNotNull null
+                    val remaining = openLots.fold(BigDecimal.ZERO) { a, l ->
+                        a + l.quantityRemaining
+                    }
+                    val sold = realizedGains.flatMap { it.consumptions }
+                        .filter {
+                            it.isBonusLot &&
+                                it.lotSourceEventId?.toString() == lotId
+                        }
+                        .fold(BigDecimal.ZERO) { a, c -> a + c.quantity }
+                    val total = remaining + sold
+                    if (total.signum() <= 0) return@mapNotNull null
+                    lotId to (allocated * remaining).divide(
+                        total, 2, RoundingMode.HALF_UP,
+                    )
+                }.toMap()
+            val rawEstimate = TaxEstimator.estimate(
+                adjustedLots, fy,
+                speculativeNetGain = speculativeNetGain,
                 excludedSaleCount = mapped.excluded.size,
             )
-            val harvesting = if (fy == currentFy) {
+            // The unattributed bucket is not a PAN: it gets no
+            // 112A headroom to book against, and its estimate is
+            // flagged incomplete until the gains are assigned to
+            // a person (the estimator's exemption inside
+            // knownTax is therefore not to be relied on).
+            val estimateWithBonusWarnings = if (
+                bonusUnknownWarnings.isEmpty()
+            ) {
+                rawEstimate
+            } else {
+                rawEstimate.copy(
+                    warnings = rawEstimate.warnings +
+                        bonusUnknownWarnings.distinct(),
+                    isComplete = false,
+                )
+            }
+            val estimate = if (isUnattributed) {
+                estimateWithBonusWarnings.copy(
+                    exemptionHeadroom = BigDecimal.ZERO,
+                    isComplete = false,
+                    warnings = estimateWithBonusWarnings.warnings +
+                        "Unattributed gains: assign them to a person; " +
+                        "no section 112A exemption is assumed for this bucket.",
+                )
+            } else {
+                estimateWithBonusWarnings
+            }
+            val harvesting = if (fy == currentFy && harvestingProjection != null) {
                 val (openLots, _) = LedgerTaxMapper.mapOpenLots(
-                    projection.holdings,
+                    harvestingProjection.holdings,
                     { instrumentId -> data.prices[instrumentId]?.pricePerUnit },
                     info,
                     asOf = effectiveDate,
                 )
                 Harvesting.analyse(
-                    openLots = openLots,
-                    realisedThisFy = mapped.lots.filter { it.saleDate in fy },
+                    openLots = openLots.map { lot ->
+                        val add = bonusOpenCostByLotId[lot.id]
+                        val costTotal = lot.costTotal
+                        if (add == null || costTotal == null) {
+                            lot
+                        } else {
+                            lot.copy(costTotal = costTotal + add)
+                        }
+                    },
+                    realisedThisFy = adjustedLots.filter {
+                        it.saleDate in fy
+                    },
                     asOf = effectiveDate,
                 )
             } else {
@@ -1390,11 +2778,41 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             }
             // Effective (non-reversed) income events only, categorised by
             // instrument asset class through core:tax's IncomeSummariser.
-            val incomeEvents = projection.appliedEvents.mapNotNull { event ->
+            val incomeEvents = appliedEvents.mapNotNull { event ->
                 val date = event.meta.businessDate ?: return@mapNotNull null
                 val instrument = data.instrumentsById[event.meta.instrumentId]
                 val assetClass = instrument?.assetClass ?: AssetClass.OTHER
                 when (event) {
+                    // Reinvested IDCW is dividend income too
+                    // (income.py:52), at the gross reinvested
+                    // amount; unknown/non-INR amounts are left
+                    // out, never read as rupees.
+                    is DividendReinvest -> event.dividendAmount
+                        ?.takeIf {
+                            it.currency == Money.INR &&
+                                it.amount.signum() > 0
+                        }
+                        ?.let { dividend ->
+                            IncomeEvent(
+                                id = event.id.toString(),
+                                date = date,
+                                kind = if (assetClass ==
+                                    AssetClass.MUTUAL_FUND
+                                ) {
+                                    IncomeKind.MF_IDCW
+                                } else {
+                                    IncomeKind.DIVIDEND_EQUITY
+                                },
+                                amount = dividend.amount,
+                                sourceName = instrument?.name.orEmpty(),
+                                payerDomestic = instrument?.isin
+                                    ?.uppercase()?.let { isin ->
+                                        isin.startsWith("INE") ||
+                                            isin.startsWith("IN9") ||
+                                            isin.startsWith("INF")
+                                    },
+                            )
+                        }
                     is Dividend -> IncomeEvent(
                         id = event.id.toString(),
                         date = date,
@@ -1437,36 +2855,130 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             val dividendsAndInterest = incomeSummary.slabTaxableTotal +
                 incomeSummary.exemptTotal + incomeSummary.conditionalTotal +
                 incomeSummary.specialRateTaxableTotal
-            PersonTaxState(
-                personId = person.id,
-                personName = person.displayName,
-                maskedIdentifier = data.accounts
-                    .firstOrNull { it.personId == person.id && it.identifierMasked != null }
-                    ?.identifierMasked,
+            return PersonTaxState(
+                personId = personId,
+                personName = personName,
+                maskedIdentifier = maskedIdentifier,
                 estimate = estimate,
                 // Tax-free booking room after loss set-off; can differ
                 // from the pure unused exemption in the estimate.
-                effectiveHeadroom = TaxEstimator.exemptionHeadroom(mapped.lots, fy),
+                effectiveHeadroom = if (isUnattributed) {
+                    BigDecimal.ZERO
+                } else {
+                    TaxEstimator.exemptionHeadroom(adjustedLots, fy)
+                },
                 harvesting = harvesting,
                 dividendsAndInterest = dividendsAndInterest,
+                speculativeNetGain = speculativeNetGain,
+                speculativeMatchCount = speculativeMatches.size,
                 incomeSummary = incomeSummary,
+                bonusStrippingNotes = bonusNotes,
+                bonusCostAddedToOpenLots = bonusOpenCostByLotId.values
+                    .fold(BigDecimal.ZERO, BigDecimal::add),
                 excludedCount = mapped.excluded.size,
-                worksheetCsv = Schedule112A.worksheet(mapped.lots, fy).toCsv(),
+                worksheetCsv = Schedule112A.worksheet(adjustedLots, fy).toCsv(),
+                isUnattributed = isUnattributed,
             )
+        }
+
+        val perPerson = people.map { person ->
+            val projection = HoldingsProjector.project(
+                data.events, asOf = effectiveDate,
+                scope = PanScope.PersonScope(person.id),
+                context = context,
+            )
+            buildPersonTax(
+                personId = person.id,
+                personName = person.displayName,
+                // The person's masked PAN, never an account/
+                // folio identifier presented as one.
+                maskedIdentifier = person.panMasked,
+                realizedGains = projection.realizedGains,
+                speculativeAll = projection.speculativeMatches,
+                appliedEvents = projection.appliedEvents,
+                harvestingProjection = projection,
+                isUnattributed = false,
+            )
+        }
+        // Family-unattributed bucket: slices/matches/income with
+        // no account owner and no attributed person. Visible in
+        // tax totals and the CSV, never vanished and never
+        // guessed into a person's PAN.
+        val unattributed = if (scope != PanScope.Family) {
+            null
+        } else {
+            val family = HoldingsProjector.project(
+                data.events, asOf = effectiveDate,
+                scope = PanScope.Family, context = context,
+            )
+            val ownGains = family.realizedGains.mapNotNull { gain ->
+                val own = gain.consumptions.filter { it.personId == null }
+                if (own.isEmpty()) return@mapNotNull null
+                val unknownQty = own.filter { it.costBasis == null }
+                    .fold(BigDecimal.ZERO) { acc, c -> acc + c.quantity }
+                val costKnown = own.mapNotNull { it.costBasis }
+                    .fold(BigDecimal.ZERO, BigDecimal::add)
+                val proceeds = if (own.all { it.proceedsAllocated != null }) {
+                    own.mapNotNull { it.proceedsAllocated }
+                        .fold(BigDecimal.ZERO, BigDecimal::add)
+                } else {
+                    null
+                }
+                gain.copy(
+                    quantity = own.fold(BigDecimal.ZERO) { acc, c -> acc + c.quantity },
+                    proceeds = proceeds,
+                    costBasisKnown = costKnown,
+                    unknownCostQuantity = unknownQty,
+                    gain = if (proceeds != null && unknownQty.signum() == 0) {
+                        proceeds - costKnown
+                    } else {
+                        null
+                    },
+                    consumptions = own,
+                )
+            }
+            val ownSpeculative = family.speculativeMatches
+                .filter { it.personId == null }
+            val ownEvents = family.appliedEvents
+                .filter { context.effectivePersonId(it) == null }
+            val hasFyActivity = ownGains.any {
+                val date = it.businessDate
+                date != null && date in fy
+            } || ownSpeculative.any { it.tradeDate in fy } ||
+                ownEvents.any { event ->
+                    (event is Dividend || event is DividendReinvest ||
+                        event is Interest) &&
+                        event.meta.businessDate?.let { it in fy } == true
+                }
+            if (!hasFyActivity) {
+                null
+            } else {
+                buildPersonTax(
+                    personId = UNATTRIBUTED_PERSON_ID,
+                    personName = "Unattributed — assign to a person",
+                    maskedIdentifier = null,
+                    realizedGains = ownGains,
+                    speculativeAll = ownSpeculative,
+                    appliedEvents = ownEvents,
+                    harvestingProjection = null,
+                    isUnattributed = true,
+                )
+            }
         }
         return TaxUiState(
             financialYear = fy,
             currentFinancialYear = currentFy,
             isFamilyScope = scope == PanScope.Family,
             people = perPerson,
+            unattributed = unattributed,
             disclaimer = TaxDisclaimer.ESTIMATE_ONLY,
             rulesCheckedDate = TaxRulesCatalog.RULES_CHECKED_DATE,
         )
     }
 
     fun taxSummaryCsv(state: TaxUiState): String = buildString {
-        appendLine("person,masked_identifier,financial_year,realised_gains,long_term_equity,short_term_equity,other_gains,dividends_and_interest,income_slab_taxable,income_exempt,income_conditional,estimated_special_rate_tax,exemption_112a_limit,exemption_112a_used,exemption_112a_headroom")
-        state.people.forEach { person ->
+        appendLine("person,masked_identifier,financial_year,realised_gains,long_term_equity,short_term_equity,other_gains,speculative_net_gain,speculative_matches,dividends_and_interest,income_slab_taxable,income_exempt,income_conditional,estimated_special_rate_tax,exemption_112a_limit,exemption_112a_used,exemption_112a_headroom")
+        (state.people + listOfNotNull(state.unattributed)).forEach { person ->
             appendLine(
                 listOf(
                     csvCell(person.personName),
@@ -1476,8 +2988,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     person.longTermEquity.toPlainString(),
                     person.shortTermEquity.toPlainString(),
                     person.otherGains.toPlainString(),
+                    person.speculativeNetGain?.toPlainString() ?: "",
+                    person.speculativeMatchCount.toString(),
                     person.dividendsAndInterest.toPlainString(),
-                    person.incomeSummary.slabTaxableTotal.toPlainString(),
+                    person.slabTaxableTotal.toPlainString(),
                     person.incomeSummary.exemptTotal.toPlainString(),
                     person.incomeSummary.conditionalTotal.toPlainString(),
                     person.estimate.knownTax.toPlainString(),
@@ -1490,73 +3004,16 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         appendLine("# ${state.disclaimer}")
     }
 
-    /** Full ledger export. Masked identifiers only; unknown stays blank. */
-    fun ledgerCsv(data: PortfolioData): String = buildString {
-        appendLine("date,person,account_masked,instrument,type,quantity,amount_inr,source")
-        val reversedIds = data.events.filterIsInstance<Reversal>()
-            .map { it.reversesEventId }.toSet()
-        data.events
-            .filter { it !is Reversal && it.id !in reversedIds }
-            .sortedWith(compareBy({ it.meta.businessDate }, { it.meta.recordedAt }))
-            .forEach { event ->
-                val person = event.meta.personId?.let { data.peopleById[it]?.displayName } ?: ""
-                val account = data.accountsById[event.meta.accountId]
-                val instrument = data.instrumentsById[event.meta.instrumentId]
-                val (type, quantity, amount) = when (event) {
-                    is Buy -> Triple(
-                        "Buy",
-                        event.quantity.toPlainString(),
-                        event.resolvedTotalCost?.amount?.toPlainString() ?: "",
-                    )
-                    is Sell -> Triple(
-                        "Sell",
-                        event.quantity.toPlainString(),
-                        event.resolvedProceeds?.amount?.toPlainString() ?: "",
-                    )
-                    is Dividend -> Triple("Dividend", "", event.amount.amount.toPlainString())
-                    is Interest -> Triple("Interest", "", event.amount.amount.toPlainString())
-                    is Fee -> Triple("Fee", "", event.amount.amount.toPlainString())
-                    is OpeningLot -> Triple(
-                        "Opening lot",
-                        event.quantity.toPlainString(),
-                        event.resolvedTotalCost?.amount?.toPlainString() ?: "",
-                    )
-                    is TransferIn -> Triple(
-                        "Transfer in",
-                        event.quantity.toPlainString(),
-                        event.resolvedTotalCost?.amount?.toPlainString() ?: "",
-                    )
-                    is TransferOut -> Triple(
-                        "Transfer out",
-                        event.quantity.toPlainString(),
-                        "",
-                    )
-                    is Split -> Triple(
-                        "Split ${event.ratioNumerator}:${event.ratioDenominator}",
-                        "",
-                        "",
-                    )
-                    is Bonus -> Triple(
-                        "Bonus ${event.ratioNumerator}:${event.ratioDenominator}",
-                        "",
-                        "",
-                    )
-                    else -> Triple(event::class.simpleName ?: "Event", "", "")
-                }
-                appendLine(
-                    listOf(
-                        event.meta.businessDate?.toString() ?: "",
-                        csvCell(person),
-                        csvCell(account?.identifierMasked ?: ""),
-                        csvCell(instrument?.name ?: ""),
-                        csvCell(type),
-                        quantity,
-                        amount,
-                        event.meta.source.name,
-                    ).joinToString(","),
-                )
-            }
-    }
+    /**
+     * Ledger export, scoped to [scope] like the web Holdings
+     * export (`/api/export/ledger.csv?pan_id=…`): a person scope
+     * exports only that PAN's events, never the whole family's.
+     * Masked identifiers only; unknown stays blank.
+     */
+    fun ledgerCsv(
+        data: PortfolioData,
+        scope: PanScope = PanScope.Family,
+    ): String = ledgerCsvExport(data, scope)
 
     /** Spreadsheet-formula-safe cell (Chavanni export_format escape). */
     private fun csvCell(value: String): String = CsvSafety.escapeCell(value)
@@ -1575,8 +3032,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         data: PortfolioData,
         scope: PanScope,
     ): List<ClosedPosition> =
-        HoldingsProjector.project(data.events, asOf = asOf, scope = scope)
-            .closedPositions
+        HoldingsProjector.project(
+            data.events, asOf = asOf, scope = scope,
+            context = data.projectionContext(),
+        ).closedPositions
 
     fun holdingDetail(
         data: PortfolioData,
@@ -1584,8 +3043,22 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         holdingId: String,
     ): HoldingDetailState? {
         val parts = holdingId.split("|")
-        val projection = HoldingsProjector.project(data.events, asOf = asOf, scope = PanScope.Family)
-        val openRow = familySnapshot.holdings.firstOrNull { candidate ->
+        // Person scope means person detail: row, lots and events
+        // all come from that person's projection, with no family
+        // leak. The screen hands us the family snapshot, so a
+        // person scope rebuilds its own snapshot here.
+        val detailScope = _scope.value
+        val context = data.projectionContext()
+        val snapshot = if (detailScope is PanScope.PersonScope) {
+            PortfolioSnapshotBuilder.build(data, asOf, detailScope)
+        } else {
+            familySnapshot
+        }
+        val projection = HoldingsProjector.project(
+            data.events, asOf = asOf, scope = detailScope,
+            context = context,
+        )
+        val openRow = snapshot.holdings.firstOrNull { candidate ->
             candidate.instrumentId.toString() == parts.firstOrNull() &&
                 (parts.size < 2 || candidate.accountId.toString() == parts[1])
         }
@@ -1638,19 +3111,40 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 quality = position.quality,
             )
         } ?: return null
+        // The open row is merged per instrument across accounts
+        // (accountRows are the per-folio parts); lots and events
+        // must cover every account in the row, not only the first
+        // folio drill-down happened to name. A closed row is one
+        // account's position and stays that account only.
+        val detailAccountIds = if (openRow != null) {
+            snapshot.accountRows
+                .filter { part ->
+                    part.instrumentId == row.instrumentId &&
+                        part.accountId in row.accountIds &&
+                        (row.personId == null ||
+                            part.personId == row.personId)
+                }
+                .map { it.accountId }
+                .distinct()
+                .ifEmpty { row.accountIds }
+                .toSet()
+        } else {
+            setOf(row.accountId)
+        }
         val lots = projection.holdings
-            .firstOrNull {
-                it.key.instrumentId == row.instrumentId && it.key.accountId == row.accountId
+            .filter {
+                it.key.instrumentId == row.instrumentId &&
+                    it.key.accountId in detailAccountIds
             }
-            ?.lots
-            .orEmpty()
+            .flatMap { it.lots }
         val reversedIds = data.events.filterIsInstance<Reversal>()
             .map { it.reversesEventId }.toSet()
         val events = data.events
             .filter {
                 it.meta.instrumentId == row.instrumentId &&
-                    it.meta.accountId == row.accountId &&
-                    it !is Reversal && it.id !in reversedIds
+                    it.meta.accountId in detailAccountIds &&
+                    it !is Reversal && it.id !in reversedIds &&
+                    detailScope.includes(context.effectivePersonId(it))
             }
             .sortedWith(
                 compareByDescending<LedgerEvent> { it.meta.businessDate }
@@ -1667,12 +3161,15 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         // would suppress or distort the return when units moved.
         val instrumentEvents = data.events.filter {
             it.meta.instrumentId == row.instrumentId &&
-                (row.personId == null || it.meta.personId == row.personId ||
-                    it.meta.personId == null)
+                detailScope.includes(context.effectivePersonId(it)) &&
+                (detailScope is PanScope.PersonScope || row.personId == null ||
+                    context.effectivePersonId(it) == row.personId ||
+                    context.effectivePersonId(it) == null)
         }
-        val instrumentRows = familySnapshot.holdings.filter {
+        val instrumentRows = snapshot.holdings.filter {
             it.instrumentId == row.instrumentId &&
-                (row.personId == null || it.personId == row.personId)
+                (detailScope is PanScope.PersonScope || row.personId == null ||
+                    it.personId == row.personId)
         }
         // Open but unpriced: no terminal value may be invented (never
         // zero, never priced-rows-only); XIRR is left out with a reason.
@@ -1738,10 +3235,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
         val reversedIds = data.events.filterIsInstance<Reversal>()
             .map { it.reversesEventId }.toSet()
+        val context = data.projectionContext()
         val dated = data.events
             .filter { event ->
                 event !is Reversal && event.id !in reversedIds &&
-                    scope.includes(event.meta.personId) &&
+                    scope.includes(context.effectivePersonId(event)) &&
                     (instrumentId == null || event.meta.instrumentId == instrumentId) &&
                     (accountId == null || event.meta.accountId == accountId)
             }
@@ -1749,6 +3247,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 val date = event.meta.businessDate ?: return@mapNotNull null
                 val delta = when (event) {
                     is Buy -> event.resolvedTotalCost?.amount
+                    // Lot cost joins invested, as in holdings totals.
+                    is DividendReinvest -> event.resolvedTotalCost?.amount
                     is OpeningLot -> event.resolvedTotalCost?.amount
                     is TransferIn -> event.resolvedTotalCost?.amount
                     is Sell -> event.resolvedProceeds?.amount?.negate()
@@ -1821,6 +3321,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             scope = PanScope.Family,
             from = from,
             to = effectiveDate,
+            context = data.projectionContext(),
         )
         return if (series.count { it.knownValue != null } >= 2) series else emptyList()
     }
@@ -1833,10 +3334,58 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     private val _importState = MutableStateFlow(ImportUiState())
     val importState: StateFlow<ImportUiState> = _importState.asStateFlow()
 
+    /**
+     * Reading/parsing/staging work for the current file, for
+     * cooperative cancel. Commit work is never in here: once
+     * Add starts its transaction, cancel is disabled.
+     */
+    private var importWorkJob: kotlinx.coroutines.Job? = null
+    private var importCommitting = false
+
+    /**
+     * Cancel the file currently being read/parsed (progress
+     * UI). Nothing was added; the next queued file starts.
+     * Refused while committing.
+     */
+    fun cancelBusyImport() {
+        if (!_importState.value.busy || importCommitting) return
+        importWorkJob?.cancel()
+        importWorkJob = null
+        skipCurrentImport("Import cancelled. Nothing was added.")
+    }
+
     /** Persisted import history (survives restart), newest first. */
     val importBatches: StateFlow<List<ImportBatch>> = importRepository.observeBatches()
         .catchStartupError(::reportStartupError)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * Statement closing balances kept from committed imports
+     * (oldest batch first), for Reconcile. Undoing a batch
+     * removes its balances here; delete-all and backup
+     * restore wipe them with the ledger they describe.
+     */
+    val statementSnapshots: StateFlow<List<StatementSnapshot>> =
+        StatementSnapshotStore.observeCommitted(
+            db = database,
+            committedBatchIds = importBatches.map { batches ->
+                batches
+                    .filter { it.status == ImportBatchStatus.COMMITTED }
+                    .associate { it.id to it.createdAt }
+            },
+        )
+            .catchStartupError(::reportStartupError)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * Cancelled legs remembered by committed folio-CAS batches:
+     * preview suppresses re-imported copies of reversed rows
+     * instead of resurrecting them.
+     */
+    private val cancelledLegMemory =
+        importRepository.observeCancelledLegMemory()
+            .catchStartupError(::reportStartupError)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _passwordPrompt = MutableStateFlow<PasswordPromptState?>(null)
     val passwordPrompt: StateFlow<PasswordPromptState?> = _passwordPrompt.asStateFlow()
@@ -1868,6 +3417,12 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         var previewMapping: ColumnMapping? = null
         /** Mapper dialog is editing the staged preview. */
         var editingFromPreview: Boolean = false
+        /** Format override chosen for this file. */
+        var formatOverride: ImportFormatOverride =
+            ImportFormatOverride.AUTO
+        /** Expected file hash when reading a history file again. */
+        var readAgainHash: String? = null
+        var readAgainBatchId: UUID? = null
 
         fun clear() {
             file = null
@@ -1879,10 +3434,316 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             usedSavedSignature = null
             previewMapping = null
             editingFromPreview = false
+            formatOverride = ImportFormatOverride.AUTO
+            readAgainHash = null
+            readAgainBatchId = null
         }
     }
 
     private val pending = PendingImport()
+
+    /**
+     * Multi-file batch import queue (Chavanni InboxUploadTab queue,
+     * adapted to one preview at a time): picked files are sorted by
+     * filename and read one by one; each lands in the same review
+     * flow as a single pick, and the next file starts when the
+     * current one is added, skipped or fails. A failure never stops
+     * the batch — its message stays on its queue row. Original
+     * files are not kept after their turn.
+     */
+    private val _importQueue =
+        MutableStateFlow<List<QueuedImport>>(emptyList())
+    val importQueue: StateFlow<List<QueuedImport>> =
+        _importQueue.asStateFlow()
+
+    private var currentQueuedId: UUID? = null
+
+    /** Notes from finished queue files, shown on the next preview. */
+    private val queueNotes = mutableListOf<String>()
+
+    private val _importFormatOverride =
+        MutableStateFlow(ImportFormatOverride.AUTO)
+    /** Override applied to files picked next; queued files keep theirs. */
+    val importFormatOverride: StateFlow<ImportFormatOverride> =
+        _importFormatOverride.asStateFlow()
+
+    fun setImportFormatOverride(override: ImportFormatOverride) {
+        _importFormatOverride.value = override
+    }
+
+    /** History batch the next pick is a read-again of, if any. */
+    private var readAgainExpectation: Pair<UUID, String?>? = null
+
+    /**
+     * Arm read-again for a history batch: the next picked file is
+     * checked against the batch's stored file hash, so picking a
+     * different file is said out loud in the preview instead of
+     * silently importing something else. The original file itself
+     * is not kept on the phone (privacy), so the user re-picks it.
+     */
+    fun beginReadAgain(batch: ImportBatch) {
+        readAgainExpectation = batch.id to batch.fileHash
+    }
+
+    fun cancelReadAgainExpectation() {
+        readAgainExpectation = null
+    }
+
+    private fun updateQueued(
+        id: UUID,
+        status: QueuedImportStatus,
+        message: String? = null,
+    ) {
+        _importQueue.update { queue ->
+            queue.map { entry ->
+                if (entry.id == id) {
+                    entry.copy(
+                        status = status,
+                        message = message ?: entry.message,
+                    )
+                } else {
+                    entry
+                }
+            }
+        }
+        // Terminal (done/failed/skipped): the file will not be
+        // read again, so its persistable read grant goes back.
+        // Every terminal path funnels through here.
+        if (status in TERMINAL_QUEUE_STATUSES) {
+            _importQueue.value.firstOrNull { it.id == id }?.let {
+                releaseQueueGrants(listOf(it), _importQueue.value)
+            }
+        }
+    }
+
+    /**
+     * Release the persistable read grants taken in
+     * [importPickedFiles] for [released] entries. A URI another
+     * still-active queue entry needs (same file picked twice)
+     * keeps its grant, and a URI carrying a write grant (the
+     * scheduled-backup folder) is never touched. Best-effort:
+     * a grant that was never persistable releases as a no-op.
+     */
+    private fun releaseQueueGrants(
+        released: Collection<QueuedImport>,
+        remaining: List<QueuedImport>,
+    ) {
+        if (released.isEmpty()) return
+        val stillNeeded = remaining
+            .filter { it.status !in TERMINAL_QUEUE_STATUSES }
+            .map { it.uri }
+            .toSet()
+        val resolver =
+            getApplication<Application>().contentResolver
+        released.map { it.uri }.distinct()
+            .filterNot { it in stillNeeded }
+            .forEach { uriString ->
+                runCatching {
+                    val uri = android.net.Uri.parse(uriString)
+                    val hasWriteGrant = resolver
+                        .persistedUriPermissions
+                        .any { it.uri == uri && it.isWritePermission }
+                    if (!hasWriteGrant) {
+                        resolver.releasePersistableUriPermission(
+                            uri,
+                            android.content.Intent
+                                .FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                }
+            }
+    }
+
+    private fun markCurrentQueued(
+        status: QueuedImportStatus,
+        message: String? = null,
+    ) {
+        currentQueuedId?.let { updateQueued(it, status, message) }
+    }
+
+    /**
+     * Terminal failure for the current file: record it on the queue
+     * row, then start the next queued file. With no next file the
+     * failure message is the import message, exactly as a single
+     * pick behaved before the queue existed.
+     */
+    private fun failCurrentImport(message: String) {
+        clearPendingImport()
+        val failedName = _importQueue.value
+            .firstOrNull { it.id == currentQueuedId }?.fileName
+        markCurrentQueued(QueuedImportStatus.FAILED, message)
+        currentQueuedId = null
+        if (_importQueue.value.any {
+                it.status == QueuedImportStatus.QUEUED
+            }
+        ) {
+            queueNotes += listOfNotNull(
+                failedName?.let { "$it could not be read." },
+                message,
+            ).joinToString(" ")
+            startNextQueuedImport()
+        } else {
+            _importState.value = ImportUiState(message = message)
+        }
+    }
+
+    /** Skip the current file and start the next queued one, if any. */
+    private fun skipCurrentImport(message: String) {
+        clearPendingImport()
+        markCurrentQueued(QueuedImportStatus.SKIPPED, message)
+        currentQueuedId = null
+        if (_importQueue.value.any {
+                it.status == QueuedImportStatus.QUEUED
+            }
+        ) {
+            queueNotes += message
+            startNextQueuedImport()
+        } else {
+            _importState.value = ImportUiState(message = message)
+        }
+    }
+
+    /**
+     * Start the next queued file when nothing is in flight. Called
+     * after a commit/undo (user taps "Review next file"), after a
+     * skip/failure (automatic), and when files are first queued.
+     */
+    fun advanceImportQueue() {
+        if (currentQueuedId != null || _importState.value.busy) return
+        if (_importState.value.phase == ImportPhase.PREVIEW) return
+        startNextQueuedImport()
+    }
+
+    private fun startNextQueuedImport() {
+        val next = _importQueue.value.firstOrNull {
+            it.status == QueuedImportStatus.QUEUED
+        } ?: return
+        currentQueuedId = next.id
+        updateQueued(next.id, QueuedImportStatus.READING)
+        clearPendingImport()
+        pending.formatOverride = next.formatOverride
+        pending.readAgainBatchId = next.readAgainBatchId
+        pending.readAgainHash = next.readAgainBatchId?.let { batchId ->
+            importBatches.value.firstOrNull { it.id == batchId }?.fileHash
+        }
+        _importState.value = ImportUiState(
+            busy = true,
+            progressStage = "Reading your statement",
+        )
+        importWorkJob = viewModelScope.launch {
+            try {
+                val uri = android.net.Uri.parse(next.uri)
+                val picked = withContext(Dispatchers.IO) {
+                    readPickedFile(uri)
+                }
+                pending.file = picked
+                if (next.fileName == null && picked.fileName != null) {
+                    _importQueue.update { queue ->
+                        queue.map { entry ->
+                            if (entry.id == next.id) {
+                                entry.copy(fileName = picked.fileName)
+                            } else {
+                                entry
+                            }
+                        }
+                    }
+                }
+                tryParsePending(password = null, useSavedPassword = true)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: StatementImportException) {
+                failCurrentImport(
+                    error.message?.takeIf { it.isNotBlank() }
+                        ?: "That file could not be read (stage: read). " +
+                        "Pick the original statement file and try again. " +
+                        "Nothing was added.",
+                )
+            } catch (error: SecurityException) {
+                failCurrentImport(
+                    "Homefolio no longer has permission to " +
+                        "read that file (stage: read). Pick the " +
+                        "statement file again and try again. " +
+                        "Nothing was added.",
+                )
+            } catch (error: Exception) {
+                failCurrentImport(
+                    "That file could not be read (stage: read). " +
+                        "Pick the original statement file and try again. " +
+                        "Nothing was added.",
+                )
+            }
+        }
+    }
+
+    /**
+     * Cancel one file by id, whatever its state: a queued file is
+     * removed, the reading file is cancelled cooperatively, a
+     * waiting file (password/review/mapping) is skipped. Other
+     * files' work is untouched; nothing was added for this file.
+     */
+    fun cancelQueuedImport(id: UUID) {
+        val entry = _importQueue.value.firstOrNull { it.id == id }
+            ?: return
+        when (entry.status) {
+            QueuedImportStatus.QUEUED -> removeQueuedImport(id)
+            QueuedImportStatus.READING -> {
+                if (id == currentQueuedId) cancelBusyImport()
+            }
+            QueuedImportStatus.WAITING -> {
+                if (id == currentQueuedId) {
+                    _passwordPrompt.value = null
+                    _sheetChoicePrompt.value = null
+                    _columnMappingPrompt.value = null
+                    skipCurrentImport(
+                        "Skipped. Nothing was added from that file.",
+                    )
+                }
+            }
+            QueuedImportStatus.DONE,
+            QueuedImportStatus.FAILED,
+            QueuedImportStatus.SKIPPED -> Unit
+        }
+    }
+
+    /** Cancel every waiting/queued file; current review stays. */
+    fun cancelAllQueuedImports() {
+        clearQueuedImports()
+    }
+
+    /** Remove one waiting file from the queue (never the current). */
+    fun removeQueuedImport(id: UUID) {
+        val queue = _importQueue.value
+        val remaining = queue.filterNot {
+            it.id == id &&
+                it.status == QueuedImportStatus.QUEUED
+        }
+        _importQueue.value = remaining
+        releaseQueueGrants(queue - remaining.toSet(), remaining)
+    }
+
+    /** Clear every waiting file; the current file is untouched. */
+    fun clearQueuedImports() {
+        val queue = _importQueue.value
+        val remaining = queue.filterNot {
+            it.status == QueuedImportStatus.QUEUED
+        }
+        _importQueue.value = remaining
+        releaseQueueGrants(queue - remaining.toSet(), remaining)
+    }
+
+    /** Clear finished queue rows once the batch is done. */
+    fun clearFinishedQueue() {
+        val queue = _importQueue.value
+        val remaining = queue.filter {
+            it.status == QueuedImportStatus.QUEUED ||
+                it.status == QueuedImportStatus.READING ||
+                it.status == QueuedImportStatus.WAITING
+        }
+        _importQueue.value = remaining
+        // Grants already went back at the terminal transition;
+        // releasing again is a harmless no-op safety net.
+        releaseQueueGrants(queue - remaining.toSet(), remaining)
+    }
 
     /** Mapping saved by the last commit; undoing it deletes it. */
     private var committedMappingSave: CommittedColumnMappingSave? = null
@@ -1970,63 +3831,107 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     )
 
     /**
-     * Import a picked statement file: read bytes via ContentResolver,
-     * detect format by content, parse on IO, classify against the live
-     * ledger, and land in PREVIEW for review. Encrypted PDFs try the
-     * remembered password first, then prompt. Any failure writes
-     * nothing and surfaces a plain-language message.
+     * Import picked statement files: queue them sorted by filename
+     * and read them one by one (see [_importQueue]). Each file is
+     * read via ContentResolver, format-detected by content (or the
+     * chosen override), parsed on IO, classified against the live
+     * ledger, and lands in PREVIEW for review before anything is
+     * added. Encrypted PDFs try the remembered password first,
+     * then prompt. Any failure writes nothing, is recorded on the
+     * file's queue row, and does not stop the rest of the batch.
      */
-    fun importPickedFile(uri: android.net.Uri) {
-        // Double-pick guard: a second pick while reading (or while
-        // a prompt from the previous file is still being answered
-        // through a busy submit) must not race the first.
-        if (_importState.value.busy) return
-        if (_passwordPrompt.value?.busy == true ||
-            _sheetChoicePrompt.value?.busy == true ||
-            _columnMappingPrompt.value?.busy == true
-        ) {
+    fun importPickedFiles(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) {
+            cancelReadAgainExpectation()
             return
         }
-        // New pick: clear every stale prompt/pending state from
-        // the previous file (sheet choice, mapper table, stashed
-        // remember-this-mapping) before reading the new one.
-        clearPendingImport()
-        _importState.value = ImportUiState(busy = true)
-        viewModelScope.launch {
-            try {
-                val picked = withContext(Dispatchers.IO) { readPickedFile(uri) }
-                pending.file = picked
-                tryParsePending(password = null, useSavedPassword = true)
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (error: StatementImportException) {
-                clearPendingImport()
-                // Staged, plain-language read failure (too large,
-                // permission lost, unreadable stream) — show it as
-                // written instead of flattening it to a generic line.
-                _importState.value = ImportUiState(
-                    message = error.message?.takeIf { it.isNotBlank() }
-                        ?: "That file could not be read (stage: read). " +
-                        "Pick the original statement file and try again. " +
-                        "Nothing was added.",
-                )
-            } catch (error: SecurityException) {
-                clearPendingImport()
-                _importState.value = ImportUiState(
-                    message = "Homefolio no longer has permission to " +
-                        "read that file (stage: read). Pick the " +
-                        "statement file again and try again. " +
-                        "Nothing was added.",
-                )
-            } catch (error: Exception) {
-                clearPendingImport()
-                _importState.value = ImportUiState(
-                    message = "That file could not be read (stage: read). " +
-                        "Pick the original statement file and try again. " +
-                        "Nothing was added.",
+        val override = _importFormatOverride.value
+        val readAgain = readAgainExpectation
+        readAgainExpectation = null
+        // Keep read permission while files wait their turn; the
+        // picker grant alone can expire before a later file starts.
+        val resolver = getApplication<Application>().contentResolver
+        uris.forEach { uri ->
+            runCatching {
+                resolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
         }
+        viewModelScope.launch {
+            // Onboarding preparation (sample clear) must land
+            // before classification/commit see the ledger.
+            firstRunImportPrep?.join()
+            val entries = withContext(Dispatchers.IO) {
+                uris.map { uri ->
+                    var name: String? = null
+                    var size: Long? = null
+                    runCatching {
+                        resolver.query(
+                            uri,
+                            arrayOf(
+                                android.provider.OpenableColumns
+                                    .DISPLAY_NAME,
+                                android.provider.OpenableColumns.SIZE,
+                            ),
+                            null, null, null,
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val nameIdx = cursor.getColumnIndex(
+                                    android.provider.OpenableColumns
+                                        .DISPLAY_NAME,
+                                )
+                                if (nameIdx >= 0) {
+                                    name = runCatching {
+                                        cursor.getString(nameIdx)
+                                    }.getOrNull()
+                                }
+                                val sizeIdx = cursor.getColumnIndex(
+                                    android.provider.OpenableColumns.SIZE,
+                                )
+                                if (sizeIdx >= 0 &&
+                                    !cursor.isNull(sizeIdx)
+                                ) {
+                                    size = runCatching {
+                                        cursor.getLong(sizeIdx)
+                                    }.getOrNull()
+                                }
+                            }
+                        }
+                    }
+                    QueuedImport(
+                        id = UUID.randomUUID(),
+                        uri = uri.toString(),
+                        fileName = name,
+                        sizeBytes = size,
+                        formatOverride = override,
+                    )
+                }.sortedWith(
+                    compareBy<QueuedImport> {
+                        it.fileName?.lowercase() ?: "\uFFFF"
+                    }.thenBy { it.uri },
+                )
+            }
+            val withReadAgain = if (readAgain == null) {
+                entries
+            } else {
+                entries.mapIndexed { index, entry ->
+                    if (index == 0) {
+                        entry.copy(readAgainBatchId = readAgain.first)
+                    } else {
+                        entry
+                    }
+                }
+            }
+            _importQueue.update { it + withReadAgain }
+            advanceImportQueue()
+        }
+    }
+
+    /** Single-file pick (first-run and older call sites). */
+    fun importPickedFile(uri: android.net.Uri) {
+        importPickedFiles(listOf(uri))
     }
 
     /** Password dialog submitted; wrong password re-prompts, writes nothing. */
@@ -2038,7 +3943,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             return
         }
         _passwordPrompt.value = prompt.copy(busy = true, error = null)
-        viewModelScope.launch {
+        _importState.update {
+            it.copy(busy = true, progressStage = "Opening your statement")
+        }
+        importWorkJob = viewModelScope.launch {
             try {
                 val parsed = tryParsePending(password = password, useSavedPassword = false)
                 if (parsed && remember) {
@@ -2078,8 +3986,12 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     fun cancelPasswordPrompt() {
-        clearPendingImport()
-        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+        // "Skip this file" exit (§6.3): this file is skipped,
+        // other queued files continue, nothing was changed.
+        _passwordPrompt.value = null
+        skipCurrentImport(
+            "Skipped. Nothing was added from that file.",
+        )
     }
 
     fun submitSelectedSheet(sheetName: String) {
@@ -2104,8 +4016,13 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
         pending.selectedSheet = sheetName
         _sheetChoicePrompt.value = prompt.copy(busy = true, error = null)
-        _importState.update { it.copy(busy = true, message = null) }
-        viewModelScope.launch {
+        _importState.update {
+            it.copy(
+                busy = true, message = null,
+                progressStage = "Reading your statement",
+            )
+        }
+        importWorkJob = viewModelScope.launch {
             pending.file = picked
             val done = tryParsePending(password = null, useSavedPassword = true)
             if (done) _sheetChoicePrompt.value = null
@@ -2113,8 +4030,9 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     fun cancelSheetChoice() {
-        clearPendingImport()
-        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+        skipCurrentImport(
+            "Import cancelled. Nothing was added.",
+        )
     }
 
     fun updateColumnMappingField(index: Int, field: MappedField) {
@@ -2206,12 +4124,16 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             dateOrderFromSaved = false,
         )
         _columnMappingPrompt.value = prompt.copy(busy = true, error = null)
-        viewModelScope.launch {
+        _importState.update {
+            it.copy(busy = true, progressStage = "Checking your statement")
+        }
+        importWorkJob = viewModelScope.launch {
             try {
-                val analysis = withContext(Dispatchers.IO) {
+                val analysis = withContext(Dispatchers.Default) {
                     ColumnMapper.analyze(data, mapping)
                 }
                 if (analysis.errors.isNotEmpty()) {
+                    _importState.update { it.copy(busy = false, progressStage = null) }
                     _columnMappingPrompt.value = prompt.copy(
                         busy = false,
                         questions = analysis.questions,
@@ -2221,6 +4143,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 }
                 val answerable = analysis.questions.blockingAnswerable()
                 if (answerable.isNotEmpty()) {
+                    _importState.update { it.copy(busy = false, progressStage = null) }
                     _columnMappingPrompt.value = prompt.copy(
                         busy = false,
                         questions = analysis.questions,
@@ -2243,6 +4166,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 val needsAck =
                     analysis.questions.blockingNeedsAcknowledgement()
                 if (needsAck.isNotEmpty() && !acknowledgedNeedsReview) {
+                    _importState.update { it.copy(busy = false, progressStage = null) }
                     _columnMappingPrompt.value = prompt.copy(
                         busy = false,
                         questions = analysis.questions,
@@ -2254,10 +4178,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     )
                     return@launch
                 }
-                val parsed = withContext(Dispatchers.IO) {
+                val parsed = withContext(Dispatchers.Default) {
                     ColumnMapper.parse(data, mapping)
                 }
                 if (parsed.transactions.isEmpty() && parsed.holdings.isEmpty()) {
+                    _importState.update { it.copy(busy = false, progressStage = null) }
                     _columnMappingPrompt.value = prompt.copy(
                         busy = false,
                         questions = analysis.questions,
@@ -2282,9 +4207,12 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     if (prompt.editingSaved) signature else null
                 pending.previewMapping = mapping
                 pending.editingFromPreview = false
-                val fileHash = StatementFormatDetector.sha256Hex(picked.bytes)
+                val fileHash = withContext(Dispatchers.Default) {
+                    StatementFormatDetector.sha256Hex(picked.bytes)
+                }
                 val alreadyImported = importBatches.value.any {
                     it.fileHash == fileHash &&
+                        it.parserVersion == INGEST_PARSER_VERSION &&
                         it.status == ImportBatchStatus.COMMITTED
                 }
                 val warnings = buildList {
@@ -2303,6 +4231,9 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                _importState.update {
+                    it.copy(busy = false, progressStage = null)
+                }
                 _columnMappingPrompt.value = prompt.copy(
                     busy = false,
                     error = com.homefolio.ingest.maskPansInText(
@@ -2314,6 +4245,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
     }
 
     fun cancelColumnMapping() {
+        _importState.update { it.copy(busy = false, progressStage = null) }
         if (pending.editingFromPreview) {
             // Editing the staged preview: cancelling returns to
             // the preview untouched, it does not discard it.
@@ -2321,8 +4253,9 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             _columnMappingPrompt.value = null
             return
         }
-        clearPendingImport()
-        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+        skipCurrentImport(
+            "Import cancelled. Nothing was added.",
+        )
     }
 
     /**
@@ -2331,6 +4264,13 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
      * can add the holding by hand instead.
      */
     fun abandonImportForManualEntry() {
+        // Queued files behind this one stay queued; the Inbox
+        // queue card can resume them ("Review next file").
+        markCurrentQueued(
+            QueuedImportStatus.SKIPPED,
+            "Skipped for manual entry. Nothing was added.",
+        )
+        currentQueuedId = null
         clearPendingImport()
         _importState.value = ImportUiState(
             message = "Import cancelled. Nothing was added. " +
@@ -2349,9 +4289,20 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         val data = pending.mappingData ?: return
         val picked = pending.file ?: return
         val mapping = pending.previewMapping ?: return
-        val analysis = ColumnMapper.analyze(data, mapping)
-        pending.editingFromPreview = true
-        _columnMappingPrompt.value = mappingPromptState(
+        // Analyze over a large table is CPU work: off Main,
+        // with Add disabled (busy) until the mapper opens.
+        _importState.update {
+            it.copy(busy = true, progressStage = "Checking your statement")
+        }
+        importWorkJob = viewModelScope.launch {
+            val analysis = withContext(Dispatchers.Default) {
+                ColumnMapper.analyze(data, mapping)
+            }
+            pending.editingFromPreview = true
+            _importState.update {
+                it.copy(busy = false, progressStage = null)
+            }
+            _columnMappingPrompt.value = mappingPromptState(
             picked = picked,
             data = data,
             sourceFileKind = pending.mappingSourceFileKind
@@ -2361,9 +4312,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             analysisQuestions = analysis.questions,
             notice = "Editing the column mapping for this preview. " +
                 "Submitting restages the preview; cancelling keeps it.",
-            editingSaved = pending.usedSavedSignature != null ||
-                pending.pendingSave != null,
-        )
+                editingSaved = pending.usedSavedSignature != null ||
+                    pending.pendingSave != null,
+            )
+        }
     }
 
     private fun mappingPromptState(
@@ -2432,7 +4384,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 )
             ) {
                 is SavedMappingVerdict.Valid -> {
-                    val savedParsed = withContext(Dispatchers.IO) {
+                    val savedParsed = withContext(Dispatchers.Default) {
                         runCatching {
                             ColumnMapper.parseWithSavedMapping(
                                 data = data,
@@ -2506,8 +4458,10 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             sourceFileKind = sourceFileKind,
             sheet = sheetName,
         )
-        val analysis = ColumnMapper.analyze(data, base)
-        _importState.update { it.copy(busy = false) }
+        val analysis = withContext(Dispatchers.Default) {
+            ColumnMapper.analyze(data, base)
+        }
+        _importState.update { it.copy(busy = false, progressStage = null) }
         _passwordPrompt.value = null
         _sheetChoicePrompt.value = null
         _columnMappingPrompt.value = mappingPromptState(
@@ -2520,6 +4474,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             notice = notice,
             editingSaved = prefill != null,
         )
+        markCurrentQueued(QueuedImportStatus.WAITING)
         return true
     }
 
@@ -2529,16 +4484,49 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         fileHash: String,
         alreadyImported: Boolean,
     ): Boolean {
+        _importState.update {
+            it.copy(
+                busy = true,
+                progressStage = "Checking against your ledger",
+            )
+        }
         val current = awaitCurrent()
-        val existing = existingTransactions(current)
-        val preview = buildPreview(
-            result = result,
-            fileName = picked.fileName,
-            existing = existing,
-        )
-        val resolver = StatementIdentityResolver(current, preview.source)
-        preview.transactions.forEach { resolver.resolve(it.transaction) }
-        preview.holdings.forEach { resolver.resolve(it) }
+        val readAgainHash = pending.readAgainHash
+        val readAgainBatchId = pending.readAgainBatchId
+        val committedKeys = importBatches.value
+            .filter {
+                it.status == ImportBatchStatus.COMMITTED &&
+                    it.fileHash != null && it.parserVersion != null
+            }
+            .map { FileImportKey(it.fileHash!!, it.parserVersion!!) }
+            .toSet()
+        val cancelledMemory = cancelledLegMemory.value
+        // Classification (buildPreview), identity resolution and
+        // needs-review mapping over a large statement are CPU
+        // work: Default, never Main. This ran on Main and froze
+        // the UI after the picker (ANR "kill app or wait").
+        val staged = withContext(Dispatchers.Default) {
+            val existing = existingTransactions(current)
+            val preview = buildPreview(
+                result = result,
+                fileName = picked.fileName,
+                existing = existing,
+                fileHash = fileHash,
+                committedFileKeys = committedKeys,
+                cancelledMemory = cancelledMemory,
+            )
+            val resolver = StatementIdentityResolver(current, preview.source)
+            preview.transactions.forEach { resolver.resolve(it.transaction) }
+            preview.holdings.forEach { resolver.resolve(it) }
+            val reviewRows = needsReviewRows(preview, resolver)
+            val existingById = existing.associateBy { it.id }
+            Triple(preview, resolver, reviewRows) to existingById
+        }
+        // Cooperative cancel: a cancelled read must not publish
+        // a preview over the skip/next-file state.
+        currentCoroutineContext().ensureActive()
+        val (preview, resolver, reviewRows) = staged.first
+        val existingById = staged.second
         // Prompts close, but the pending file/table/mapping are
         // retained while the preview is staged so the banner can
         // edit or forget the mapping; commit/discard/reset clear
@@ -2552,34 +4540,68 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         _passwordPrompt.value = null
         _sheetChoicePrompt.value = null
         _columnMappingPrompt.value = null
-        val reviewRows = needsReviewRows(preview, resolver)
-        val existingById = existing.associateBy { it.id }
-        _importState.value = ImportUiState(
+        val stagedState = ImportUiState(
             preview = preview,
             phase = ImportPhase.PREVIEW,
             resolver = resolver,
             fileHash = fileHash,
             needsReview = reviewRows,
-            reviewEdits = reviewRows.associate {
-                it.index to NeedsReviewEdit.from(it.transaction)
-            },
+            reviewEdits = defaultReviewEdits(reviewRows),
             conflictExisting = preview.transactions.mapNotNull { row ->
                 val conflict = row.classification
                     as? Classification.Conflict ?: return@mapNotNull null
                 existingById[conflict.existingId]
                     ?.let { row.index to it }
             }.toMap(),
-            message = if (alreadyImported) {
-                "You have imported this exact file before. " +
-                    "Rows already in your ledger are marked Duplicate."
-            } else {
-                null
-            },
+            message = listOfNotNull(
+                // Earlier queue files that failed/were skipped are
+                // said here, not buried on the Inbox queue card.
+                queueNotes.joinToString(" ").ifEmpty { null },
+                when {
+                    readAgainBatchId != null && readAgainHash == null ->
+                        "Reading this file again: the earlier import " +
+                            "has no stored file fingerprint, so this " +
+                            "cannot be checked against it. Rows " +
+                            "already in your ledger are marked " +
+                            "Duplicate."
+                    readAgainBatchId != null &&
+                        readAgainHash != fileHash ->
+                        "This is not the same file as the history " +
+                            "entry you chose to read again (the " +
+                            "file fingerprint differs). Review it " +
+                            "as a new statement, or cancel and pick " +
+                            "the original file."
+                    readAgainBatchId != null ->
+                        "This is the same file as that history " +
+                            "entry. Rows already in your ledger " +
+                            "are marked Duplicate, and committing " +
+                            "it again adds nothing new."
+                    preview.alreadyImported || alreadyImported ->
+                        "You have imported this exact file before. " +
+                            "Rows already in your ledger are marked " +
+                            "Duplicate, and committing it again " +
+                            "adds nothing."
+                    else -> null
+                },
+            ).joinToString(" ").ifEmpty { null },
             usedSavedMappingSignature = pending.usedSavedSignature,
             pendingMappingRemember = pending.pendingSave != null,
             canEditMapping = pending.previewMapping != null &&
                 pending.mappingData != null && pending.file != null,
         )
+        // Warm the row-plan cache on Default BEFORE publishing:
+        // its lazy first read otherwise runs planImportRows over
+        // the whole preview in composition on Main (the
+        // close-app/ANR class).
+        withContext(Dispatchers.Default) {
+            stagedState.commitCount
+            stagedState.blockers
+            stagedState.blockingReviewCount
+        }
+        currentCoroutineContext().ensureActive()
+        _importState.value = stagedState
+        queueNotes.clear()
+        markCurrentQueued(QueuedImportStatus.WAITING)
         return true
     }
 
@@ -2697,9 +4719,28 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         useSavedPassword: Boolean,
     ): Boolean {
         val picked = pending.file ?: return false
-        val fileHash = StatementFormatDetector.sha256Hex(picked.bytes)
+        val override = pending.formatOverride
+        val fileHash = withContext(Dispatchers.Default) {
+            StatementFormatDetector.sha256Hex(picked.bytes)
+        }
         val alreadyImported = importBatches.value.any {
-            it.fileHash == fileHash && it.status == ImportBatchStatus.COMMITTED
+            it.fileHash == fileHash &&
+                it.parserVersion == INGEST_PARSER_VERSION &&
+                it.status == ImportBatchStatus.COMMITTED
+        }
+        // Match-columns override: skip broker detection entirely and
+        // go straight to saved mapping / column mapper.
+        if (override == ImportFormatOverride.MATCH_COLUMNS) {
+            if (tryAutoMapOrPrompt(picked, fileHash, alreadyImported)) {
+                return true
+            }
+            failCurrentImport(
+                "Columns could not be matched in that file: it is " +
+                    "not a readable CSV or Excel statement. Pick a " +
+                    "CSV/XLSX export, or choose Auto-detect and try " +
+                    "again. Nothing was added.",
+            )
+            return true
         }
         // Reactive saved-password retry (Chavanni preview.py
         // _run_with_saved_pdf_passwords): parse first, and only on
@@ -2711,35 +4752,36 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         // loaded array; a supplied-but-wrong password never falls
         // through to the saved one.
         var savedPasswordTried = false
+        _importState.update {
+            it.copy(busy = true, progressStage = "Reading your statement")
+        }
         try {
             val result = withContext(Dispatchers.IO) {
-                statementParser.parseWithSavedPasswords(
-                    picked.bytes, picked.fileName, picked.mimeType,
-                    password,
-                    selectedSheet = pending.selectedSheet,
-                ) {
-                    if (!useSavedPassword) {
-                        emptyList()
-                    } else {
-                        val saved = casPasswordStore.load()
-                        savedPasswordTried = saved != null
-                        listOfNotNull(saved)
-                    }
-                }
+                parseWithOverride(
+                    picked = picked,
+                    override = override,
+                    password = password,
+                    useSavedPassword = useSavedPassword,
+                    onSavedPasswordTried = { savedPasswordTried = true },
+                )
             }
             if (result.transactions.isEmpty() && result.holdings.isEmpty()) {
                 // Before giving up on an unrecognised CSV/XLSX, check saved
                 // column mappings or offer the interactive Column Mapper UI.
-                if (result.source == SourceKind.UNKNOWN &&
+                // An explicit override is never second-guessed by the
+                // mapper: the chosen parser read no rows, and that
+                // is the answer to report.
+                if (override == ImportFormatOverride.AUTO &&
+                    result.source == SourceKind.UNKNOWN &&
                     tryAutoMapOrPrompt(picked, fileHash, alreadyImported)
                 ) {
                     return true
                 }
-                clearPendingImport()
-                _importState.value = ImportUiState(
-                    message = result.warnings.firstOrNull()
-                        ?: "No transactions or holdings were recognised in that file. " +
-                        "Check it is a detailed CAS or broker statement export.",
+                failCurrentImport(
+                    result.warnings.firstOrNull()
+                        ?: "No transactions or holdings were recognised " +
+                        "in that file. Check it is a detailed CAS or " +
+                        "broker statement export.",
                 )
                 return true
             }
@@ -2747,7 +4789,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: SheetChoiceRequiredException) {
-            _importState.update { it.copy(busy = false) }
+            _importState.update { it.copy(busy = false, progressStage = null) }
             _passwordPrompt.value = null
             _columnMappingPrompt.value = null
             _sheetChoicePrompt.value = SheetChoicePromptState(
@@ -2755,21 +4797,24 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 sheets = error.sheets,
                 message = error.message ?: "Choose which sheet to read from this workbook.",
             )
+            markCurrentQueued(QueuedImportStatus.WAITING)
             return false
         } catch (error: WrongPdfPasswordException) {
-            _importState.update { it.copy(busy = false) }
+            _importState.update { it.copy(busy = false, progressStage = null) }
             _sheetChoicePrompt.value = null
             _columnMappingPrompt.value = null
             _passwordPrompt.value = PasswordPromptState(
                 fileName = sanitizeFileName(picked.fileName) ?: "Statement PDF",
                 error = if (password != null || savedPasswordTried) {
-                    "That password did not open the statement. " +
-                        "$CAS_PASSWORD_HINT Nothing was added."
+                    // §8.1 short form, inline in the password sheet.
+                    "Check the password and try again. Nothing " +
+                        "on this phone was changed. $CAS_PASSWORD_HINT"
                 } else {
                     null
                 },
                 busy = false,
             )
+            markCurrentQueued(QueuedImportStatus.WAITING)
             return false
         } catch (error: StatementImportException) {
             // The parser already wrote a staged, actionable message
@@ -2777,9 +4822,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             // password-protected ZIP, unreadable spreadsheet...).
             // Surface it verbatim; a generic line would throw away
             // the one clue the user can act on.
-            clearPendingImport()
-            _importState.value = ImportUiState(
-                message = error.message?.takeIf { it.isNotBlank() }
+            failCurrentImport(
+                error.message?.takeIf { it.isNotBlank() }
                     ?: "That statement could not be read " +
                     "(stage: ${error.stage.name.lowercase()}). Check " +
                     "it is a supported CAMS, KFintech, MFCentral, " +
@@ -2792,18 +4836,29 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
             // extraction/decrypt failure (unsupported encryption,
             // corrupt PDF, permissions block, reader failed to
             // start), whose message names its stage already.
-            clearPendingImport()
-            _importState.value = ImportUiState(
-                message = error.message?.takeIf { it.isNotBlank() }
+            failCurrentImport(
+                error.message?.takeIf { it.isNotBlank() }
                     ?: "That PDF could not be read (stage: extract). " +
                     "Download the original statement attachment " +
                     "and pick that file. Nothing was added.",
             )
             return true
         } catch (error: Exception) {
-            clearPendingImport()
-            _importState.value = ImportUiState(
-                message = "That statement could not be read " +
+            failCurrentImport(
+                "That statement could not be read " +
+                    "(stage: parse). Check it is a supported CAMS, " +
+                    "KFintech, MFCentral, NSDL, CDSL or broker " +
+                    "statement, then try again. Nothing was added.",
+            )
+            return true
+        } catch (error: LinkageError) {
+            // A parser class failing to initialize (v0.4.8: ICU
+            // rejected a Java-only regex flag in a static
+            // initializer) is an Error, not an Exception — it must
+            // surface as a staged import failure, never crash the
+            // app, including from the onboarding import entry.
+            failCurrentImport(
+                "That statement could not be read " +
                     "(stage: parse). Check it is a supported CAMS, " +
                     "KFintech, MFCentral, NSDL, CDSL or broker " +
                     "statement, then try again. Nothing was added.",
@@ -2812,10 +4867,186 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * Parse honouring the format override. Tabular overrides force
+     * the chosen core parser; CAS/JSON overrides refuse a file of
+     * the wrong container kind instead of letting content detection
+     * quietly read it as something else. Runs on IO.
+     */
+    private fun parseWithOverride(
+        picked: PendingStatementFile,
+        override: ImportFormatOverride,
+        password: CharArray?,
+        useSavedPassword: Boolean,
+        onSavedPasswordTried: () -> Unit,
+    ): ParseResult {
+        val detected = StatementFormatDetector.detect(
+            picked.bytes, picked.fileName, picked.mimeType,
+        )
+        fun wrongKind(expected: String): Nothing =
+            throw StatementImportException(
+                ImportStage.ROUTE,
+                "You chose \"${override.label}\" but that file is " +
+                    "not $expected. Choose Auto-detect, or pick the " +
+                    "matching statement file. Nothing was added.",
+            )
+        val forced = override.tabularParser
+        if (forced != null) {
+            return try {
+                when (detected) {
+                    StatementFormat.XLSX -> XlsxImport.parse(
+                        picked.bytes,
+                        forced = forced,
+                        selectedSheet = pending.selectedSheet,
+                        fileName = picked.fileName,
+                    )
+                    StatementFormat.CSV -> TabularParsers.parseCsv(
+                        picked.bytes,
+                        forced = forced,
+                        fileName = picked.fileName,
+                    )
+                    else -> wrongKind("a CSV or Excel export")
+                }
+            } catch (error: SheetChoiceRequiredException) {
+                throw error
+            } catch (error: StatementImportException) {
+                throw error
+            } catch (error: Exception) {
+                throw StatementImportException(
+                    ImportStage.PARSE,
+                    "That file could not be read as " +
+                        "${override.label} (stage: parse). " +
+                        (error.message?.let {
+                            com.homefolio.ingest.maskPansInText(it)
+                                .take(200) + " "
+                        } ?: "") +
+                        "Check the export, or choose Auto-detect. " +
+                        "Nothing was added.",
+                    error,
+                )
+            }
+        }
+        return when (override) {
+            ImportFormatOverride.CHAVANNI_CSV -> {
+                if (detected != StatementFormat.CSV &&
+                    detected != StatementFormat.XLSX
+                ) {
+                    wrongKind("a CSV or Excel file")
+                }
+                val extracted = statementParser.extractTabularForMapping(
+                    picked.bytes, picked.fileName, picked.mimeType,
+                    pending.selectedSheet,
+                ) ?: throw StatementImportException(
+                    ImportStage.PARSE,
+                    "That file could not be read as a Chavanni CSV " +
+                        "template (stage: parse): no heading row " +
+                        "was found. Download the template from " +
+                        "Inbox and fill that in. Nothing was added.",
+                )
+                try {
+                    ChavanniCsvParser.parse(extracted.first)
+                } catch (error: Exception) {
+                    throw StatementImportException(
+                        ImportStage.PARSE,
+                        "That file could not be read as a Chavanni " +
+                            "CSV template (stage: parse). " +
+                            (error.message?.let {
+                                com.homefolio.ingest
+                                    .maskPansInText(it).take(200) + " "
+                            } ?: "") +
+                            "Nothing was added.",
+                        error,
+                    )
+                }
+            }
+            ImportFormatOverride.CAS_PDF -> {
+                if (detected != StatementFormat.PDF &&
+                    detected != StatementFormat.ZIP
+                ) {
+                    wrongKind("a CAS PDF")
+                }
+                val result = statementParser.parseWithSavedPasswords(
+                    picked.bytes, picked.fileName, picked.mimeType,
+                    password,
+                    selectedSheet = pending.selectedSheet,
+                ) {
+                    if (!useSavedPassword) {
+                        emptyList()
+                    } else {
+                        val saved = casPasswordStore.load()
+                        if (saved != null) onSavedPasswordTried()
+                        listOfNotNull(saved)
+                    }
+                }
+                val casSources = setOf(
+                    SourceKind.CAMS_CAS, SourceKind.KFINTECH_CAS,
+                    SourceKind.MFCENTRAL_CAS, SourceKind.NSDL_CAS,
+                    SourceKind.CDSL_CAS,
+                )
+                if (result.source !in casSources &&
+                    (result.transactions.isNotEmpty() ||
+                        result.holdings.isNotEmpty())
+                ) {
+                    throw StatementImportException(
+                        ImportStage.ROUTE,
+                        "You chose \"CAS PDF\" but that PDF read as " +
+                            "a different statement, not a CAMS, " +
+                            "KFintech, MFCentral, NSDL or CDSL CAS. " +
+                            "Choose Auto-detect to import it as " +
+                            "read. Nothing was added.",
+                    )
+                }
+                result
+            }
+            ImportFormatOverride.STATEMENT_JSON -> {
+                if (detected == StatementFormat.PDF ||
+                    detected == StatementFormat.ZIP ||
+                    detected == StatementFormat.XLSX
+                ) {
+                    wrongKind("a statement-v1 JSON file")
+                }
+                // Synthetic name/mime force the JSON route for a
+                // misnamed file; content sniffing already ran above.
+                statementParser.parse(
+                    picked.bytes, "statement.json",
+                    "application/json", password,
+                    selectedSheet = pending.selectedSheet,
+                )
+            }
+            else -> statementParser.parseWithSavedPasswords(
+                picked.bytes, picked.fileName, picked.mimeType,
+                password,
+                selectedSheet = pending.selectedSheet,
+            ) {
+                if (!useSavedPassword) {
+                    emptyList()
+                } else {
+                    val saved = casPasswordStore.load()
+                    if (saved != null) onSavedPasswordTried()
+                    listOfNotNull(saved)
+                }
+            }
+        }
+    }
+
     /** Per-row conflict decision: keep existing / keep both / replace. */
     fun setConflictChoice(index: Int, choice: RowConflictChoice) {
-        _importState.update {
-            it.copy(conflictChoices = it.conflictChoices + (index to choice))
+        _importState.update { state ->
+            // Only a real conflict row in this preview may carry
+            // a choice; a stale answer becomes a commit blocker
+            // ("names row X, which is not a conflict") with no
+            // user-fixable exit in review.
+            val row = state.preview?.transactions
+                ?.firstOrNull { it.index == index }
+            if (state.phase != ImportPhase.PREVIEW || state.busy ||
+                row?.classification !is Classification.Conflict
+            ) {
+                state
+            } else {
+                state.copy(
+                    conflictChoices = state.conflictChoices + (index to choice),
+                )
+            }
         }
     }
 
@@ -2857,8 +5088,18 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     /** Edit / include / exclude one needs-review row. */
     fun setReviewEdit(index: Int, edit: NeedsReviewEdit) {
-        _importState.update {
-            it.copy(reviewEdits = it.reviewEdits + (index to edit))
+        _importState.update { state ->
+            val row = state.needsReview.firstOrNull { it.index == index }
+                ?: return@update state
+            // Unfixable rows stay excluded whatever the toggle
+            // says: including one can never add it and must
+            // never block Add.
+            val effective = if (row.fixableByEdit) {
+                edit
+            } else {
+                edit.copy(included = false)
+            }
+            state.copy(reviewEdits = state.reviewEdits + (index to effective))
         }
     }
 
@@ -2920,7 +5161,32 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
         val preview = state.preview ?: return
         val resolver = state.resolver ?: return
         if (state.phase != ImportPhase.PREVIEW || state.busy) return
-        _importState.update { it.copy(busy = true, message = null) }
+        // Included needs-review rows that still cannot be added
+        // block commit at the state layer too, not only via the
+        // disabled Add button: committing past them would silently
+        // drop rows the user kept included.
+        if (state.blockingReviewCount > 0) {
+            _importState.update {
+                it.copy(
+                    message = "Fix or exclude " +
+                        "${state.blockingReviewCount} needs-review " +
+                        (if (state.blockingReviewCount == 1) {
+                            "row"
+                        } else {
+                            "rows"
+                        }) +
+                        " above before adding. Nothing was added.",
+                )
+            }
+            return
+        }
+        _importState.update {
+            it.copy(
+                busy = true, message = null,
+                progressStage = "Adding rows to your ledger",
+            )
+        }
+        importCommitting = true
         viewModelScope.launch {
             try {
                 // Refuse before any write when the plan is blocked:
@@ -2931,23 +5197,45 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 // check exists so the user sees the full blocker
                 // text, not a truncated commit-stage error.
                 val current = awaitCurrent()
-                val reversedIds = current.events
-                    .filterIsInstance<Reversal>()
-                    .map { it.reversesEventId }.toSet()
-                val currentExistingIds = current.events
-                    .filter { it !is Reversal && it.id !in reversedIds }
-                    .map { it.id }.toSet()
-                val plan = planImportRows(
-                    preview, state.conflictChoices,
-                    excludedIndexes = state.excludedIndexes,
-                    currentExistingIds = currentExistingIds,
-                    settledRemainderIndexes =
-                        state.settledRemainderIndexes,
-                )
+                // Unfixable needs-review rows are skipped, never
+                // blocking and never silently included (the
+                // repository refuses an included row that still
+                // needs review, which read as "Add doesn't work").
+                val unfixableIndexes = state.needsReview
+                    .filter { !it.fixableByEdit }
+                    .map { it.index }.toSet()
+                val effectiveReviewEdits = state.reviewEdits.mapValues {
+                    (index, edit) ->
+                    if (index in unfixableIndexes) {
+                        edit.copy(included = false)
+                    } else {
+                        edit
+                    }
+                }
+                val effectiveExcluded =
+                    state.excludedIndexes + unfixableIndexes
+                // Plan over the whole preview + ledger ids: CPU,
+                // off Main (repository commit does the same).
+                val plan = withContext(Dispatchers.Default) {
+                    val reversedIds = current.events
+                        .filterIsInstance<Reversal>()
+                        .map { it.reversesEventId }.toSet()
+                    val currentExistingIds = current.events
+                        .filter { it !is Reversal && it.id !in reversedIds }
+                        .map { it.id }.toSet()
+                    planImportRows(
+                        preview, state.conflictChoices,
+                        excludedIndexes = effectiveExcluded,
+                        currentExistingIds = currentExistingIds,
+                        settledRemainderIndexes =
+                            state.settledRemainderIndexes,
+                    )
+                }
                 if (plan.blockers.isNotEmpty()) {
                     _importState.update {
                         it.copy(
                             busy = false,
+                            progressStage = null,
                             message = plan.blockers.joinToString(" ") +
                                 " Nothing was added.",
                         )
@@ -2960,8 +5248,8 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     ImportCommitOptions(
                         fileHash = state.fileHash,
                         conflictChoices = state.conflictChoices,
-                        reviewEdits = state.reviewEdits,
-                        excludedIndexes = state.excludedIndexes,
+                        reviewEdits = effectiveReviewEdits,
+                        excludedIndexes = effectiveExcluded,
                         settledRemainderIndexes =
                             state.settledRemainderIndexes,
                     ),
@@ -2973,8 +5261,11 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                 // has committed. Undoing this batch deletes it.
                 var mappingSaveNote: String? = null
                 val pendingSave = pending.pendingSave
-                val encodedToSave =
+                val encodedToSave = if (result.alreadyImported) {
+                    null
+                } else {
                     pendingSave?.encodedToPersistOnCommit(true)
+                }
                 if (pendingSave != null && encodedToSave != null) {
                     val savedOk = runCatching {
                         preferences.saveColumnMapping(
@@ -2997,17 +5288,56 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     }
                 }
                 clearPendingImport()
+                markCurrentQueued(
+                    QueuedImportStatus.DONE,
+                    if (result.alreadyImported) {
+                        "Already imported; nothing added again."
+                    } else {
+                        "${result.inserted} rows added."
+                    },
+                )
+                currentQueuedId = null
+                val consentGranted =
+                    privacy.value.feedConsent.state == ConsentState.GRANTED
                 _importState.value = state.copy(
                     phase = ImportPhase.COMMITTED,
+                    priceRefreshConsentNeeded = !consentGranted &&
+                        !result.alreadyImported,
                     batch = result.batch,
                     commitResult = result,
                     busy = false,
+                    progressStage = null,
                     // Show every skip reason, not just the first:
                     // needs-review rows must not hide conflicts (or
                     // the reverse), or the committed counts cannot
                     // be checked against the approved preview.
                     message = listOfNotNull(
+                        if (result.alreadyImported) {
+                            "This exact file was already imported; " +
+                                "nothing was added again."
+                        } else {
+                            null
+                        },
                         mappingSaveNote,
+                        // Unfixable rows start excluded, so the
+                        // repository counts them as excluded, not
+                        // needs-review skipped; say them here or
+                        // they would vanish from the accounting.
+                        state.unfixableReviewCount
+                            .takeIf { it > 0 && !result.alreadyImported }
+                            ?.let {
+                                "$it " + if (it == 1) {
+                                    "row could not be added from this " +
+                                        "statement and was skipped; " +
+                                        "add it manually if it belongs " +
+                                        "in your ledger."
+                                } else {
+                                    "rows could not be added from this " +
+                                        "statement and were skipped; " +
+                                        "add them manually if they " +
+                                        "belong in your ledger."
+                                }
+                            },
                         result.needsReviewSkipped.takeIf { it > 0 }?.let {
                             "$it " + if (it == 1) {
                                 "row needs review and was not added."
@@ -3038,8 +5368,22 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                                             "not added."
                                     }
                             },
+                        // No consent: say so in the committed state
+                        // instead of leaving holdings silently
+                        // unpriced; the flag lets the UI offer Allow.
+                        if (!consentGranted && !result.alreadyImported) {
+                            "Prices were not fetched: allow price feeds " +
+                                "in Privacy centre to price these holdings."
+                        } else {
+                            null
+                        },
                     ).joinToString(" ").ifEmpty { null },
                 )
+                // Post-import refresh (Chavanni immediate.py): consent
+                // granted -> fetch now; otherwise prompt above stands.
+                if (consentGranted && !result.alreadyImported) {
+                    refreshPrices(importTriggered = true)
+                }
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -3052,10 +5396,13 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                     ).take(200)
                     it.copy(
                         busy = false,
+                        progressStage = null,
                         message = "Those transactions could not be added " +
                             "(stage: commit: $cause). Nothing was changed.",
                     )
                 }
+            } finally {
+                importCommitting = false
             }
         }
     }
@@ -3107,6 +5454,7 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
                         )
                     }
                 }
+                refreshPricesAfterLedgerChange()
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -3119,18 +5467,33 @@ class HomefolioStateHolder(application: Application) : AndroidViewModel(applicat
 
     fun resetImport() {
         clearPendingImport()
+        releaseQueueGrants(_importQueue.value, emptyList())
+        _importQueue.value = emptyList()
+        currentQueuedId = null
+        queueNotes.clear()
+        readAgainExpectation = null
         _importState.value = ImportUiState()
     }
 
-    /** Discard the preview: a stashed mapping is dropped unsaved. */
+    /**
+     * Discard the preview: a stashed mapping is dropped unsaved.
+     * In a batch this skips to the next queued file.
+     */
     fun cancelImport() {
-        clearPendingImport()
-        _importState.value = ImportUiState(message = "Import cancelled. Nothing was added.")
+        skipCurrentImport(
+            "Import cancelled. Nothing was added.",
+        )
     }
 
     companion object {
         const val FAMILY_SCOPE_ID: String = "family"
+        private const val GRANT_OR_APP_OPEN_DEDUP_KEY = "grant-or-app-open"
         private const val MAX_STATEMENT_BYTES = 64 * 1024 * 1024
+        private val TERMINAL_QUEUE_STATUSES = setOf(
+            QueuedImportStatus.DONE,
+            QueuedImportStatus.FAILED,
+            QueuedImportStatus.SKIPPED,
+        )
     }
 }
 
@@ -3154,6 +5517,198 @@ data class HoldingDetailState(
     val closed: ClosedPosition? = null,
 )
 
+
+/** One bonus-stripping evaluation shown on the Tax realised tab. */
+data class BonusStrippingNote(
+    val lotId: String,
+    val instrumentName: String,
+    val saleDate: LocalDate,
+    /** Bonus record date used (the Bonus event date; ex-date fallback). */
+    val recordDate: LocalDate,
+    /** Loss ignored under s.94(8); zero when unknown, never a guess. */
+    val ignoredLoss: BigDecimal,
+    val bonusCostAdded: BigDecimal,
+    /** True when the rule may apply but a figure is unknown. */
+    val bonusCostUnknown: Boolean,
+    val warnings: List<String> = emptyList(),
+)
+
+/**
+ * Alert-rule settings from the Inbox rules panel. Per-rule severity
+ * is applied over the engine result (the engine config carries one
+ * severity); enabled/thresholds go into [Alerts.Config] directly.
+ */
+data class AlertRuleSettings(
+    val enabled: Set<Alerts.RuleId> = Alerts.RuleId.entries.toSet(),
+    val severityByRule: Map<Alerts.RuleId, Alerts.Severity> =
+        Alerts.RuleId.entries.associateWith { Alerts.Severity.WARNING },
+    val headroomMinInr: BigDecimal = BigDecimal(50_000),
+    /** MM-DD; null start = year-round. */
+    val headroomWindowStartMmDd: String? = "03-01",
+    val headroomWindowEndMmDd: String? = "03-31",
+    /** Null = per-source default limit. */
+    val statementMaxAgeDays: Int? = null,
+    /** Null = per-feed default limit. */
+    val priceMaxAgeDays: Int? = null,
+    val concentrationPerPerson: Boolean = false,
+) {
+    fun toConfig(concentrationLimitPct: Int): Alerts.Config =
+        Alerts.Config(
+            enabled = enabled,
+            concentrationMaxPct = BigDecimal(concentrationLimitPct),
+            concentrationPerPerson = concentrationPerPerson,
+            statementMaxAgeDays = statementMaxAgeDays,
+            priceMaxAgeDays = priceMaxAgeDays,
+            headroomMinInr = headroomMinInr,
+            headroomWindowStartMmDd = headroomWindowStartMmDd,
+            headroomWindowEndMmDd = headroomWindowEndMmDd,
+        )
+
+    fun encode(): String = listOf(
+        "v1",
+        "enabled=" + enabled.joinToString(",") { it.name },
+        "sev=" + severityByRule.entries.joinToString(",") {
+            "${it.key.name}:${it.value.name}"
+        },
+        "headroom=" + headroomMinInr.stripTrailingZeros().toPlainString(),
+        "winStart=" + (headroomWindowStartMmDd ?: ""),
+        "winEnd=" + (headroomWindowEndMmDd ?: ""),
+        "stmtDays=" + (statementMaxAgeDays?.toString() ?: ""),
+        "priceDays=" + (priceMaxAgeDays?.toString() ?: ""),
+        "perPerson=" + if (concentrationPerPerson) "1" else "0",
+    ).joinToString("|")
+
+    companion object {
+        /** Tolerant decode: unknown/garbled fields keep defaults. */
+        fun decode(encoded: String): AlertRuleSettings {
+            if (encoded.isBlank()) return AlertRuleSettings()
+            val fields = encoded.split('|').mapNotNull { part ->
+                val idx = part.indexOf('=')
+                if (idx <= 0) null else {
+                    part.substring(0, idx) to part.substring(idx + 1)
+                }
+            }.toMap()
+            val defaults = AlertRuleSettings()
+            val enabled = fields["enabled"]?.let { raw ->
+                if (raw.isEmpty()) {
+                    emptySet()
+                } else {
+                    raw.split(',').mapNotNull { name ->
+                        Alerts.RuleId.entries
+                            .firstOrNull { it.name == name }
+                    }.toSet()
+                }
+            } ?: defaults.enabled
+            val severity = defaults.severityByRule.toMutableMap()
+            fields["sev"]?.split(',')?.forEach { entry ->
+                val parts = entry.split(':')
+                if (parts.size == 2) {
+                    val rule = Alerts.RuleId.entries
+                        .firstOrNull { it.name == parts[0] }
+                    val sev = Alerts.Severity.entries
+                        .firstOrNull { it.name == parts[1] }
+                    if (rule != null && sev != null) severity[rule] = sev
+                }
+            }
+            fun mmDd(key: String, fallback: String?): String? =
+                when (val raw = fields[key]) {
+                    null -> fallback
+                    "" -> null
+                    else -> raw.takeIf {
+                        Regex("""^\d{2}-\d{2}$""").matches(it)
+                    } ?: fallback
+                }
+            return AlertRuleSettings(
+                enabled = enabled,
+                severityByRule = severity,
+                headroomMinInr = fields["headroom"]
+                    ?.toBigDecimalOrNull() ?: defaults.headroomMinInr,
+                headroomWindowStartMmDd = mmDd(
+                    "winStart", defaults.headroomWindowStartMmDd,
+                ),
+                headroomWindowEndMmDd = mmDd(
+                    "winEnd", defaults.headroomWindowEndMmDd,
+                ),
+                statementMaxAgeDays = fields["stmtDays"]?.toIntOrNull(),
+                priceMaxAgeDays = fields["priceDays"]?.toIntOrNull(),
+                concentrationPerPerson = fields["perPerson"] == "1",
+            )
+        }
+    }
+}
+
+/**
+ * Format override for the next picked file(s): force a specific
+ * parser instead of auto-detecting. Tabular overrides call the
+ * core parser directly with `forced =`, so a misdetected broker
+ * file is read by the chosen broker's rules or refused by them —
+ * never silently read by another broker's.
+ */
+enum class ImportFormatOverride(val label: String, val hint: String) {
+    AUTO("Auto-detect", "Work out the format from the file itself."),
+    CAS_PDF(
+        "CAS PDF",
+        "CAMS, KFintech, MFCentral, NSDL or CDSL consolidated statement.",
+    ),
+    ZERODHA("Zerodha tradebook", "Console tradebook CSV or XLSX."),
+    GROWW("Groww", "Groww order-history / statement export."),
+    KUVERA("Kuvera", "Kuvera transactions export."),
+    UPSTOX("Upstox tradebook", "Upstox tradebook export."),
+    KOTAK_NEO("Kotak Neo", "Kotak Neo trade report."),
+    DEPOSITORY_TABULAR(
+        "CDSL Easi / depository file",
+        "CDSL Easi transaction file or transaction-cum-holding CSV.",
+    ),
+    GENERIC_CSV(
+        "Generic broker CSV/XLSX",
+        "Read with the generic column aliases, no broker rules.",
+    ),
+    CHAVANNI_CSV(
+        "Chavanni CSV template",
+        "The downloadable template format (account, pan, kind, …).",
+    ),
+    STATEMENT_JSON(
+        "Statement-v1 JSON",
+        "A statement-v1 JSON file, even if misnamed.",
+    ),
+    MATCH_COLUMNS(
+        "Match columns myself",
+        "Skip broker detection; you say what each column means.",
+    ),
+    ;
+
+    /** Core tabular parser this override forces, when it has one. */
+    val tabularParser: TabularParser?
+        get() = when (this) {
+            ZERODHA -> ZerodhaTradebookParser
+            GROWW -> GrowwParser
+            KUVERA -> KuveraParser
+            UPSTOX -> UpstoxParser
+            KOTAK_NEO -> KotakNeoParser
+            DEPOSITORY_TABULAR -> DepositoryTabularParser
+            GENERIC_CSV -> GenericCsvParser
+            else -> null
+        }
+}
+
+enum class QueuedImportStatus {
+    QUEUED, READING, WAITING, DONE, FAILED, SKIPPED,
+}
+
+/** One file in the multi-file batch import queue. */
+data class QueuedImport(
+    val id: UUID,
+    val uri: String,
+    val fileName: String?,
+    val sizeBytes: Long?,
+    val formatOverride: ImportFormatOverride,
+    val status: QueuedImportStatus = QueuedImportStatus.QUEUED,
+    /** Outcome line for done/failed/skipped files. */
+    val message: String? = null,
+    /** History batch this file is being read again for, if any. */
+    val readAgainBatchId: UUID? = null,
+)
+
 data class PersonTaxState(
     val personId: UUID,
     val personName: String,
@@ -3164,10 +5719,34 @@ data class PersonTaxState(
     /** Null outside the current FY (harvesting is a today decision). */
     val harvesting: HarvestingReport?,
     val dividendsAndInterest: BigDecimal,
+    /**
+     * Net same-day speculative gain for the FY (negative = loss).
+     * Null when a match amount is unknown; zero with
+     * [speculativeMatchCount] 0 means no same-day trades.
+     */
+    val speculativeNetGain: BigDecimal? = BigDecimal.ZERO,
+    val speculativeMatchCount: Int = 0,
     val incomeSummary: IncomeSummary = IncomeSummariser.summarise(emptyList(), estimate.financialYear),
+    /** Bonus-stripping (s.94(8)) evaluations for this FY's sales. */
+    val bonusStrippingNotes: List<BonusStrippingNote> = emptyList(),
+    /** Stripped loss added to the cost of bonus lots still open. */
+    val bonusCostAddedToOpenLots: BigDecimal = BigDecimal.ZERO,
     val excludedCount: Int,
     val worksheetCsv: String,
+    /** True for the family-unattributed bucket, not a real PAN. */
+    val isUnattributed: Boolean = false,
 ) {
+    /**
+     * Slab-taxable total including speculative profit (Chavanni
+     * gains.py: a positive speculative net is slab income; a
+     * speculation loss carries forward and never offsets other
+     * income). Unknown speculative net (null) contributes
+     * nothing here and stays visible via [speculativeNetGain].
+     */
+    val slabTaxableTotal: BigDecimal
+        get() = incomeSummary.slabTaxableTotal +
+            (speculativeNetGain?.takeIf { it.signum() > 0 } ?: BigDecimal.ZERO)
+
     private fun sumWhere(predicate: (SectionKind) -> Boolean): BigDecimal =
         estimate.classified
             .filter { predicate(it.sectionKind) }
@@ -3195,50 +5774,71 @@ data class TaxUiState(
     val people: List<PersonTaxState>,
     val disclaimer: String,
     val rulesCheckedDate: LocalDate,
+    /**
+     * Gains/income with no account owner and no attributed
+     * person (family scope only). Counted in every family
+     * total below so they never vanish; not a PAN, so it
+     * carries no 112A headroom.
+     */
+    val unattributed: PersonTaxState? = null,
 ) {
+    private val allPeople: List<PersonTaxState>
+        get() = people + listOfNotNull(unattributed)
+
     val realisedTotal: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.realisedTotal }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, person -> acc + person.realisedTotal }
     val longTermEquity: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.longTermEquity }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, person -> acc + person.longTermEquity }
     val shortTermEquity: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.shortTermEquity }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, person -> acc + person.shortTermEquity }
     val otherGains: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.otherGains }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, person -> acc + person.otherGains }
     val dividendsAndInterest: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, person -> acc + person.dividendsAndInterest }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, person -> acc + person.dividendsAndInterest }
+    /** Null when any person's speculative result is unknown. */
+    val speculativeNetGain: BigDecimal?
+        get() = if (allPeople.any { it.speculativeNetGain == null }) {
+            null
+        } else {
+            allPeople.fold(BigDecimal.ZERO) { acc, p ->
+                acc + (p.speculativeNetGain ?: BigDecimal.ZERO)
+            }
+        }
+    val speculativeMatchCount: Int
+        get() = allPeople.sumOf { it.speculativeMatchCount }
     val slabTaxableIncome: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.incomeSummary.slabTaxableTotal }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, p -> acc + p.slabTaxableTotal }
     val exemptIncome: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.incomeSummary.exemptTotal }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, p -> acc + p.incomeSummary.exemptTotal }
     val conditionalIncome: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.incomeSummary.conditionalTotal }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, p -> acc + p.incomeSummary.conditionalTotal }
     val estimatedKnownTax: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.knownTax }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.knownTax }
     val carryForwardShortTermLoss: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardShortTermLoss }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardShortTermLoss }
     val carryForwardLongTermLoss: BigDecimal
-        get() = people.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardLongTermLoss }
+        get() = allPeople.fold(BigDecimal.ZERO) { acc, p -> acc + p.estimate.carryForwardLongTermLoss }
     /** Null when any person's speculative result was not computed. */
     val carryForwardSpeculativeLoss: BigDecimal?
-        get() = if (people.any {
+        get() = if (allPeople.any {
                 it.estimate.carryForwardSpeculativeLoss == null
             }
         ) {
             null
         } else {
-            people.fold(BigDecimal.ZERO) { acc, p ->
+            allPeople.fold(BigDecimal.ZERO) { acc, p ->
                 acc + (p.estimate.carryForwardSpeculativeLoss
                     ?: BigDecimal.ZERO)
             }
         }
     val carryForwardUnknown: Boolean
-        get() = people.any { it.estimate.carryForwardUnknown }
-    val unknownGainCount: Int get() = people.sumOf { it.unknownGainCount }
+        get() = allPeople.any { it.estimate.carryForwardUnknown }
+    val unknownGainCount: Int get() = allPeople.sumOf { it.unknownGainCount }
     /** Equity dividends summed over people, by Schedule OS period. */
     val dividendPeriodTotals: List<Pair<String, BigDecimal>>
-        get() = people.firstOrNull()?.incomeSummary?.dividendPeriods
+        get() = allPeople.firstOrNull()?.incomeSummary?.dividendPeriods
             ?.mapIndexed { index, period ->
-                period.label to people.fold(BigDecimal.ZERO) { acc, p ->
+                period.label to allPeople.fold(BigDecimal.ZERO) { acc, p ->
                     acc + (p.incomeSummary.dividendPeriods
                         .getOrNull(index)?.dividendTotal ?: BigDecimal.ZERO)
                 }
@@ -3342,7 +5942,15 @@ data class ImportUiState(
     val resolver: StatementIdentityResolver? = null,
     val fileHash: String? = null,
     val busy: Boolean = false,
+    /** User-visible stage while [busy]: Reading/Checking/Adding. */
+    val progressStage: String? = null,
     val message: String? = null,
+    /**
+     * Committed while price feeds are not allowed: prices were not
+     * fetched and the committed screen should offer the consent
+     * prompt instead of leaving holdings silently unpriced.
+     */
+    val priceRefreshConsentNeeded: Boolean = false,
     /** Saved mapping this preview used (banner Forget/Edit). */
     val usedSavedMappingSignature: String? = null,
     /** Mapping will be remembered only if this preview commits. */
@@ -3365,13 +5973,21 @@ data class ImportUiState(
     val settledRemainderIndexes: Set<Int>
         get() = settledRemainderAnswers.filterValues { it }.keys
 
-    private fun rowPlan() = preview?.let {
-        planImportRows(
-            it, conflictChoices,
-            excludedIndexes = excludedIndexes,
-            settledRemainderIndexes = settledRemainderIndexes,
-        )
+    // Cached per state instance: blockers/commitCount/
+    // blockingReviewCount/supersededCount are read several
+    // times per recomposition, and each used to recompute
+    // planImportRows over the whole preview on Main.
+    private val cachedRowPlan by lazy {
+        preview?.let {
+            planImportRows(
+                it, conflictChoices,
+                excludedIndexes = excludedIndexes,
+                settledRemainderIndexes = settledRemainderIndexes,
+            )
+        }
     }
+
+    private fun rowPlan() = cachedRowPlan
 
     /**
      * Pre-validation blockers for the current answers (unanswered
@@ -3390,26 +6006,39 @@ data class ImportUiState(
         get() = rowPlan()?.supersededIndexes?.size ?: 0
 
     /**
-     * Included needs-review rows that still cannot be added. Commit
-     * stays blocked until each is fixed or excluded, so a row is
-     * never silently dropped.
+     * Included fixable needs-review rows whose edit is still
+     * invalid. Commit stays blocked until each is fixed or
+     * excluded, so a row the user kept is never silently
+     * dropped. Unfixable rows never block: they start excluded
+     * (defaultReviewEdits) and are counted as skipped in the
+     * committed message.
      */
     val blockingReviewCount: Int
         get() {
             val plan = rowPlan() ?: return 0
             return needsReview.count { row ->
+                if (!row.fixableByEdit) return@count false
                 if (row.index !in plan.insertIndexes) return@count false
                 val edit = reviewEdits[row.index]
                     ?: NeedsReviewEdit.from(row.transaction)
-                edit.included && (!row.fixableByEdit ||
-                    !validateNeedsReviewEdit(row.transaction, edit).isValid)
+                edit.included &&
+                    !validateNeedsReviewEdit(row.transaction, edit).isValid
             }
         }
+
+    /** Needs-review rows editing cannot fix; skipped on Add. */
+    val unfixableReviewCount: Int
+        get() = needsReview.count { !it.fixableByEdit }
 
     /** Rows that will be appended on commit, given current decisions. */
     val commitCount: Int
         get() {
             val current = preview ?: return 0
+            // Already-imported file: commit inserts nothing, so
+            // Add must read 0 (and stay disabled) even when the
+            // statement carries holdings that would otherwise
+            // count as opening lots below.
+            if (current.alreadyImported) return 0
             val plan = rowPlan() ?: return 0
             // Mirror the repository's opening-lot rule exactly, or
             // the preview promises rows commit then skips: a holding
@@ -3439,3 +6068,93 @@ data class ImportUiState(
             return insertable + holdingsOnly
         }
 }
+
+/**
+ * Ledger export for [scope]. Masked identifiers only; unknown
+ * stays blank. Reversals are judged against the whole ledger
+ * (a reversal filed under another account still reverses), then
+ * only the scope's own events are written.
+ */
+internal fun ledgerCsvExport(
+    data: PortfolioData,
+    scope: PanScope = PanScope.Family,
+): String = buildString {
+    appendLine("date,person,account_masked,instrument,type,quantity,amount_inr,source")
+    val reversedIds = data.events.filterIsInstance<Reversal>()
+        .map { it.reversesEventId }.toSet()
+    ScopeSelection.scopedEvents(data, scope)
+        .filter { it !is Reversal && it.id !in reversedIds }
+        .sortedWith(compareBy({ it.meta.businessDate }, { it.meta.recordedAt }))
+        .forEach { event ->
+            val account = data.accountsById[event.meta.accountId]
+            // Same attribution as every total: account owner
+            // first, else the event's person
+            // (ProjectionContext.effectivePersonId). The
+            // reverse filed rows under a person the totals
+            // never credited.
+            val personId = account?.personId ?: event.meta.personId
+            val person = personId?.let {
+                data.peopleById[it]?.displayName
+            } ?: ""
+            val instrument = data.instrumentsById[event.meta.instrumentId]
+            val (type, quantity, amount) = when (event) {
+                is Buy -> Triple(
+                    "Buy",
+                    event.quantity.toPlainString(),
+                    event.resolvedTotalCost?.amount?.toPlainString() ?: "",
+                )
+                is Sell -> Triple(
+                    "Sell",
+                    event.quantity.toPlainString(),
+                    event.resolvedProceeds?.amount?.toPlainString() ?: "",
+                )
+                is DividendReinvest -> Triple(
+                    "Dividend reinvested",
+                    event.quantity.toPlainString(),
+                    event.dividendAmount?.amount?.toPlainString() ?: "",
+                )
+                is Dividend -> Triple("Dividend", "", event.amount.amount.toPlainString())
+                is Interest -> Triple("Interest", "", event.amount.amount.toPlainString())
+                is Fee -> Triple("Fee", "", event.amount.amount.toPlainString())
+                is OpeningLot -> Triple(
+                    "Opening lot",
+                    event.quantity.toPlainString(),
+                    event.resolvedTotalCost?.amount?.toPlainString() ?: "",
+                )
+                is TransferIn -> Triple(
+                    "Transfer in",
+                    event.quantity.toPlainString(),
+                    event.resolvedTotalCost?.amount?.toPlainString() ?: "",
+                )
+                is TransferOut -> Triple(
+                    "Transfer out",
+                    event.quantity.toPlainString(),
+                    "",
+                )
+                is Split -> Triple(
+                    "Split ${event.ratioNumerator}:${event.ratioDenominator}",
+                    "",
+                    "",
+                )
+                is Bonus -> Triple(
+                    "Bonus ${event.ratioNumerator}:${event.ratioDenominator}",
+                    "",
+                    "",
+                )
+                else -> Triple(event::class.simpleName ?: "Event", "", "")
+            }
+            appendLine(
+                listOf(
+                    event.meta.businessDate?.toString() ?: "",
+                    CsvSafety.escapeCell(person),
+                    CsvSafety.escapeCell(account?.identifierMasked ?: ""),
+                    CsvSafety.escapeCell(instrument?.name ?: ""),
+                    CsvSafety.escapeCell(type),
+                    quantity,
+                    amount,
+                    event.meta.source.name,
+                ).joinToString(","),
+            )
+        }
+}
+
