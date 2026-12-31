@@ -47,9 +47,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.homefolio.app.feature.backup.BackupSection
-import com.homefolio.app.feature.backup.ScheduledBackupSection
-import com.homefolio.app.feature.diagnostics.DiagnosticsSection
 import com.homefolio.app.feature.manual.FormField
 import com.homefolio.app.ui.components.BackHeader
 import com.homefolio.app.ui.components.HfHaptics
@@ -98,9 +95,23 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
     var exportPreview by remember { mutableStateOf<String?>(null) }
     var deleteRequest by remember { mutableStateOf<DeleteDataPlan?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    // First feed enable runs the codes-only consent dialog
+    // (§8.11); the pending switch action runs only on Allow.
+    var pendingFeedAction by remember {
+        mutableStateOf<(() -> Unit)?>(null)
+    }
+    val consent = privacy.feedConsent
+    fun feedToggle(turningOn: Boolean, action: () -> Unit) {
+        if (turningOn &&
+            consent.state != ConsentState.GRANTED
+        ) {
+            pendingFeedAction = action
+        } else {
+            action()
+        }
+    }
     val context = LocalContext.current
 
-    val consent = privacy.feedConsent
     val perHoldingLookups = consent.canFetch(FeedSource.MFAPI_HISTORY) &&
         consent.canFetch(FeedSource.YAHOO_CHART)
 
@@ -109,7 +120,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
             .fillMaxSize()
             .background(HfColors.Background),
     ) {
-        BackHeader(title = "Privacy centre", onBack = null)
+        BackHeader(title = "Privacy & feeds", onBack = null)
         Hairline()
 
         Column(
@@ -123,19 +134,15 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                 DoubleArchMark(modifier = Modifier.size(HfShape.ArchMarkMedium))
                 Spacer(Modifier.height(HfSpace.Lg))
                 Text(
-                    text = "Your ledger stays on this phone",
+                    text = "Your ledger stays on this phone.",
                     modifier = Modifier.semantics { heading() },
                     color = HfColors.Ivory,
                     style = HfTextStyles.ScreenTitle,
                 )
                 Spacer(Modifier.height(HfSpace.Sm))
                 Text(
-                    text = "No account, no server and no analytics. Price requests " +
-                        "are the only thing that can leave: public files from " +
-                        "AMFI, NSE and BSE, plus mfapi.in and Yahoo Finance lookups " +
-                        "that send only fund or share codes — never your PAN, " +
-                        "holdings or amounts. Every request is listed below; " +
-                        "the newest 500 are kept.",
+                    text = "Price feeds send codes only, never amounts or PAN. " +
+                        "Every request is listed below.",
                     color = HfColors.Secondary,
                     style = HfTextStyles.Body,
                 )
@@ -261,15 +268,22 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                                 "Homefolio downloads public files from AMFI, " +
                                 "NSE and BSE, and — for per-holding lookups — asks " +
                                 "mfapi.in and Yahoo Finance using only scheme " +
-                                "codes or share symbols. No PAN, holdings or " +
-                                "amounts are sent.",
+                                "codes or share symbols. It also asks mfapi.in " +
+                                "for the Nifty 50 benchmark history using one " +
+                                "fixed public fund code, the same for every " +
+                                "user, nothing about your holdings. No PAN, " +
+                                "holdings or amounts are sent.",
                             color = HfColors.Secondary,
                             style = HfTextStyles.BodySmall,
                         )
                         Spacer(Modifier.height(HfSpace.Lg))
                         PrimaryButton(
                             text = "Allow price feeds",
-                            onClick = { state.grantFeedConsent() },
+                            onClick = {
+                                pendingFeedAction = {
+                                    state.grantFeedConsent()
+                                }
+                            },
                         )
                     }
                     Hairline()
@@ -279,7 +293,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     subtitle = FeedSource.AMFI_NAV.identifiersSent
                         .replaceFirstChar { it.uppercase() },
                     checked = consent.canFetch(FeedSource.AMFI_NAV),
-                    onCheckedChange = { state.setFeedEnabled(FeedSource.AMFI_NAV, it) },
+                    onCheckedChange = { on -> feedToggle(on) { state.setFeedEnabled(FeedSource.AMFI_NAV, on) } },
                 )
                 Hairline()
                 SwitchRow(
@@ -287,8 +301,10 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     subtitle = FeedSource.NSE_BHAVCOPY.identifiersSent
                         .replaceFirstChar { it.uppercase() },
                     checked = consent.canFetch(FeedSource.NSE_BHAVCOPY),
-                    onCheckedChange = {
-                        state.setFeedEnabled(FeedSource.NSE_BHAVCOPY, it)
+                    onCheckedChange = { on ->
+                        feedToggle(on) {
+                            state.setFeedEnabled(FeedSource.NSE_BHAVCOPY, on)
+                        }
                     },
                 )
                 Hairline()
@@ -298,20 +314,23 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     subtitle = FeedSource.BSE_BHAVCOPY.identifiersSent
                         .replaceFirstChar { it.uppercase() },
                     checked = consent.canFetch(FeedSource.BSE_BHAVCOPY),
-                    onCheckedChange = {
-                        state.setFeedEnabled(FeedSource.BSE_BHAVCOPY, it)
+                    onCheckedChange = { on ->
+                        feedToggle(on) {
+                            state.setFeedEnabled(FeedSource.BSE_BHAVCOPY, on)
+                        }
                     },
                 )
                 Hairline()
                 SwitchRow(
                     label = "NPS scheme NAV (Protean CRA)",
-                    subtitle = "Off by default: Protean's terms do not clearly " +
-                        "allow automatic downloads. " +
+                    subtitle = "Off by default. " +
                         FeedSource.NPS_NAV.identifiersSent
                             .replaceFirstChar { it.uppercase() },
                     checked = consent.canFetch(FeedSource.NPS_NAV),
-                    onCheckedChange = {
-                        state.setFeedEnabled(FeedSource.NPS_NAV, it)
+                    onCheckedChange = { on ->
+                        feedToggle(on) {
+                            state.setFeedEnabled(FeedSource.NPS_NAV, on)
+                        }
                     },
                 )
                 Hairline()
@@ -320,8 +339,10 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     subtitle = FeedSource.BENCHMARK_NIFTY50.identifiersSent
                         .replaceFirstChar { it.uppercase() },
                     checked = consent.canFetch(FeedSource.BENCHMARK_NIFTY50),
-                    onCheckedChange = {
-                        state.setFeedEnabled(FeedSource.BENCHMARK_NIFTY50, it)
+                    onCheckedChange = { on ->
+                        feedToggle(on) {
+                            state.setFeedEnabled(FeedSource.BENCHMARK_NIFTY50, on)
+                        }
                     },
                 )
                 Hairline()
@@ -330,7 +351,7 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     subtitle = "Off keeps requests generic. On sends scheme codes " +
                         "to mfapi.in and share symbols to Yahoo Finance only.",
                     checked = perHoldingLookups,
-                    onCheckedChange = { state.setPerHoldingLookups(it) },
+                    onCheckedChange = { on -> feedToggle(on) { state.setPerHoldingLookups(on) } },
                 )
                 if (consent.state == ConsentState.GRANTED) {
                     Hairline()
@@ -438,18 +459,6 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
             }
 
             Column {
-                BackupSection(state)
-            }
-
-            Column {
-                ScheduledBackupSection(state)
-            }
-
-            Column {
-                DiagnosticsSection(state)
-            }
-
-            Column {
                 SectionTitle("Your data")
                 Spacer(Modifier.height(HfSpace.Md))
                 Hairline()
@@ -487,15 +496,29 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     )
                 }
                 Hairline()
-                DestructiveRow(
-                    label = "Delete all data",
-                    subtitle = "Everything Homefolio stores on this phone. " +
-                        "This cannot be undone",
-                    contentDescription = "Delete all data. This is permanent.",
-                    onClick = {
-                        deleteRequest = state.deletePlan(DataCategory.entries.toSet())
-                    },
-                )
+                if (data.isSample) {
+                    // Delete-all acts on the real ledger only and
+                    // is never offered against sample data (§8.1).
+                    Text(
+                        text = "Delete all data is in Privacy after " +
+                            "you leave sample data.",
+                        modifier = Modifier.padding(vertical = HfSpace.Md),
+                        color = HfColors.MutedSlate,
+                        style = HfTextStyles.Caption,
+                    )
+                } else {
+                    DestructiveRow(
+                        label = "Delete all data",
+                        subtitle = "Permanent · type to confirm",
+                        contentDescription =
+                            "Delete all data. This is permanent.",
+                        onClick = {
+                            deleteRequest = state.deletePlan(
+                                DataCategory.entries.toSet(),
+                            )
+                        },
+                    )
+                }
                 Hairline()
                 Spacer(Modifier.height(HfSpace.Md))
                 Text(
@@ -506,6 +529,29 @@ fun PrivacyScreen(state: HomefolioStateHolder) {
                     style = HfTextStyles.Caption,
                 )
             }
+        }
+    }
+
+    pendingFeedAction?.let { action ->
+        HfDialog(
+            onDismissRequest = { pendingFeedAction = null },
+            title = "Allow price feeds?",
+            confirmText = "Allow",
+            onConfirm = {
+                pendingFeedAction = null
+                action()
+            },
+            dismissText = "Not now",
+        ) {
+            Text(
+                text = "Codes only, never amounts or PAN. " +
+                    "Homefolio downloads public price files and, " +
+                    "for per-holding lookups, sends only the fund " +
+                    "or share code. Every request is logged here.",
+                style = HfTextStyles.BodySmall.copy(
+                    color = HfColors.Secondary,
+                ),
+            )
         }
     }
 
@@ -567,8 +613,8 @@ private fun DeleteDialog(
     val confirmed = plan.isConfirmed(typed)
     HfDialog(
         onDismissRequest = onDismiss,
-        title = "Delete data",
-        confirmText = "Delete data",
+        title = "Delete everything?",
+        confirmText = "Delete everything",
         onConfirm = { if (confirmed) onConfirm(typed) },
         confirmEnabled = confirmed,
         destructive = true,
@@ -586,8 +632,9 @@ private fun DeleteDialog(
                 onValueChange = { typed = it },
                 label = "Type ${plan.confirmationPhrase} to confirm",
                 keyboardType = KeyboardType.Text,
-                supportingText = "Deleting is permanent and cannot be undone. " +
-                    "The Delete button turns on when the word matches",
+                supportingText = "Deleting is permanent. Save an " +
+                    "encrypted backup first (Settings → Backup). " +
+                    "The button turns on when DELETE is typed exactly.",
             )
         }
     }

@@ -247,7 +247,7 @@ class RoomPrivacyRepository(
         timestamp = timestamp,
         source = source.name,
         purpose = purpose.name,
-        identifiersSent = encodeIdentifiersSent(identifiersSent),
+        identifiersSent = encodeIdentifiersSent(identifiersSent, finalHost),
         responseBytes = responseBytes,
         outcome = outcome.name,
         httpStatus = httpStatus,
@@ -258,7 +258,9 @@ class RoomPrivacyRepository(
             timestamp = timestamp,
             source = FeedSource.valueOf(source),
             purpose = RequestPurpose.valueOf(purpose),
-            identifiersSent = identifiersSent.split(",").map { token ->
+            identifiersSent = identifiersSent.split(",")
+                .filter { !it.startsWith("HOST:") }
+                .map { token ->
                 when {
                     token == RequestLogEntity.IDENTIFIERS_NONE_BULK -> SentIdentifier.NoneBulk
                     token.startsWith("SCHEME:") ->
@@ -271,6 +273,9 @@ class RoomPrivacyRepository(
             responseBytes = responseBytes,
             outcome = RequestOutcome.valueOf(outcome),
             httpStatus = httpStatus,
+            finalHost = identifiersSent.split(",")
+                .firstOrNull { it.startsWith("HOST:") }
+                ?.removePrefix("HOST:")?.takeIf { it.isNotBlank() },
         )
     }.getOrNull()
 }
@@ -280,11 +285,14 @@ class RoomPrivacyRepository(
  * bulk download sent nothing user-derived; encoding it as "" violated
  * the entity's non-blank invariant and crashed the recording launch.
  */
-internal fun encodeIdentifiersSent(identifiers: Collection<SentIdentifier>): String =
-    if (identifiers.isEmpty()) {
-        RequestLogEntity.IDENTIFIERS_NONE_BULK
+internal fun encodeIdentifiersSent(
+    identifiers: Collection<SentIdentifier>,
+    finalHost: String? = null,
+): String {
+    val tokens = if (identifiers.isEmpty()) {
+        listOf(RequestLogEntity.IDENTIFIERS_NONE_BULK)
     } else {
-        identifiers.joinToString(",") { identifier ->
+        identifiers.map { identifier ->
             when (identifier) {
                 SentIdentifier.NoneBulk -> RequestLogEntity.IDENTIFIERS_NONE_BULK
                 is SentIdentifier.SchemeCode -> "SCHEME:${identifier.code}"
@@ -292,3 +300,10 @@ internal fun encodeIdentifiersSent(identifiers: Collection<SentIdentifier>): Str
             }
         }
     }
+    // Answering host rides as a HOST token (host only, never a
+    // URL) so the persisted log names the real recipient after
+    // a redirect, with no schema migration.
+    return (tokens + listOfNotNull(
+        finalHost?.takeIf { it.isNotBlank() }?.let { "HOST:$it" },
+    )).joinToString(",")
+}

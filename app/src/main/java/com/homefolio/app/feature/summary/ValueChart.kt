@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -59,14 +60,14 @@ import com.homefolio.model.formatIndianCompact
 import java.time.LocalDate
 
 /**
- * Portfolio value chart with honest gaps: the champagne line breaks where
+ * Portfolio value chart with honest gaps: the chart-main line breaks where
  * no stored price values the portfolio, instead of interpolating through
  * invented history. The benchmark proxy (pre-scaled to the portfolio's
  * starting value) is a quiet slate dashed line. X is real date spacing,
  * not point index, so a long gap looks long. Ledger grid, flat colour,
  * no gradient or glow — same language as the shared LineChart.
  *
- * Press and drag horizontally to scrub: a champagne crosshair follows the
+ * Press and drag horizontally to scrub: an accent crosshair follows the
  * nearest point (gap points included — they read "no price stored"), the
  * mono readout above the plot shows date and value on one line and the
  * nearest stored benchmark observation on the line below (a single line
@@ -87,6 +88,27 @@ fun ValueChart(
     amountsHidden: Boolean = false,
 ) {
     val haptics = LocalHapticFeedback.current
+    // Draw-in once on first show (600ms EaseOutQuint, MOTION.md);
+    // range changes swap the series without travelling, scrub is
+    // 1:1. Reduced motion shows the finished line immediately.
+    val reducedMotion =
+        com.homefolio.app.ui.components.hfReducedMotion()
+    val drawIn = remember {
+        androidx.compose.animation.core.Animatable(
+            if (reducedMotion) 1f else 0f,
+        )
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (!reducedMotion) {
+            drawIn.animateTo(
+                1f,
+                androidx.compose.animation.core.tween(
+                    durationMillis = 600,
+                    easing = com.homefolio.app.ui.components.InkMotion.EaseOutQuint,
+                ),
+            )
+        }
+    }
     var scrubIndex by remember(points) { mutableStateOf<Int?>(null) }
     var dragging by remember { mutableStateOf(false) }
     var lastTickMs by remember { mutableStateOf(0L) }
@@ -357,7 +379,7 @@ fun ValueChart(
                     }
                     drawPath(
                         path,
-                        color = HfColors.SegmentSlate,
+                        color = HfColors.ChartCompare,
                         style = Stroke(
                             width = 1.5.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -391,19 +413,21 @@ fun ValueChart(
                                 lineTo(segment.first().x, baselineY)
                                 close()
                             }
-                            drawPath(wash, color = HfColors.IvoryWash)
-                            drawPath(
-                                path,
-                                color = HfColors.Champagne,
-                                style = Stroke(
-                                    width = 2.dp.toPx(),
-                                    cap = StrokeCap.Round,
-                                    join = StrokeJoin.Round,
-                                ),
-                            )
+                            clipRect(right = size.width * drawIn.value) {
+                                drawPath(wash, color = HfColors.IvoryWash)
+                                drawPath(
+                                    path,
+                                    color = HfColors.ChartMain,
+                                    style = Stroke(
+                                        width = 2.5.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                    ),
+                                )
+                            }
                         }
                         segment.size == 1 -> drawCircle(
-                            color = HfColors.Champagne,
+                            color = HfColors.ChartMain,
                             radius = 2.dp.toPx(),
                             center = segment.single(),
                         )
@@ -424,7 +448,7 @@ fun ValueChart(
                 if (latest != null) {
                     val end = offset(latest.date, latest.knownValue!!.toDouble())
                     drawCircle(
-                        color = HfColors.Champagne,
+                        color = HfColors.ChartMain,
                         radius = HfSpace.Xs.toPx(),
                         center = end,
                     )
@@ -450,7 +474,7 @@ fun ValueChart(
                     )
                     if (displayBenchmark != null) {
                         drawCircle(
-                            color = HfColors.SegmentSlate,
+                            color = HfColors.ChartCompare,
                             radius = 2.dp.toPx(),
                             center = offset(
                                 displayBenchmark.date,
@@ -462,7 +486,7 @@ fun ValueChart(
                     if (scrubValue != null) {
                         val at = offset(scrubbed.date, scrubValue.toDouble())
                         drawCircle(
-                            color = HfColors.Champagne,
+                            color = HfColors.ChartMain,
                             radius = HfSpace.Xs.toPx(),
                             center = at,
                         )

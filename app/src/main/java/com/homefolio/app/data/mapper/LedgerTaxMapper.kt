@@ -3,6 +3,7 @@ package com.homefolio.app.data.mapper
 import com.homefolio.ledger.Holding
 import com.homefolio.ledger.RealizedGain
 import com.homefolio.model.AssetClass as ModelAssetClass
+import com.homefolio.model.BusinessDates
 import com.homefolio.model.Instrument
 import com.homefolio.tax.AssetClass as TaxAssetClass
 import com.homefolio.tax.Fmv2018
@@ -344,7 +345,7 @@ object LedgerTaxMapper {
         holdings: List<Holding>,
         pricePerUnit: (UUID) -> BigDecimal?,
         instrumentInfo: (UUID) -> TaxInstrumentInfo?,
-        asOf: LocalDate = LocalDate.now(),
+        asOf: LocalDate = BusinessDates.today(),
     ): Pair<List<OpenLot>, Int> {
         val lots = mutableListOf<OpenLot>()
         var skipped = 0

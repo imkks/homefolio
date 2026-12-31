@@ -1,0 +1,828 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Homefolio Guide</title>
+<!--
+  Homefolio Guide — the one place for warnings, methods and privacy.
+  Completeness: every item in audit/AUDIT.md section 5 (items 1-65) is
+  absorbed here. The appendix table at the end maps each audit item to its
+  anchor in this file (65/65). Safety items from audit section 6 are
+  explained here AND still shown in short form in the app at the moment of
+  decision; cross-references are marked "In the app:".
+
+  Theme follows the APP theme, not only the operating system. The app
+  setting outranks the URL (critique round 3, B6):
+    1. postMessage from the app WebView, on open and on every
+       Appearance change:
+         window.postMessage({type:'homefolio-theme', theme:'dark'}, '*')
+       (theme is 'dark' or 'light') — this wins immediately, is stored
+       in localStorage 'homefolio-guide-theme', and rewrites the URL
+       query so a reload cannot revert to a stale ?theme= value.
+    2. On load only: the stored app setting from (1), if any.
+    3. On first load only, as an initial hint: ?theme=dark|light.
+       The query value alone is never persisted.
+    4. Default when none of the above: the system prefers-color-scheme.
+  Deep links: homefolio-guide.html#tax  (query optional, anchor last).
+  Search works offline and from file:// — plain script, no network, no
+  libraries. This file must work with no connection at all.
+-->
+<style>
+:root{
+  --bg:#FAF6EE; --surface:#FFFFFF; --raised:#F3EBDC; --line:#E3D7C3;
+  --ink:#221A12; --sec:#5C4F3E; --mut:#75654F;
+  --acc:#8F5808; --accfill:#E8A33D; --onacc:#FFF8EC;
+  --loss:#9E3548; --info:#35477E;
+}
+:root[data-theme="dark"]{
+  --bg:#161210; --surface:#211A16; --raised:#2A211B; --line:#3A2E25;
+  --ink:#F5EDE0; --sec:#C9BBA6; --mut:#A08E76;
+  --acc:#F0B45A; --accfill:#E8A33D; --onacc:#241503;
+  --loss:#E58A97; --info:#A9B6E8;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:16px/1.65 -apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif}
+main{max-width:68ch;margin:0 auto;padding:32px 20px 80px}
+h1{font-family:Georgia,"Source Serif 4","Noto Serif",serif;font-size:34px;
+  line-height:1.15;margin:10px 0 4px;font-weight:600}
+.sub{color:var(--sec);margin:0 0 20px}
+.arch{width:54px;height:64px;border:2px solid var(--ink);border-bottom:none;
+  border-radius:27px 27px 0 0;position:relative}
+.arch:after{content:"";position:absolute;left:8px;right:8px;top:34px;
+  border-top:3px solid var(--accfill);transform:rotate(-14deg)}
+.searchbox{position:sticky;top:0;background:var(--bg);padding:12px 0 10px;z-index:2}
+.searchbox label{display:block;font-size:14px;color:var(--sec);margin:0 0 6px}
+.searchrow{display:flex;gap:8px}
+.searchrow input{flex:1;min-height:48px;padding:10px 14px;font-size:16px;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);
+  border-radius:12px}
+.searchrow input:focus{outline:2px solid var(--acc);outline-offset:1px}
+.searchrow button{min-height:48px;padding:10px 16px;font-size:15px;
+  color:var(--ink);background:var(--raised);border:1px solid var(--line);
+  border-radius:12px;cursor:pointer}
+#search-status{font-size:14px;color:var(--mut);margin:6px 2px 0;min-height:1.4em}
+nav.toc{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 8px}
+nav.toc a{color:var(--acc);text-decoration:none;border:1px solid var(--line);
+  border-radius:999px;padding:8px 13px;font-size:14px;background:var(--surface);
+  min-height:40px;display:inline-flex;align-items:center}
+section{border-top:1px solid var(--line);padding:26px 0 10px}
+h2{font-family:Georgia,"Source Serif 4","Noto Serif",serif;font-size:24px;
+  line-height:1.25;margin:0 0 10px;font-weight:600}
+h3{font-size:16px;margin:22px 0 6px;font-weight:600}
+p,li{color:var(--sec)}
+p{margin:0 0 12px}
+ul,ol{margin:0 0 12px;padding-left:22px}
+li{margin:0 0 6px}
+b,strong,td,th{color:var(--ink)}
+a{color:var(--acc)}
+table{border-collapse:collapse;width:100%;margin:0 0 14px;
+  font-variant-numeric:tabular-nums;font-size:15px}
+td,th{border-top:1px solid var(--line);padding:8px 6px;text-align:left;
+  vertical-align:top}
+th{font-weight:600}
+.num{text-align:right}
+.inapp{background:var(--raised);border-radius:12px;padding:12px 16px;
+  margin:0 0 14px}
+.inapp p{margin:0;color:var(--ink);font-size:15px}
+.note{border-left:3px solid var(--accfill);padding:2px 0 2px 14px;margin:0 0 14px}
+.note p{margin:0}
+mark{background:var(--accfill);color:var(--onacc);border-radius:2px;padding:0 1px}
+[hidden]{display:none!important}
+footer{color:var(--mut);font-size:13px;border-top:1px solid var(--line);
+  padding-top:16px;margin-top:24px}
+.appendix{font-size:14px}
+.appendix td:first-child{white-space:nowrap}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px;
+  background:var(--raised);border-radius:4px;padding:1px 5px;color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+<div class="arch" aria-hidden="true"></div>
+<h1>Guide</h1>
+<p class="sub">Warnings, methods and privacy — in one place, so the app can stay quiet. Everything here works offline.</p>
+
+<div class="searchbox">
+  <label for="guide-search">Search the guide</label>
+  <div class="searchrow">
+    <input id="guide-search" type="search" autocomplete="off"
+      placeholder="Try “duplicate”, “cess” or “backup password”">
+    <button id="search-clear" type="button" hidden>Clear search</button>
+  </div>
+  <p id="search-status" role="status" aria-live="polite"></p>
+</div>
+
+<nav class="toc" aria-label="Guide contents">
+  <a href="#getting-started">Getting started</a>
+  <a href="#importing">Importing statements</a>
+  <a href="#scope">People, PAN and scope</a>
+  <a href="#unknowns">Unknown values</a>
+  <a href="#prices">Prices and freshness</a>
+  <a href="#bulk-downloads">Bulk downloads</a>
+  <a href="#quality">Data health</a>
+  <a href="#lookthrough">Look-through and overlap</a>
+  <a href="#tax">How tax is calculated</a>
+  <a href="#reconcile">Reconcile</a>
+  <a href="#backup">Backup and restore</a>
+  <a href="#privacy">Privacy, app lock and terms</a>
+  <a href="#alerts">Alerts</a>
+  <a href="#manual">Manual entry and corporate actions</a>
+  <a href="#shortcuts">Shortcuts</a>
+  <a href="#faq">Questions</a>
+  <a href="#licences">Licences and disclosures</a>
+  <a href="#appendix">Appendix: audit map</a>
+</nav>
+
+<section id="getting-started">
+<h2>Getting started</h2>
+<div class="topic" id="what-homefolio-is">
+<h3>What Homefolio is</h3>
+<p>Homefolio is your family's ledger on this phone. You add statements; holdings, tax estimates and data health are worked out here. There is no account, no server and no analytics, and your PAN, statements and amounts stay on this device. The only network use is price lookups you allow, and those send fund or share codes only — see <a href="#privacy">Privacy, app lock and terms</a>.</p>
+<p>It works fully offline. Statements are read on the phone, figures are calculated on the phone, and an encrypted backup can be saved at any time from Settings. If you never allow price feeds, everything still works — values simply wait at the last price you entered or imported.</p>
+</div>
+<div class="topic" id="four-doors">
+<h3>The four ways in</h3>
+<ul>
+<li><b>Add statements</b> — CAS and tradebook files, read on this phone.</li>
+<li><b>Add manually</b> — a holding or transaction typed in by hand.</li>
+<li><b>Explore sample</b> — made-up numbers to look around with. Your ledger is unchanged and price feeds do not run while sample data is showing.</li>
+<li><b>Restore backup</b> — an encrypted backup file from another phone.</li>
+</ul>
+<p>Sample data always carries a strip at the top of the screen: “Sample data · Leave”. It stays there on every screen so made-up numbers are never mistaken for your own, and backup is blocked while sample data is showing, so a sample can never overwrite a real backup.</p>
+<div class="inapp"><p>In the app: the sample-data strip and its Leave action stay inline at all times. This guide explains it; the strip itself never moves here.</p></div>
+</div>
+</section>
+
+<section id="importing">
+<h2>Importing statements</h2>
+<div class="topic" id="supported-files">
+<h3>Files Homefolio can read</h3>
+<p>CAMS, KFintech or MFCentral CAS, NSDL or CDSL CAS, and tradebooks or reports from Zerodha, Kuvera, Upstox and Kotak Neo — read on this phone. NPS, EPF, PPF and bank or fixed-deposit records can be added from their statements or by hand, and a CSV template covers anything else.</p>
+<p>Original statement files are not kept. Homefolio reads a file, shows you what it found, and adds only what you approve; the file itself is not stored in the app. That is why “read again” asks you to pick the file again — there is no copy on the phone to re-read.</p>
+</div>
+<div class="topic" id="getting-the-right-file">
+<h3>Getting the right file from each provider</h3>
+<ul>
+<li><b>CAS (CAMS, KFintech, MFCentral, NSDL, CDSL):</b> request a <i>Detailed</i> CAS PDF, not a Summary, covering the full period from your first investment. MFCentral supports Detailed CAS from 1 Jan 2023; for older transactions, add the earlier statement from the registrar as well. A Summary CAS shows balances without the transactions behind them, so cost and tax cannot be worked out from it.</li>
+<li><b>Zerodha:</b> Console → Reports → Tradebook, segment Equity, full date range, then download. For mutual funds held through Zerodha, the CAMS or MFCentral CAS covers them.</li>
+<li><b>Kuvera:</b> Reports → Transactions (mutual funds), full date range.</li>
+<li><b>Upstox:</b> Reports → Tradebook → Equity, full date range.</li>
+<li><b>Kotak Neo:</b> export the trade report as CSV or XLSX for the full period.</li>
+</ul>
+<p>Pick the longest date range the provider allows. Overlapping statements are safe: rows already in your ledger come back as a duplicate group for you to decide on, not as double entries — see <a href="#review-groups">Review: the decision groups</a>.</p>
+</div>
+<div class="topic" id="queue-and-sequence">
+<h3>Several files at once</h3>
+<p>Add several files at once and they queue, sorted by filename, and are read one at a time on the phone. You review each file before anything from it is added, then move to the next file in the queue. You can leave while files are reading — reading continues, the review waits for you in the Inbox, and nothing is added until you tap Add.</p>
+<p>While a file is still reading, the Add button says what it would add and what it would leave out — for example “Add 14 holdings · 164 trades · 1 file still reading”. Add never silently excludes a file that has not finished.</p>
+</div>
+<div class="topic" id="unrecognised-layout">
+<h3>When a layout is not recognised</h3>
+<p>If a file layout is not built in yet, Homefolio asks you to match its columns — which column is the date, the instrument, the quantity, the amount — rather than guessing. A file is never read as another broker's format on a guess: if it cannot be recognised, it says so and offers column matching or the CSV template.</p>
+<p>Matched columns can be saved as a mapping for that provider, so the next file from the same place reads straight through. Saved mappings live in one place, Settings, where they can be edited or forgotten. A format override — telling Homefolio “read this as a Zerodha tradebook” — applies to files you pick next; use it only when a file has been misdetected, and turn it off afterwards so later files are detected normally.</p>
+<p>If a workbook has several sheets, Homefolio asks which sheet to read. That choice blocks the import until you pick, because reading the wrong sheet would import the wrong numbers.</p>
+</div>
+<div class="topic" id="csv-template">
+<h3>The CSV template</h3>
+<p>For anything without a statement file — a fixed deposit, a loan to family, gold bought years ago — the CSV template has one row per event: instrument, type (for example CONTRIBUTION, BUY, SELL, INCOME), date, currency, quantity and amount. Example rows in the template show the shape; delete them before importing. Dates and amounts you do not know can be left blank: unknown stays unknown, and shows as — rather than a guessed figure.</p>
+</div>
+<div class="topic" id="statement-passwords">
+<h3>Statement passwords</h3>
+<p>Many CAS PDFs are password-protected, usually with a PAN-based password from the issuer. The password is used on this phone to open the file and is never sent anywhere. If you choose to remember it, it is stored encrypted on this phone; you can delete a remembered password at any time in Settings or Privacy.</p>
+<div class="inapp"><p>In the app: a wrong password says “Check the password and try again. Nothing on this phone was changed.” — inline, at the moment it happens, with a retry. That message never moves to this guide.</p></div>
+</div>
+<div class="topic" id="review-groups">
+<h3>Review: the decision groups</h3>
+<p>Review shows the decision first: how many holdings and trades will be added, then the groups that need your answer. Rows are grouped so you make one choice per kind of problem, not one per row.</p>
+<ul>
+<li><b>Admin rows set aside.</b> Admin, MISC and other rows that cannot be fixed are set aside automatically and counted in one line — “18 admin rows set aside — they never block adding”. Tap the line to see the list. Unfixable rows never block Add and never demand review.</li>
+<li><b>Duplicates.</b> Rows that look like transactions already in your ledger are shown as one group, and you choose before adding: <b>Skip duplicates</b> or <b>Keep both</b>. Duplicates are never skipped silently with an undo afterwards — double-counting money is the worst import outcome, so the choice is yours, made once, before Add.</li>
+<li><b>Conflicts.</b> Rows that disagree with what is already recorded — same transaction, different amount or quantity — form one group: <b>Keep existing</b>, <b>Replace</b> or <b>Keep both</b>, with a compare view showing both versions side by side.</li>
+<li><b>Partly settled.</b> Where part of a row is already in your ledger, you choose <b>Add the remainder</b> or <b>Skip the remainder</b>, again as one group.</li>
+<li><b>Needs a look.</b> Rows that can be fixed — a missing ISIN, a missing date, a quantity that does not match — each offer <b>Fix</b> and <b>Skip</b>. A missing ISIN is fixed by searching and picking the instrument. Low-confidence rows sit in this same group with a confidence chip; there is one review queue, not two. Skipping every one of these rows still leaves Add enabled.</li>
+<li><b>Warnings while reading</b> and rows skipped while reading are counted and collapsed; expand them if you want the detail. They do not block adding.</li>
+</ul>
+<p>The Add button names exactly what it adds — “Add 14 holdings · 164 trades” — and the counts update as you fix or skip rows. Holdings and transactions previews are available as see-all lists: proof is there when you want it, not imposed before you can decide.</p>
+<div class="inapp"><p>In the app: the duplicate, conflict and partly-settled choices, the needs-a-look Fix/Skip rows, and the admin-rows line all stay inline on the review screen. This section explains them; it does not replace them.</p></div>
+</div>
+<div class="topic" id="reconciliation-and-person">
+<h3>Reconciliation and the person check</h3>
+<p>Before Add, review shows a reconciliation verdict: the statement's closing total against what your ledger will hold after adding, with the difference. A mismatch is visible before you commit, not discovered afterwards; expand the verdict for the table behind it. If the statement did not state a closing total, the verdict says it cannot be compared rather than inventing one.</p>
+<p>Review also checks whose statement it is. If the statement names someone who is not the person you picked, or no person can be identified, that is shown inline with an assign-person fix. Importing under the wrong PAN poisons per-person totals and tax, so this is never left to a guide page.</p>
+<div class="inapp"><p>In the app: the reconciliation verdict with its difference, and any person mismatch with its fix, stay on the review screen before Add.</p></div>
+</div>
+<div class="topic" id="after-import">
+<h3>After adding</h3>
+<p>After Add, one screen confirms what was added, repeats the reconciliation verdict, and offers the next file in the queue or a return to the Inbox. The price-feed permission is asked only the first time, never re-asked. Import history in the Inbox keeps the audit trail: what was added, what was not added and why, and a reverse action if an import was a mistake. Reversing asks first, naming how many transactions will be reversed; edits you made by hand afterwards are preserved.</p>
+</div>
+</section>
+
+<section id="scope">
+<h2>People, PAN and scope</h2>
+<div class="topic" id="one-scope">
+<h3>One scope, in one place</h3>
+<p>Everything is scoped in one place: the scope pill at the top of Overview and Holdings — for example “Family · All assets” or “Keshav ••••4821 · Mutual funds”. Tapping it opens one sheet with three groups: person (Family, or one person), asset bucket (All, Mutual funds, Stocks, ETFs, NPS, Fixed &amp; gold), and — when the bucket is mutual funds or a fund is chosen — a single fund. Tax adds the financial year to the same sheet, because the year is part of tax scope. Inbox and Settings are household-wide; the pill shows “Household” there and is disabled, so the state is visible in the same place on every screen.</p>
+<p>When a filter is not the default, it shows as a removable chip under the hero, so the current scope can be read at a glance and cleared in one tap. A scope or fund that no longer exists resolves back to Family or All funds rather than showing empty figures. The fund list follows the chosen person.</p>
+<p>One honesty note: ETFs are recognised by name, because statements do not always label them. A fund whose name looks like an ETF may sit in the ETF bucket; if one lands in the wrong bucket, its figures are still correct — only the grouping is affected.</p>
+</div>
+<div class="topic" id="pan-and-masking">
+<h3>PAN, folios and masking</h3>
+<p>PAN is optional. When you add one, only the last 4 characters are stored, shown masked as ••••4821; the full PAN is masked before saving and never leaves the phone. The same rule covers folio, DP, EPF, PPF, NPS and bank account numbers: only the last 4 characters are stored, shown as ••7314. Import review masks them exactly the same way — a full folio number never appears on any screen.</p>
+</div>
+<div class="topic" id="joint-accounts">
+<h3>Joint accounts</h3>
+<p>A joint account can only be entered under one person. Its rows stay filed under that person, so per-person totals and tax scope follow the person who files it, even though the money is shared. Pick the person who reports the income for tax, and keep it consistent; moving the account to the other person later moves its history with it.</p>
+<div class="inapp"><p>In the app: a one-line warning at the person picker when a joint account is involved. The full explanation lives here.</p></div>
+</div>
+</section>
+
+<section id="unknowns">
+<h2>Unknown values</h2>
+<div class="topic" id="unknown-doctrine">
+<h3>Unknown is never counted as ₹0</h3>
+<p>Unknown values stay out of totals. They are never counted as ₹0. A holding with no known price is left out of net worth until a price is known, and the hero says so: “Partial — excludes 2 holdings”. A figure that is unknown shows as —, and blank means the value stays — until a price feed runs or you enter it.</p>
+<p>The same rule runs through every calculation. Invested and gain show — where purchase cost is unknown; if part of a holding has no purchase cost, that part is left out of gain and the row offers a fix. Gain and tax leave unknown-cost sales out and count them; they are never treated as ₹0 cost, which would invent a profit. Leaving cost or date blank when you add something by hand is allowed on purpose: unknown stays unknown until you fill it in.</p>
+<div class="inapp"><p>In the app: the partial-total flag on the hero (“Partial — excludes N”), the — in place of an unknown figure, and the fix row for a missing cost or date all stay inline where the figure is. This section is the doctrine behind them, stated once.</p></div>
+</div>
+<div class="topic" id="hidden-amounts">
+<h3>When amounts are hidden</h3>
+<p>Hide-amounts masks figures everywhere, while percentages stay visible: weights, overlap and allocation shares still read, so the shape of the portfolio is visible without the rupees. Regular and Direct totals are hidden with amounts, since they are amounts. One guard follows from this: a tax CSV cannot be downloaded while amounts are hidden, because that would write plain-text figures past the privacy mode you just turned on.</p>
+<div class="inapp"><p>In the app: the refusal to export a tax CSV while amounts are hidden is shown inline at the download action.</p></div>
+</div>
+</section>
+
+<section id="prices">
+<h2>Prices and freshness</h2>
+<div class="topic" id="what-feeds-send">
+<h3>What price feeds send, and what they never send</h3>
+<p>With your consent, Homefolio downloads public price files from AMFI, NSE and BSE, and looks up fund and share codes on mfapi.in and Yahoo Finance. It sends only the fund or share codes being priced — never your amounts, PAN or statements. The AMFI, NSE and BSE files are public files; those requests send nothing about you. Per-holding lookups are the ones that send scheme codes, which is why they have their own switch: off keeps requests generic, on sends the codes for the holdings you own.</p>
+<p>Every request is written to a log in Privacy, newest first, so you can check exactly what left the phone and when. Automatic refresh runs about twice a day when feeds are allowed; you can also sync by hand from the freshness chip on Overview. The Nifty 50 benchmark is a proxy history fetched the same way — one fixed public scheme code is sent for it — and if it has not been downloaded, the chart says so instead of drawing a guess.</p>
+<div class="inapp"><p>In the app: the first time feeds are enabled, a short consent moment states what is sent — “Codes only, never amounts or PAN” — with Allow and Not now. Consent is never buried in this guide.</p></div>
+</div>
+<div class="topic" id="feed-switches">
+<h3>The feed switches</h3>
+<p>Each source has its own switch in Privacy: AMFI, NSE, BSE, NPS NAV, the Nifty benchmark, and per-holding lookups. NPS NAV lookup is off by default, because the provider's terms do not clearly allow this use; turning it on is your choice, and the switch says so. Consent can be revoked in the same place, which stops all feed requests.</p>
+</div>
+<div class="topic" id="freshness">
+<h3>Freshness: how old is this price?</h3>
+<p>Figures always show their as-of time. If a price is stale, the hero says “Prices as of 30 Dec, 4:12 pm · 1 stale” and the holding row shows its price date; a stale price is flagged, never silently treated as current. If no prices are stored yet, the freshness chip says that instead of showing a total built on nothing.</p>
+<p>Balances age too. EPF, PPF, NPS, deposit and SGB balances are only as fresh as the last statement or entry; past the limit you set for that source, they appear in Quality as a fix row. Freshness limits per source can be tuned in Settings; the defaults assume statements arrive at least a few times a year. EPF and PPF rows show interest credited, not a market percentage — interest is not a gain in the market sense and is never shown with an up triangle.</p>
+<div class="inapp"><p>In the app: the as-of time, the stale flag on the hero, and each holding's price date stay inline wherever figures appear.</p></div>
+</div>
+<div class="topic" id="returns-methods">
+<h3>How returns are worked out</h3>
+<p>Two return figures appear on Overview, and they answer different questions. <b>XIRR — “your money”</b> — takes every contribution and withdrawal with its date and finds the yearly rate that connects them to today's value; it is the return your actual rupees earned, so adding money just before a fall lowers it. <b>TWR — time-weighted return</b> — removes the effect of when you added money, by chaining period returns; it is the portfolio's return, comparable with a benchmark.</p>
+<p>Net worth uses the latest stored prices, and value history builds as prices are stored: the chart replays daily mark-to-market over the period you pick (1M, 6M, 1Y, All). Early periods with few stored prices are thinner, not wrong — the line is drawn from the prices the phone actually holds. Drag on the chart to scrub to a date; the readout shows that date's value and the change since.</p>
+</div>
+</section>
+
+
+<section id="bulk-downloads">
+<h2>Bulk downloads</h2>
+<div class="topic" id="bulk-what">
+<h3>What the bulk archives are</h3>
+<p>Two public archives, compiled by captn3m0 from public fund data, fill gaps the daily files cannot: <b>historical NAVs</b> for every mutual fund scheme (captn3m0/historical-mf-data, about 366 MB at the end of December 2026) and <b>monthly fund portfolio disclosures</b> for every scheme (captn3m0/india-mutual-funds-info, about 234 MB). Each is the same download for everyone — the request sends nothing about you, your holdings or your schemes. Homefolio checks the exact current size on GitHub before you agree, shows it on the download button, and only then downloads.</p>
+<p>These are large downloads, so they are off by default, never run in the background, and start Wi-Fi-only: on a metered connection the sync refuses and says so, unless you switch Wi-Fi only off yourself. The download also needs free space while it unpacks — roughly seven times the download size — and refuses before starting if there is not room.</p>
+</div>
+<div class="topic" id="bulk-kept">
+<h3>What is kept, what is deleted</h3>
+<p>The archive streams onto the phone, unpacks into a temporary file, and only your schemes' rows are kept: historical NAVs for schemes you hold or held, the newest monthly disclosure for each of your funds, and a registry of scheme and share codes (ISIN to scheme code, symbol, sector and market cap) so imports recognise instruments offline afterwards. The temporary archive is then deleted — success, failure or cancel. If a download is corrupt, cancelled, or the unpacked file is larger than the 4 GB safety cap, nothing is saved and your previous data stays exactly as it was. When GitHub publishes a checksum for the archive, Homefolio verifies it while downloading.</p>
+<p>Historical NAVs from the archive never overwrite a NAV the daily AMFI file already gave for that day. A disclosure month is replaced as a whole, only when the new archive actually contains that fund; a fund the archive no longer covers keeps its saved disclosure. Freshness is shown per archive in Settings: historical NAVs publish daily, disclosures monthly, and a disclosure older than about 40 days is treated as too old to trust in look-through.</p>
+</div>
+<div class="topic" id="bulk-recognition">
+<h3>Recognising ISINs</h3>
+<p>An imported ISIN Homefolio could not recognise used to stay a question until you answered it. After a bulk sync — and after ordinary price refreshes, which learn codes from the AMFI, NSE and BSE bulk files — stored instruments are checked against the on-phone registry again: a fund gains its scheme code and proper name, a share gains its symbol, exchange, sector and market cap, with no re-import. Only missing facts are filled; names and symbols you already have are never overwritten. An ISIN no registry knows stays in needs-review, honestly, until a later sync or your answer resolves it.</p>
+<p>Sectors and market caps come from the NSE index constituent lists (Nifty 100, Midcap 150, Smallcap 250, Microcap 250, Nifty 500). If the NSE archive cannot be read, the same file is asked from niftyindices.com. That download is small, off by default, and has its own button in Settings.</p>
+</div>
+<div class="topic" id="bulk-licence">
+<h3>Sources, attribution and licence</h3>
+<p>Historical NAV archive: captn3m0/historical-mf-data on GitHub. That repository states no licence, so Homefolio treats the data as the compiler's work, credits it here, and does not redistribute it — your phone downloads it directly from GitHub, only when you tap download. Disclosure archive: captn3m0/india-mutual-funds-info on GitHub, published under the MIT licence. Index constituents: NSE Indices / niftyindices.com public files. NAV and disclosure figures ultimately come from AMCs and AMFI publications; they can lag, contain errors, or change when a fund restates a month, which is why freshness is always shown and unknowns are never filled with guesses.</p>
+<p>Unpacking uses aircompressor, a pure-Java zstd library under the Apache License 2.0. No part of these archives, and nothing about your holdings, is uploaded anywhere by Homefolio.</p>
+<div class="inapp"><p>In the app: exact size before the download tap, Wi-Fi-only switch, progress with Cancel, and per-archive freshness stay in Settings. This guide carries the sources and licence.</p></div>
+</div>
+</section>
+
+<section id="quality">
+<h2>Data health</h2>
+<div class="topic" id="quality-queue">
+<h3>What Quality checks</h3>
+<p>Quality checks the whole selected scope — every holding in it — and ranks what to fix first by the value affected, largest first. The chip on Overview (“3 to fix · ₹7,59,880 affected”) opens the full screen in one tap. Each row names the problem, the count, the rupees affected and the fix: a stale price, a missing cost, a missing identifier, an unmatched dividend, a statement source that has not been imported for a while, a backup that is getting old.</p>
+<p>The completeness line at the top says how many holdings were checked and how much value is not known. Unknown values stay out of totals and are never counted as ₹0 — see <a href="#unknown-doctrine">Unknown is never counted as ₹0</a>. Feed freshness detail (the date of the data itself, the latest run, each source's age) sits behind one freshness row; statement sources and their last import dates are a collapsed section. When nothing needs attention, Quality says so in one line. That is the reward state, and it is meant to be reachable.</p>
+</div>
+<div class="topic" id="instrument-questions">
+<h3>Questions only you can answer</h3>
+<p>Some facts cannot be read from a statement: whether STT was paid on an off-market purchase, the grandfathered cost of shares bought before 1 Feb 2018, whether a joint account's income is reported by you or the other holder, whether an ISIN on a statement is the same instrument as one already in your ledger. These appear as fix rows in Quality, once, with the question and the choices. Until answered, the affected figure is left out or flagged — never guessed.</p>
+<div class="inapp"><p>In the app: each question stays as an inline fix row with its confirm. Answering it in a guide would change nothing; the row is where the answer belongs.</p></div>
+</div>
+<div class="topic" id="corporate-action-proposals">
+<h3>Corporate-action proposals</h3>
+<p>When a bonus or split announcement can be read as a strict ratio — 1:1, 1:2, 5-for-1 — Homefolio proposes it as a fix row for you to confirm. Anything that cannot be read as a strict ratio becomes a notice to review, not a proposal; corporate actions are not applied automatically, and an announcement that could not be read as a ratio is listed as such. Confirming a proposal records the bonus or split on the holding; rejecting it leaves the holding untouched.</p>
+</div>
+</section>
+
+<section id="lookthrough">
+<h2>Look-through and overlap</h2>
+<div class="topic" id="coverage">
+<h3>Coverage: what look-through can and cannot see</h3>
+<p>Look-through combines your direct shares with what your funds hold, so one company held nine ways shows once. The coverage line is the honesty feature: it states the covered value, the part not in shares (debt funds, and cash or debt inside equity funds), and the uncovered part whose fund disclosures are not loaded on this phone yet. Covered, not-in-shares and uncovered add up to the full base of funds plus direct stocks — partial look-through never silently reads as total.</p>
+<p>Fund portfolio disclosures are downloaded when you tap Sync, with the same consent short form as price feeds: scheme codes only. Disclosure freshness is shown with the coverage line; if no disclosures are loaded yet, the screen says “No disclosures yet · Sync” rather than drawing empty charts. Holdings with no sector recorded on this phone stay in the total base but out of covered value, and the uncovered list names them with a count.</p>
+<div class="inapp"><p>In the app: covered, not-in-shares and uncovered amounts, disclosure freshness, and the Sync action when uncovered value is above zero all stay on the look-through screen.</p></div>
+</div>
+<div class="topic" id="overlap-and-exposure">
+<h3>Overlap, exposure and plan cost</h3>
+<p>Company exposure combines direct shares with what your funds hold in that company; each row expands to show the direct part and the part via each fund. Overlap between two funds is, for each pair, the share of the smaller fund's weight held in common — so 40% overlap means 40% of the smaller fund duplicates the larger one. Top pairs are shown first; the full pairwise matrix is a see-all.</p>
+<p>Sector exposure and market-cap allocation are shares of covered value, and “Other” is labelled and tappable so the smallest slice is never the least explained. The Direct versus Regular plan audit estimates the extra cost a year of any Regular-plan holdings; if everything is Direct, it shows ₹0 rather than disappearing. Overlap percentages stay visible while amounts are hidden.</p>
+</div>
+</section>
+
+<section id="tax">
+<h2>How tax is calculated</h2>
+<div class="topic" id="tax-estimate">
+<h3>The estimate, and its limits</h3>
+<p>Tax shows an estimate only, based on rules checked on the date shown in the app. It is not tax advice; check with your CA before filing. The estimate covers special-rate capital gains — equity long-term gains under section 112A and equity short-term gains under section 111A — including 4% health and education cess on those gains. It excludes surcharge, and it excludes slab-rate tax on other gains and income, because your slab is not known here. Speculative same-day profit is slab income and is not in the estimate.</p>
+<table>
+<tr><th>Gain</th><th>Rate used</th><th>Notes</th></tr>
+<tr><td>Equity LTCG (112A)</td><td>12.5%</td><td>Above ₹1.25 lakh exemption per PAN per year; cess added</td></tr>
+<tr><td>Equity STCG (111A)</td><td>20%</td><td>Cess added</td></tr>
+<tr><td>Other / debt gains</td><td>Your slab</td><td>Shown, not estimated</td></tr>
+<tr><td>Speculative (same-day)</td><td>Your slab</td><td>Shown, not estimated</td></tr>
+</table>
+<p>Worked example, with the sample data: Keshav's 112A gain is ₹4,12,400; less the ₹1,25,000 exemption leaves ₹2,87,400, taxed at 12.5% = ₹35,925. Meera's 112A gain is ₹92,000, inside her exemption, so nil. Short-term gains of ₹86,400 and ₹24,700 at 20% add ₹17,280 and ₹4,940. Subtotal ₹58,145, plus 4% cess of ₹2,326, gives the headline estimate of ₹60,471. Every headline in the app can be unpacked the same way; if the lines do not add to the headline, that is a bug, not a rounding choice.</p>
+<div class="inapp"><p>In the app: “Estimate · rules checked &lt;date&gt; · Guide” stays inline on the Tax screen, next to the headline figure.</p></div>
+</div>
+<div class="topic" id="fund-tax-class">
+<h3>How a fund's tax class is decided</h3>
+<p>Each fund's tax class is worked out from its AMFI category: equity-oriented funds fall under 111A/112A, other funds are taxed as other mutual funds. Until a fund is classified, it is treated as other — the class with more tax — rather than assumed equity. You can check or change a holding's tax class on the holding itself; the estimate uses your correction from then on.</p>
+</div>
+<div class="topic" id="stt">
+<h3>STT paid</h3>
+<p>The 111A and 112A rates need securities transaction tax (STT) to have been paid on the sale, and for 112A usually on the purchase too. STT is not recorded separately in statements, so it is not assumed: exchange trades are treated as STT-paid, and if you bought off-market — a transfer from family, an ESOP or unlisted purchase later listed — change the STT setting on that holding so the estimate stops applying special rates to it.</p>
+<div class="inapp"><p>In the app: the STT switch on the holding, and the Quality question when it is unanswered, stay inline. This section explains why the question is asked.</p></div>
+</div>
+<div class="topic" id="exemption-per-pan">
+<h3>The ₹1.25 lakh exemption is per PAN</h3>
+<p>The section 112A exemption is per PAN, so each person has their own ₹1.25 lakh headroom each financial year. Family scope shows both people's headroom separately; one person's unused exemption cannot cover the other person's gain. The Tax screen shows headroom remaining per person — in the sample data, Keshav has used his fully and Meera has ₹33,000 left.</p>
+</div>
+<div class="topic" id="harvesting">
+<h3>Harvesting candidates</h3>
+<p>Harvesting candidates identify lots that could be sold to use remaining 112A headroom before 31 March. They are candidates, not a recommendation to trade. Harvesting is a today decision, so candidates are shown for the current financial year and given prominence from November to March; earlier in the year the section stays collapsed. Selling and repurchasing resets cost and holding period and incurs charges, and the repurchased lots start a new long-term clock — weigh that against the tax saved. If your remaining headroom is above the threshold you set, an alert can remind you to review harvesting before 31 March.</p>
+<div class="inapp"><p>In the app: “Candidates, not advice” stays beside the candidates. The screen never says “offset gains before 31 Mar” as an instruction.</p></div>
+</div>
+<div class="topic" id="bonus-stripping">
+<h3>Bonus stripping</h3>
+<p>If you buy units within 3 months before a bonus issue and sell the original units within 9 months after it, a loss on the original units is not allowed at once; the bonus-stripping adjustment moves that loss into the cost of the bonus units instead. Homefolio applies the adjustment when the dates fit and labels it on the disposal, so the loss is deferred, not lost.</p>
+</div>
+<div class="topic" id="dividends-and-income">
+<h3>Dividends and income</h3>
+<p>Dividends received on or after 1 Apr 2020 are taxable in your hands at slab rate; before that date they were largely exempt, and the app treats the two periods differently. Income is grouped by Schedule OS period for filing, with TDS shown where it was recorded. Announced-but-not-yet-paid dividends are not shown until the data exists to show them reliably — an empty promise helps no one at filing time. From 1 Apr 2026, some redemption exemptions apply only if the holding period condition is met; where the condition cannot be checked from your records, the estimate says so instead of assuming the exemption.</p>
+</div>
+<div class="topic" id="foreign-and-fa">
+<h3>Foreign assets and Schedule FA</h3>
+<p>Foreign holdings and dividends are listed in the Tax foreign section, with exchange rates shown and editable. Schedule FA cannot be worked out on this phone: it needs calendar-year peak balances and reporting details that statements here do not carry, so the app shows the underlying lists and says “Not computed — Guide” rather than producing a half-filled schedule. The same applies to maturity exemptions that cannot be worked out automatically. Take the lists to your CA; do not file from the estimate alone.</p>
+</div>
+<div class="topic" id="grandfathered-fmv">
+<h3>Grandfathered cost (FMV)</h3>
+<p>For equity bought before 1 Feb 2018, the cost for 112A is grandfathered: the higher of your actual cost and the fair market value on 31 Jan 2018, capped at the sale price. If that FMV is unknown, the field says “Unknown. Enter it if you bought before 1 Feb 2018.” The source of any FMV used is labelled, and it is used only for lots bought before that date.</p>
+<div class="inapp"><p>In the app: the FMV field and its hint stay on the holding. An unknown FMV is a fix row, not a silent zero.</p></div>
+</div>
+<div class="topic" id="unknown-sales">
+<h3>Sales left out of the estimate</h3>
+<p>A sale with unknown cost or unknown date is left out of the estimate and counted as a fix row at the top of Tax — “2 sales with unknown cost or date”. It is never counted as ₹0 cost. Incomplete sales and gains not yet attributed to a person appear the same way, because they change the estimate and only you can complete them. Fixing the cost or assigning the person brings the sale into the estimate immediately.</p>
+</div>
+<div class="topic" id="tax-pack">
+<h3>The tax pack</h3>
+<p>The tax pack — disposals, income by period, and the estimate working, as CSV — downloads from the Tax overflow. Preview it before downloading if you want to check what leaves the phone. While amounts are hidden, the download is refused inline; unhide amounts first, so the export is a deliberate act.</p>
+</div>
+</section>
+
+<section id="reconcile">
+<h2>Reconcile</h2>
+<div class="topic" id="reconcile-verdicts">
+<h3>Checking statement balances against the ledger</h3>
+<p>Reconcile checks statement closing balances against the ledger: for each holding, the units the statement says you hold against the units the ledger computes, with the difference and its value. The verdict comes first — checked, matched, mismatches, can't compare — and the list defaults to mismatches when there are any.</p>
+<p>Reading a mismatch: if the ledger holds more units than the statement, a sale may be missing, or the statement may predate a purchase. If the statement holds more units than the ledger, a purchase may be missing or recorded twice — a common cause is broker trades plus a depository snapshot of the same units imported as if they were two holdings. The same shares may also be counted in two accounts. The row shows the difference and offers Inspect; work through the causes here, then fix the ledger entry, not the statement balance.</p>
+<p>You can add a statement balance by hand (holding, quantity, date, value) from the add action, and clear entered balances from the overflow; clearing asks first, naming what will be removed.</p>
+</div>
+</section>
+
+<section id="backup">
+<h2>Backup and restore</h2>
+<div class="topic" id="what-backup-holds">
+<h3>What a backup holds</h3>
+<p>An encrypted backup holds the whole ledger — people, accounts, holdings, entries and prices — as one password-encrypted file. Saved statement passwords and price-feed consent are never in the backup: a restored phone asks for both again, so a backup file alone cannot unlock your statements or your feeds. If the phone is lost, the backup file is the only copy that survives, which is why scheduled backup to a folder you pick is worth turning on.</p>
+</div>
+<div class="topic" id="backup-password">
+<h3>The backup password</h3>
+<p>The password encrypts the backup file. Without it, nobody can open the file, including us — there is no recovery, no reset and no back door. Use at least 8 characters, ideally a short phrase you will remember under stress, and keep it somewhere that is not only on the same phone.</p>
+<div class="inapp"><p>In the app: “Can't be recovered — keep it safe” stays inline when the password is set. That warning never moves to this guide.</p></div>
+</div>
+<div class="topic" id="scheduled-backup">
+<h3>Scheduled backup</h3>
+<p>Scheduled backup writes an encrypted backup to a folder you pick — a cloud drive or USB folder — once a day, keeping the newest daily copies and thinning older ones. The password is stored on this phone so backups can run while it is locked; it cannot be seen after you save it, so only scheduled backups can use it. Turning scheduled backup off stops future writes; files already written stay where they are.</p>
+</div>
+<div class="topic" id="restore">
+<h3>Restoring: merge or replace</h3>
+<p>Restoring opens the file with its password, then shows a preview of what will change before anything is committed. You choose explicitly: <b>merge</b> the backup into the current ledger, or <b>replace everything</b> with the backup. Replace destroys the current ledger, so the choice is never a default. A snapshot of the current ledger is taken before a restore, so a mistaken restore can itself be undone. A wrong backup password changes nothing and says so.</p>
+<div class="inapp"><p>In the app: the merge-or-replace choice and the preview stay inline before restore commits.</p></div>
+</div>
+<div class="topic" id="sample-backup-block">
+<h3>Why backup is blocked in sample data</h3>
+<p>Sample data is on this phone right now, so backup is blocked while it shows: a backup of made-up numbers must never overwrite the backup of your real ledger. Leave sample data first, then back up.</p>
+<div class="inapp"><p>In the app: the short block reason stays inline at the backup action while sample data is showing.</p></div>
+</div>
+</section>
+
+<section id="privacy">
+<h2>Privacy, app lock and terms</h2>
+<div class="topic" id="privacy-model">
+<h3>The privacy model</h3>
+<p>No account, no server and no analytics. Your PAN, statements and amounts stay on this device. Price requests are the only network use, they happen only with your consent, they send fund or share codes only, and every request is listed in Privacy so you can audit them. Alerts are checked on this phone only: no notification leaves it, and there is no phone webhook — Homefolio does not send alerts to any external service.</p>
+<p>Statement files are not kept after import. Remembered statement passwords are stored encrypted on this phone and can be deleted at any time. Exporting your ledger as CSV is your action, from Privacy, and produces a plain file you control.</p>
+</div>
+<div class="topic" id="app-lock">
+<h3>App lock and hiding</h3>
+<p>App lock gates opening the app with your PIN or biometric, with an auto-lock timing you choose. Hide-in-recents keeps figures out of the recent-apps preview, hide-on-open starts every session with amounts masked, and the eye in the top bar masks or unmasks in one tap from any screen. The lock screen itself is deliberately plain: a prompt and a failure state, no hints and no bypass.</p>
+<div class="inapp"><p>In the app: the lock prompt and its failure state are the security boundary and stay exactly as they are — nothing about them is explained away here.</p></div>
+</div>
+<div class="topic" id="delete-all">
+<h3>Deleting everything</h3>
+<p>Delete all data removes the ledger from this phone permanently. It asks you to type to confirm, and it cannot be undone. Save an encrypted backup first if there is any chance you will want the data back; after deletion, only a backup file can bring it back.</p>
+<div class="inapp"><p>In the app: the type-to-confirm dialog, naming that deleting is permanent, stays inline at the delete action.</p></div>
+</div>
+<div class="topic" id="terms">
+<h3>Terms, in plain words</h3>
+<p>Homefolio is a record-keeping tool that runs on your phone. It organises the statements, entries and prices you give it; it does not hold your money, place trades, or file anything on your behalf. Figures depend on the statements and prices you provide and on the rules and rates in force when they were checked, so verify them against your statements before financial or tax decisions.</p>
+<p>Tax figures are estimates based on rules checked on the date shown in the app, not tax advice, and they cover only what the estimate says it covers — slab-rate tax, surcharge and anything outside your ledger are outside it. Harvesting candidates and similar lists identify lots that meet a rule; they are not a recommendation to buy, sell or hold anything, and nothing in the app is investment advice.</p>
+<p>Price and disclosure feeds come from third-party public sources you choose to allow. They can be delayed, incomplete or unavailable, and a figure built on a stale price is flagged as stale rather than silently presented as current. Turning a feed off stops those requests; the ledger keeps working offline with the prices already stored.</p>
+<p>Your data is yours and stays on this phone: there is no account to recover it from. An encrypted backup file and its password are the way back if the phone is lost, and a forgotten backup password cannot be recovered. Sample data is made-up numbers for exploring the app; it is labelled wherever it shows and is never mixed into your real ledger.</p>
+<p>These plain-words terms describe how the app is meant to be used. Final terms wording, like the licence disclosures, is settled at release; until then, treat this section as the honest summary, not a completed legal document.</p>
+<div class="inapp"><p>In the app: the short forms stay inline where they matter — "Estimate · rules checked" on Tax, "Candidates, not advice" beside harvesting, and the consent line before any feed is enabled.</p></div>
+</div>
+</section>
+
+<section id="alerts">
+<h2>Alerts</h2>
+<div class="topic" id="alert-rules">
+<h3>Alert rules</h3>
+<p>Alerts wait in the Inbox and in Quality until you open the app; they are checked on this phone only. Each rule can be turned on or off and tuned — threshold, window and severity — from the alerts overflow:</p>
+<ul>
+<li><b>Corporate action waiting</b> — alert when a corporate-action proposal or notice waits for review.</li>
+<li><b>Statement gone stale</b> — alert when a statement source has not been imported within its limit.</li>
+<li><b>Concentration</b> — alert when one holding exceeds your percentage limit of net worth.</li>
+<li><b>Unused 112A headroom</b> — alert when unused section 112A headroom is above your threshold as the financial year runs down.</li>
+</ul>
+<p>An alert can be snoozed for 7 or 30 days, dismissed, or reopened; resolved alerts stay listed so you can see what fired and when. There is one attention queue: margin notes, quality fixes and alerts are not three separate systems — fixes live in Quality, waiting work and alerts live in the Inbox, and each has its own count.</p>
+</div>
+</section>
+
+<section id="manual">
+<h2>Manual entry and corporate actions</h2>
+<div class="topic" id="manual-entries">
+<h3>Adding and editing by hand</h3>
+<p>A manual entry adds a dated transaction you can edit or reverse later; it is appended to your ledger on this phone, with quantity and amount as you entered them. Editing appends a reversal of the original plus the corrected entry, so history stays honest and the original is never silently rewritten. Deleting asks first, naming how many entries will be removed. Unknown cost or date can be left blank — unknown stays unknown and shows as — until you fill it in.</p>
+<p>Income recorded on a holding — a dividend or interest — does not change its quantity. A NAV typed in by hand values that holding until the next feed sync replaces it; the price date shows it was entered by you.</p>
+<div class="inapp"><p>In the app: delete confirmations naming their scope, and field-level validation errors at the field, stay inline. This section explains the ledger behaviour behind them.</p></div>
+</div>
+<div class="topic" id="bonus-and-split">
+<h3>Bonus shares and splits</h3>
+<p>A bonus ratio is free shares for every share held, free shares first: 1:1 doubles your quantity, 1:2 adds half as many again. A split ratio is shares after for every share before: 5-for-1 turns each share into five. Cost per share adjusts so total cost is unchanged; the holding period of bonus shares runs from their allotment.</p>
+<p>Bonus shares are usually credited a few days after the record date, so a statement from between the two dates will not show them yet. Fractional entitlements are usually paid out in cash by the company — record that cash as income on the holding. Ratio fields validate inline: an impossible ratio is refused at the field, with the reason.</p>
+</div>
+<div class="topic" id="nps-moves">
+<h3>NPS scheme changes</h3>
+<p>An NPS scheme change carries cost and purchase dates through to the new scheme; it is recorded as a move between schemes, not a sale and repurchase, so no gain is booked. Tier I rules govern which moves are allowed and how often; until a move settles, the holding shows the scheme it is leaving. Account, contribution, scheme-change, charge and NAV entries each have their own form, reached from the NPS action row in Holdings.</p>
+</div>
+</section>
+
+<section id="shortcuts">
+<h2>Shortcuts</h2>
+<div class="topic" id="keyboard-shortcuts">
+<h3>Keyboard shortcuts and quick jump</h3>
+<p>With a keyboard attached, quick jump (Ctrl/⌘ K) searches screens, holdings, people and actions. Single-key shortcuts pause while you are typing in a field, so searching for a fund never triggers a navigation key. The full list:</p>
+<ul>
+<li><code>Ctrl/⌘ K</code> — quick jump</li>
+<li><code>1</code>–<code>5</code> — Overview, Holdings, Add, Tax, Inbox</li>
+<li><code>/</code> — search holdings</li>
+<li><code>h</code> — hide or show amounts</li>
+<li><code>?</code> — open this guide</li>
+<li><code>Esc</code> — close sheet or dialog</li>
+</ul>
+</div>
+</section>
+
+<section id="faq">
+<h2>Questions</h2>
+<div class="topic" id="faq-unknown">
+<h3>Why is a figure —?</h3>
+<p>It is unknown: no price, no cost, or no date. Unknown is never counted as ₹0, and the total it feeds is flagged partial until it is known. See <a href="#unknown-doctrine">Unknown is never counted as ₹0</a>.</p>
+</div>
+<div class="topic" id="faq-leave-import">
+<h3>Can I leave during import?</h3>
+<p>Yes. Files keep reading on the phone, review waits in the Inbox with a badge count, and nothing is added until you tap Add. See <a href="#queue-and-sequence">Several files at once</a>.</p>
+</div>
+<div class="topic" id="faq-password">
+<h3>What if a statement password is rejected?</h3>
+<p>Check caps lock and the exact PAN-based password from the issuer; the file is opened only on this phone, and nothing on the phone was changed by the failed attempt. See <a href="#statement-passwords">Statement passwords</a>.</p>
+</div>
+<div class="topic" id="faq-hidden">
+<h3>Does hiding amounts hide percentages?</h3>
+<p>No — weights and overlap stay visible so the shape of the portfolio still reads. See <a href="#hidden-amounts">When amounts are hidden</a>.</p>
+</div>
+<div class="topic" id="faq-duplicates">
+<h3>I imported the same statement twice. Now what?</h3>
+<p>The second import's rows come back as a duplicate group in review; choose Skip duplicates and nothing is double-counted. If an import was already added by mistake, reverse it from import history in the Inbox. See <a href="#review-groups">Review: the decision groups</a>.</p>
+</div>
+</section>
+
+<section id="holdings-notes">
+<h2>Holdings notes</h2>
+<div class="topic" id="fully-sold">
+<h3>Fully sold holdings and FIFO</h3>
+<p>Fully sold holdings move to a collapsed section at the end of Holdings; their realised gain uses FIFO — oldest lots are treated as sold first — and the events under each holding are its history. Lots on a holding detail are listed oldest first for the same reason: the order lots will be sold in is the order you see. Tapping any holding row opens its lots and transactions. Every PAN is in one place: the scope pill switches between Family and one person without leaving the screen.</p>
+</div>
+</section>
+
+<section id="licences">
+<h2>Licences and disclosures</h2>
+<div class="topic" id="licences-status">
+<h3>Status: finalised at release</h3>
+<div class="note"><p><b>Finalised at release — legal last.</b> The library set is not final yet, so this section lists what will be disclosed, not final licence claims. Nothing here is a completed legal disclosure, and this section is a release blocker: it must be completed, with full licence texts, before any public release.</p></div>
+<p>Categories to disclose at release:</p>
+<ul>
+<li><b>Chavanni</b> — the portfolio and tax logic Homefolio ports. Chavanni is MIT-licensed, © Shantanu Goel; the final disclosure will carry the copyright notice and licence text as the MIT licence requires, in the form agreed at release.</li>
+<li><b>Bundled libraries</b> — every open-source library shipped in the app, with its licence. The final list depends on the library set chosen at release; no library is claimed here in advance.</li>
+<li><b>Fonts</b> — the typefaces bundled with the app and in this guide, with their licences. Font files ship with their licence texts.</li>
+<li><b>Price and disclosure data sources</b> — AMFI, NSE, BSE, mfapi.in and Yahoo Finance, and the NPS NAV provider: what is fetched from each, and the terms that apply to that use, stated per source.</li>
+<li><b>Statement formats</b> — the providers whose file layouts Homefolio reads, named for identification only.</li>
+</ul>
+<p>Until release, treat any licence statement elsewhere in the app as provisional. The in-app licences screen will carry the legally required texts; this guide section will mirror its summary.</p>
+</div>
+</section>
+
+<section id="appendix">
+<h2>Appendix: audit map</h2>
+<div class="topic" id="audit-map">
+<h3>Every audit item, and where it lives now</h3>
+<p>Each numbered item from the redesign audit's list of verbose warnings and explanations (audit/AUDIT.md §5, items 1–65) and the guide anchor that absorbed it. Safety items from audit §6 are explained at the same anchors and still shown in short form in the app; those are marked “+ inline”.</p>
+<table class="appendix">
+<tr><th>Audit item</th><th>Guide anchor</th></tr>
+<tr><td>1</td><td><a href="#what-feeds-send">#what-feeds-send</a> + inline consent</td></tr>
+<tr><td>2</td><td><a href="#what-feeds-send">#what-feeds-send</a> + inline consent</td></tr>
+<tr><td>3</td><td><a href="#privacy-model">#privacy-model</a></td></tr>
+<tr><td>4</td><td><a href="#privacy-model">#privacy-model</a></td></tr>
+<tr><td>5</td><td><a href="#what-feeds-send">#what-feeds-send</a></td></tr>
+<tr><td>6</td><td><a href="#feed-switches">#feed-switches</a></td></tr>
+<tr><td>7</td><td><a href="#what-feeds-send">#what-feeds-send</a></td></tr>
+<tr><td>8</td><td><a href="#what-feeds-send">#what-feeds-send</a></td></tr>
+<tr><td>9</td><td><a href="#what-homefolio-is">#what-homefolio-is</a></td></tr>
+<tr><td>10</td><td><a href="#supported-files">#supported-files</a></td></tr>
+<tr><td>11</td><td><a href="#pan-and-masking">#pan-and-masking</a></td></tr>
+<tr><td>12</td><td><a href="#statement-passwords">#statement-passwords</a> + inline</td></tr>
+<tr><td>13</td><td><a href="#alert-rules">#alert-rules</a></td></tr>
+<tr><td>14</td><td><a href="#unknown-doctrine">#unknown-doctrine</a> + inline</td></tr>
+<tr><td>15</td><td><a href="#unknown-doctrine">#unknown-doctrine</a> + inline</td></tr>
+<tr><td>16</td><td><a href="#unknown-doctrine">#unknown-doctrine</a> + inline</td></tr>
+<tr><td>17</td><td><a href="#unknown-doctrine">#unknown-doctrine</a></td></tr>
+<tr><td>18</td><td><a href="#hidden-amounts">#hidden-amounts</a></td></tr>
+<tr><td>19</td><td><a href="#getting-the-right-file">#getting-the-right-file</a></td></tr>
+<tr><td>20</td><td><a href="#queue-and-sequence">#queue-and-sequence</a></td></tr>
+<tr><td>21</td><td><a href="#supported-files">#supported-files</a></td></tr>
+<tr><td>22</td><td><a href="#unrecognised-layout">#unrecognised-layout</a> + inline</td></tr>
+<tr><td>23</td><td><a href="#unrecognised-layout">#unrecognised-layout</a></td></tr>
+<tr><td>24</td><td><a href="#unrecognised-layout">#unrecognised-layout</a></td></tr>
+<tr><td>25</td><td><a href="#review-groups">#review-groups</a> + inline</td></tr>
+<tr><td>26</td><td><a href="#supported-files">#supported-files</a></td></tr>
+<tr><td>27</td><td><a href="#csv-template">#csv-template</a></td></tr>
+<tr><td>28</td><td><a href="#tax-estimate">#tax-estimate</a> + inline</td></tr>
+<tr><td>29</td><td><a href="#fund-tax-class">#fund-tax-class</a></td></tr>
+<tr><td>30</td><td><a href="#tax-estimate">#tax-estimate</a></td></tr>
+<tr><td>31</td><td><a href="#stt">#stt</a> + inline</td></tr>
+<tr><td>32</td><td><a href="#exemption-per-pan">#exemption-per-pan</a></td></tr>
+<tr><td>33</td><td><a href="#harvesting">#harvesting</a> + inline</td></tr>
+<tr><td>34</td><td><a href="#bonus-stripping">#bonus-stripping</a></td></tr>
+<tr><td>35</td><td><a href="#dividends-and-income">#dividends-and-income</a></td></tr>
+<tr><td>36</td><td><a href="#foreign-and-fa">#foreign-and-fa</a></td></tr>
+<tr><td>37</td><td><a href="#grandfathered-fmv">#grandfathered-fmv</a> + inline</td></tr>
+<tr><td>38</td><td><a href="#unknown-sales">#unknown-sales</a> + inline</td></tr>
+<tr><td>39</td><td><a href="#quality-queue">#quality-queue</a></td></tr>
+<tr><td>40</td><td><a href="#coverage">#coverage</a> + inline</td></tr>
+<tr><td>41</td><td><a href="#overlap-and-exposure">#overlap-and-exposure</a></td></tr>
+<tr><td>42</td><td><a href="#reconcile-verdicts">#reconcile-verdicts</a></td></tr>
+<tr><td>43</td><td><a href="#instrument-questions">#instrument-questions</a> + inline</td></tr>
+<tr><td>44</td><td><a href="#corporate-action-proposals">#corporate-action-proposals</a></td></tr>
+<tr><td>45</td><td><a href="#freshness">#freshness</a></td></tr>
+<tr><td>46</td><td><a href="#manual-entries">#manual-entries</a> + inline</td></tr>
+<tr><td>47</td><td><a href="#bonus-and-split">#bonus-and-split</a> + inline</td></tr>
+<tr><td>48</td><td><a href="#joint-accounts">#joint-accounts</a> + inline</td></tr>
+<tr><td>49</td><td><a href="#nps-moves">#nps-moves</a></td></tr>
+<tr><td>50</td><td><a href="#manual-entries">#manual-entries</a></td></tr>
+<tr><td>51</td><td><a href="#manual-entries">#manual-entries</a></td></tr>
+<tr><td>52</td><td><a href="#what-backup-holds">#what-backup-holds</a></td></tr>
+<tr><td>53</td><td><a href="#backup-password">#backup-password</a> + inline</td></tr>
+<tr><td>54</td><td><a href="#what-backup-holds">#what-backup-holds</a></td></tr>
+<tr><td>55</td><td><a href="#scheduled-backup">#scheduled-backup</a></td></tr>
+<tr><td>56</td><td><a href="#sample-backup-block">#sample-backup-block</a> + inline</td></tr>
+<tr><td>57</td><td><a href="#what-backup-holds">#what-backup-holds</a></td></tr>
+<tr><td>58</td><td><a href="#returns-methods">#returns-methods</a></td></tr>
+<tr><td>59</td><td><a href="#returns-methods">#returns-methods</a></td></tr>
+<tr><td>60</td><td><a href="#what-feeds-send">#what-feeds-send</a></td></tr>
+<tr><td>61</td><td><a href="#fully-sold">#fully-sold</a></td></tr>
+<tr><td>62</td><td><a href="#four-doors">#four-doors</a> + inline</td></tr>
+<tr><td>63</td><td><a href="#keyboard-shortcuts">#keyboard-shortcuts</a></td></tr>
+<tr><td>64</td><td><a href="#licences-status">#licences-status</a></td></tr>
+<tr><td>65</td><td><a href="#alert-rules">#alert-rules</a></td></tr>
+</table>
+</div>
+</section>
+
+<section id="copy-from-chavanni">
+  <h2>Copy from Chavanni</h2>
+<div class="topic" id="copy-from-chavanni-topic">
+  <p>
+    If you already keep your portfolio in Chavanni, you do not have
+    to start again. Copy brings the whole ledger into Homefolio —
+    every person and PAN kept separate, every account, entry and
+    price — from the <code>chavanni.db</code> file or from an
+    encrypted Chavanni backup (<code>.chavanni-backup</code>).
+    The file is read on this phone only. Chavanni itself is not
+    changed, and nothing is sent anywhere.
+  </p>
+
+  <h3>Which file do I pick?</h3>
+  <p>
+    Either works. The encrypted backup asks for the passphrase you
+    set in Chavanni; it opens the file on this phone and is never
+    stored. The plain database needs no passphrase — treat it like
+    a statement, because anyone holding it can read it. If you
+    copy the database file yourself, copy it while Chavanni is
+    closed, or use Chavanni's own backup, so the copy is complete.
+    A bare <code>chavanni.db</code> copied while Chavanni was
+    running can be stale: recent rows may sit in its
+    <code>-wal</code> file and never reach the copy. The encrypted
+    backup does not have this problem and is the recommended
+    file.
+  </p>
+
+  <h3>What comes over</h3>
+  <ul>
+    <li>People, one per PAN, with accounts under the right person.
+      PANs and folio numbers are stored masked, as everywhere in
+      Homefolio.</li>
+    <li>Every ledger entry: buys, sells, switches, dividends,
+      interest, transfers, opening lots and reversals, with costs
+      and dates exactly as Chavanni recorded them. A cost Chavanni
+      marks unknown stays unknown here — it is never filled in
+      with a guess or a zero.</li>
+    <li>EPF, PPF and fixed-deposit balances with the amount you
+      put in, plus their interest history.</li>
+    <li>Prices, statement closing balances for reconcile, and
+      your import history.</li>
+    <li>Splits and bonuses, applied to the accounts that held the
+      instrument.</li>
+    <li>Foreign-currency entries in their own currency, with the
+      exchange rates Chavanni recorded.</li>
+  </ul>
+
+  <h3>What is kept safely but not shown yet</h3>
+  <p>
+    Fund look-through holdings come over into the look-through
+    screen, and BSE/NSE registry rows help Homefolio recognise
+    your holdings. Some Chavanni records have no screen in
+    Homefolio yet: expense ratios, announced dividends,
+    alert history and rules, saved column mappings, tax-residency
+    answers, scheme classifications and the 31 January 2018
+    grandfathering values. These are copied exactly and kept
+    inside the app's encrypted store, named in the copy summary,
+    so a later version can show them without asking you to copy
+    again. Nothing is quietly thrown away.
+  </p>
+
+  <h3>What stays in Chavanni</h3>
+  <p>
+    Passwords and saved secrets, passkeys, sign-in codes, web
+    sessions, connected-app and AI tokens, webhook settings and
+    plugins never move to the phone. Homefolio has its own app
+    lock; set it up in Settings after copying.
+  </p>
+
+  <h3>Copying again, and copying into a phone that has data</h3>
+  <p>
+    Copying the same database again adds only what is new —
+    everything already here is recognised and counted, not
+    duplicated. If Chavanni gains entries, copy again and just
+    the new ones arrive; an EPF or deposit balance that moved is
+    updated with its history intact.
+  </p>
+  <p>
+    One caution: entries you already imported into Homefolio from
+    statements are not recognised as the same entries Chavanni
+    holds, so copying on top of them can count a holding twice.
+    Copy into a fresh Homefolio where you can. Either way, the
+    preview shows the counts before anything is written, and
+    cancelling — before or during the copy — leaves Homefolio
+    exactly as it was.
+  </p>
+
+  <h3>When the copy refuses</h3>
+  <p>
+    A database from a newer Chavanni than this version understands,
+    a damaged file, or a wrong passphrase each stop the copy with
+    the reason on screen and nothing changed. Rows Homefolio
+    cannot hold yet — a merger, an entry type it does not know —
+    do not stop the copy; they are kept safely and named in the
+    summary so you can see exactly what needs a look.
+  </p>
+</div>
+</section>
+
+<footer>Homefolio Guide · Works offline · Estimates only, not tax or investment advice.</footer>
+</main>
+<script>
+(function () {
+  "use strict";
+  /* Theme: postMessage (app setting) > stored app setting > ?theme=
+     initial hint > system. ?theme= applies on first load only and is
+     never persisted by itself, so a stale query cannot override an
+     Appearance change on reload. See the comment at the top. */
+  var KEY = "homefolio-guide-theme";
+  function applyTheme(theme, fromApp) {
+    if (theme !== "dark" && theme !== "light") { return; }
+    document.documentElement.setAttribute("data-theme", theme);
+    if (fromApp) {
+      try { window.localStorage.setItem(KEY, theme); } catch (e) { /* file:// may block storage */ }
+      try {
+        var url = window.location.pathname + "?theme=" + theme + window.location.hash;
+        window.history.replaceState(null, "", url);
+      } catch (e) { /* file:// may block history */ }
+    }
+  }
+  function storedTheme() {
+    try { return window.localStorage.getItem(KEY); } catch (e) { return null; }
+  }
+  var query = window.location.search || "";
+  var match = /[?&]theme=(dark|light)\b/.exec(query);
+  if (storedTheme()) {
+    applyTheme(storedTheme(), false);
+  } else if (match) {
+    applyTheme(match[1], false);
+  } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+    applyTheme("dark", false);
+  } else {
+    applyTheme("light", false);
+  }
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (data && data.type === "homefolio-theme") {
+      applyTheme(data.theme, true);
+    }
+  });
+
+  /* Search: filter topics in place. Works offline and from file://. */
+  var input = document.getElementById("guide-search");
+  var clear = document.getElementById("search-clear");
+  var status = document.getElementById("search-status");
+  var topics = Array.prototype.slice.call(document.querySelectorAll(".topic"));
+  var sections = Array.prototype.slice.call(document.querySelectorAll("section"));
+  var toc = document.querySelector("nav.toc");
+
+  function runSearch() {
+    var q = input.value.trim().toLowerCase();
+    clear.hidden = q.length === 0;
+    if (!q) {
+      topics.forEach(function (t) { t.hidden = false; });
+      sections.forEach(function (s) { s.hidden = false; });
+      if (toc) { toc.hidden = false; }
+      status.textContent = "";
+      return;
+    }
+    var terms = q.split(/\s+/);
+    var shown = 0;
+    topics.forEach(function (t) {
+      var text = t.textContent.toLowerCase();
+      var hit = terms.every(function (term) { return text.indexOf(term) !== -1; });
+      t.hidden = !hit;
+      if (hit) { shown += 1; }
+    });
+    sections.forEach(function (s) {
+      var any = s.querySelector(".topic:not([hidden])");
+      s.hidden = !any;
+    });
+    if (toc) { toc.hidden = true; }
+    status.textContent = shown === 0
+      ? "No matches for \u201C" + input.value.trim() + "\u201D. Try a shorter word."
+      : shown + (shown === 1 ? " topic matches." : " topics match.");
+  }
+  input.addEventListener("input", runSearch);
+  clear.addEventListener("click", function () {
+    input.value = "";
+    runSearch();
+    input.focus();
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1659 @@
+kotlin version: 2.1.0
+error message: org.jetbrains.kotlin.codegen.CompilationException: Back-end (JVM) Internal error: Couldn't transform method node:
+LedgerSegmented (Ljava/util/List;ILkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Ljava/lang/String;Landroidx/compose/runtime/Composer;II)V:
+  @Landroidx/compose/runtime/Composable;() // invisible
+  @Landroidx/compose/runtime/ComposableTarget;(applier="androidx.compose.ui.UiComposable") // invisible
+    // annotable parameter count: 8 (visible)
+    // annotable parameter count: 8 (invisible)
+    @Lorg/jetbrains/annotations/NotNull;() // invisible, parameter 0
+    @Lorg/jetbrains/annotations/NotNull;() // invisible, parameter 2
+    @Lorg/jetbrains/annotations/Nullable;() // invisible, parameter 3
+    @Lorg/jetbrains/annotations/Nullable;() // invisible, parameter 4
+    @Lorg/jetbrains/annotations/Nullable;() // invisible, parameter 5
+   L0
+    ALOAD 0
+    LDC "options"
+    INVOKESTATIC kotlin/jvm/internal/Intrinsics.checkNotNullParameter (Ljava/lang/Object;Ljava/lang/String;)V
+    ALOAD 2
+    LDC "onSelect"
+    INVOKESTATIC kotlin/jvm/internal/Intrinsics.checkNotNullParameter (Ljava/lang/Object;Ljava/lang/String;)V
+   L1
+    LINENUMBER 115 L1
+    ALOAD 5
+    LDC 1153427278
+    INVOKEINTERFACE androidx/compose/runtime/Composer.startRestartGroup (I)Landroidx/compose/runtime/Composer; (itf)
+    ASTORE 5
+    ALOAD 5
+    LDC "C(LedgerSegmented)P(3,4,2,1)115@4441L7,121@4690L21,116@4453L1945:LedgerTable.kt#l5mm4u"
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformation (Landroidx/compose/runtime/Composer;Ljava/lang/String;)V
+    ILOAD 6
+    ISTORE 8
+   L2
+    ILOAD 7
+    ICONST_1
+    IAND
+    IFEQ L3
+    ILOAD 8
+    BIPUSH 6
+    IOR
+    ISTORE 8
+    GOTO L4
+   L3
+    ILOAD 6
+    BIPUSH 6
+    IAND
+    IFNE L4
+    ILOAD 8
+    ALOAD 5
+    ALOAD 0
+    INVOKEINTERFACE androidx/compose/runtime/Composer.changedInstance (Ljava/lang/Object;)Z (itf)
+    IFEQ L5
+    ICONST_4
+    GOTO L6
+   L5
+    ICONST_2
+   L6
+    IOR
+    ISTORE 8
+   L4
+    ILOAD 7
+    ICONST_2
+    IAND
+    IFEQ L7
+    ILOAD 8
+    BIPUSH 48
+    IOR
+    ISTORE 8
+    GOTO L8
+   L7
+    ILOAD 6
+    BIPUSH 48
+    IAND
+    IFNE L8
+    ILOAD 8
+    ALOAD 5
+    ILOAD 1
+    INVOKEINTERFACE androidx/compose/runtime/Composer.changed (I)Z (itf)
+    IFEQ L9
+    BIPUSH 32
+    GOTO L10
+   L9
+    BIPUSH 16
+   L10
+    IOR
+    ISTORE 8
+   L8
+    ILOAD 7
+    ICONST_4
+    IAND
+    IFEQ L11
+    ILOAD 8
+    SIPUSH 384
+    IOR
+    ISTORE 8
+    GOTO L12
+   L11
+    ILOAD 6
+    SIPUSH 384
+    IAND
+    IFNE L12
+    ILOAD 8
+    ALOAD 5
+    ALOAD 2
+    INVOKEINTERFACE androidx/compose/runtime/Composer.changedInstance (Ljava/lang/Object;)Z (itf)
+    IFEQ L13
+    SIPUSH 256
+    GOTO L14
+   L13
+    SIPUSH 128
+   L14
+    IOR
+    ISTORE 8
+   L12
+    ILOAD 7
+    BIPUSH 8
+    IAND
+    IFEQ L15
+    ILOAD 8
+    SIPUSH 3072
+    IOR
+    ISTORE 8
+    GOTO L16
+   L15
+    ILOAD 6
+    SIPUSH 3072
+    IAND
+    IFNE L16
+    ILOAD 8
+    ALOAD 5
+    ALOAD 3
+    INVOKEINTERFACE androidx/compose/runtime/Composer.changed (Ljava/lang/Object;)Z (itf)
+    IFEQ L17
+    SIPUSH 2048
+    GOTO L18
+   L17
+    SIPUSH 1024
+   L18
+    IOR
+    ISTORE 8
+   L16
+    ILOAD 7
+    BIPUSH 16
+    IAND
+    IFEQ L19
+    ILOAD 8
+    SIPUSH 24576
+    IOR
+    ISTORE 8
+    GOTO L20
+   L19
+    ILOAD 6
+    SIPUSH 24576
+    IAND
+    IFNE L20
+    ILOAD 8
+    ALOAD 5
+    ALOAD 4
+    INVOKEINTERFACE androidx/compose/runtime/Composer.changed (Ljava/lang/Object;)Z (itf)
+    IFEQ L21
+    SIPUSH 16384
+    GOTO L22
+   L21
+    SIPUSH 8192
+   L22
+    IOR
+    ISTORE 8
+   L20
+    ILOAD 8
+    SIPUSH 9363
+    IAND
+    SIPUSH 9362
+    IF_ICMPNE L23
+    ALOAD 5
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getSkipping ()Z (itf)
+    IFNE L24
+   L23
+    ILOAD 7
+    BIPUSH 8
+    IAND
+    IFEQ L25
+   L26
+    LINENUMBER 113 L26
+    GETSTATIC androidx/compose/ui/Modifier.Companion : Landroidx/compose/ui/Modifier$Companion;
+    CHECKCAST androidx/compose/ui/Modifier
+    ASTORE 3
+   L25
+    ILOAD 7
+    BIPUSH 16
+    IAND
+    IFEQ L27
+   L28
+    LINENUMBER 114 L28
+    ACONST_NULL
+    ASTORE 4
+   L27
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.isTraceInProgress ()Z
+    IFEQ L29
+    LDC 1153427278
+    ILOAD 8
+    ICONST_M1
+    LDC "com.homefolio.app.ui.components.LedgerSegmented (LedgerTable.kt:114)"
+   L30
+    LINENUMBER 115 L30
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.traceEventStart (IIILjava/lang/String;)V
+   L29
+    LINENUMBER 116 L29
+    INVOKESTATIC com/homefolio/app/ui/theme/PassbookThemeKt.getLocalPassbook ()Landroidx/compose/runtime/ProvidableCompositionLocal;
+    CHECKCAST androidx/compose/runtime/CompositionLocal
+    ASTORE 10
+    BIPUSH 6
+    ISTORE 11
+    NOP
+   L31
+    ICONST_0
+    ISTORE 12
+   L32
+    ALOAD 5
+    LDC 2023513938
+    LDC "CC:CompositionLocal.kt#9igjgp"
+   L33
+    LINENUMBER 642 L33
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+    ALOAD 5
+    ALOAD 10
+    INVOKEINTERFACE androidx/compose/runtime/Composer.consume (Landroidx/compose/runtime/CompositionLocal;)Ljava/lang/Object; (itf)
+    ASTORE 13
+    ALOAD 5
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+    ALOAD 13
+    NOP
+    GOTO L34
+   L34
+    LINENUMBER 116 L34
+    CHECKCAST com/homefolio/app/ui/theme/PassbookPalette
+    ASTORE 9
+   L35
+    LINENUMBER 118 L35
+    ALOAD 3
+   L36
+    LINENUMBER 119 L36
+    GETSTATIC com/homefolio/app/ui/components/HfShape.INSTANCE : Lcom/homefolio/app/ui/components/HfShape;
+    INVOKEVIRTUAL com/homefolio/app/ui/components/HfShape.getSmallRadius-D9Ej5fM ()F
+    INVOKESTATIC androidx/compose/foundation/shape/RoundedCornerShapeKt.RoundedCornerShape-0680j_4 (F)Landroidx/compose/foundation/shape/RoundedCornerShape;
+    CHECKCAST androidx/compose/ui/graphics/Shape
+    INVOKESTATIC androidx/compose/ui/draw/ClipKt.clip (Landroidx/compose/ui/Modifier;Landroidx/compose/ui/graphics/Shape;)Landroidx/compose/ui/Modifier;
+   L37
+    LINENUMBER 120 L37
+    ALOAD 9
+    INVOKEVIRTUAL com/homefolio/app/ui/theme/PassbookPalette.getSurfaceTrack-0d7_KjU ()J
+    ACONST_NULL
+    ICONST_2
+    ACONST_NULL
+    INVOKESTATIC androidx/compose/foundation/BackgroundKt.background-bw27NRU$default (Landroidx/compose/ui/Modifier;JLandroidx/compose/ui/graphics/Shape;ILjava/lang/Object;)Landroidx/compose/ui/Modifier;
+   L38
+    LINENUMBER 121 L38
+    ICONST_1
+    ISTORE 10
+    NOP
+   L39
+    ICONST_0
+    ISTORE 11
+   L40
+    LINENUMBER 643 L40
+    ILOAD 10
+    I2F
+    INVOKESTATIC androidx/compose/ui/unit/Dp.constructor-impl (F)F
+    NOP
+    GOTO L41
+   L41
+    LINENUMBER 121 L41
+    ALOAD 9
+    INVOKEVIRTUAL com/homefolio/app/ui/theme/PassbookPalette.getRule-0d7_KjU ()J
+    GETSTATIC com/homefolio/app/ui/components/HfShape.INSTANCE : Lcom/homefolio/app/ui/components/HfShape;
+    INVOKEVIRTUAL com/homefolio/app/ui/components/HfShape.getSmallRadius-D9Ej5fM ()F
+    INVOKESTATIC androidx/compose/foundation/shape/RoundedCornerShapeKt.RoundedCornerShape-0680j_4 (F)Landroidx/compose/foundation/shape/RoundedCornerShape;
+    CHECKCAST androidx/compose/ui/graphics/Shape
+    INVOKESTATIC androidx/compose/foundation/BorderKt.border-xT4_qwU (Landroidx/compose/ui/Modifier;FJLandroidx/compose/ui/graphics/Shape;)Landroidx/compose/ui/Modifier;
+    ICONST_0
+    ALOAD 5
+    ICONST_0
+    ICONST_1
+   L42
+    LINENUMBER 122 L42
+    INVOKESTATIC androidx/compose/foundation/ScrollKt.rememberScrollState (ILandroidx/compose/runtime/Composer;II)Landroidx/compose/foundation/ScrollState;
+    NOP
+    ICONST_0
+    ACONST_NULL
+    NOP
+    ICONST_0
+    BIPUSH 14
+    ACONST_NULL
+    INVOKESTATIC androidx/compose/foundation/ScrollKt.horizontalScroll$default (Landroidx/compose/ui/Modifier;Landroidx/compose/foundation/ScrollState;ZLandroidx/compose/foundation/gestures/FlingBehavior;ZILjava/lang/Object;)Landroidx/compose/ui/Modifier;
+   L43
+    LINENUMBER 123 L43
+    ICONST_2
+    ISTORE 10
+    NOP
+   L44
+    ICONST_0
+    ISTORE 11
+   L45
+    LINENUMBER 644 L45
+    ILOAD 10
+    I2F
+    INVOKESTATIC androidx/compose/ui/unit/Dp.constructor-impl (F)F
+    NOP
+    GOTO L46
+   L46
+    LINENUMBER 123 L46
+    INVOKESTATIC androidx/compose/foundation/layout/PaddingKt.padding-3ABfNKs (Landroidx/compose/ui/Modifier;F)Landroidx/compose/ui/Modifier;
+    ALOAD 5
+    LDC 127773038
+    INVOKEINTERFACE androidx/compose/runtime/Composer.startReplaceGroup (I)V (itf)
+    ALOAD 5
+    LDC "125@4848L48"
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformation (Landroidx/compose/runtime/Composer;Ljava/lang/String;)V
+   L47
+    LINENUMBER 125 L47
+    ALOAD 4
+    IFNULL L48
+   L49
+    LINENUMBER 126 L49
+    GETSTATIC androidx/compose/ui/Modifier.Companion : Landroidx/compose/ui/Modifier$Companion;
+    CHECKCAST androidx/compose/ui/Modifier
+    NOP
+    ICONST_0
+    ALOAD 5
+    LDC 127775229
+    INVOKEINTERFACE androidx/compose/runtime/Composer.startReplaceGroup (I)V (itf)
+    ALOAD 5
+    LDC "CC(remember):LedgerTable.kt#9igjgp"
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformation (Landroidx/compose/runtime/Composer;Ljava/lang/String;)V
+    ALOAD 5
+    ASTORE 12
+    ILOAD 8
+    LDC 57344
+    IAND
+    SIPUSH 16384
+    IF_ICMPNE L50
+    ICONST_1
+    GOTO L51
+   L50
+    ICONST_0
+   L51
+    ISTORE 13
+    NOP
+   L52
+    ICONST_0
+    ISTORE 14
+   L53
+    LINENUMBER 645 L53
+    ALOAD 12
+    INVOKEINTERFACE androidx/compose/runtime/Composer.rememberedValue ()Ljava/lang/Object; (itf)
+    ASTORE 15
+   L54
+    ICONST_0
+    ISTORE 16
+   L55
+    LINENUMBER 646 L55
+    ILOAD 13
+    IFNE L56
+    ALOAD 15
+    GETSTATIC androidx/compose/runtime/Composer.Companion : Landroidx/compose/runtime/Composer$Companion;
+    INVOKEVIRTUAL androidx/compose/runtime/Composer$Companion.getEmpty ()Ljava/lang/Object;
+    IF_ACMPNE L57
+   L56
+    LINENUMBER 647 L56
+    NOP
+    ISTORE 82
+    ASTORE 81
+    ASTORE 80
+   L58
+    ICONST_0
+    ISTORE 17
+   L59
+    LINENUMBER 126 L59
+    ALOAD 4
+    INVOKEDYNAMIC invoke(Ljava/lang/String;)Lkotlin/jvm/functions/Function1; [
+      // handle kind 0x6 : INVOKESTATIC
+      java/lang/invoke/LambdaMetafactory.metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+      // arguments:
+      (Ljava/lang/Object;)Ljava/lang/Object;, 
+      // handle kind 0x6 : INVOKESTATIC
+      com/homefolio/app/ui/components/LedgerTableKt.LedgerSegmented$lambda$4$lambda$3(Ljava/lang/String;Landroidx/compose/ui/semantics/SemanticsPropertyReceiver;)Lkotlin/Unit;, 
+      (Landroidx/compose/ui/semantics/SemanticsPropertyReceiver;)Lkotlin/Unit;
+    ]
+    NOP
+    GOTO L60
+   L60
+    ASTORE 83
+    ALOAD 80
+    ALOAD 81
+    ILOAD 82
+    ALOAD 83
+   L61
+    LINENUMBER 647 L61
+    ASTORE 18
+   L62
+    LINENUMBER 648 L62
+    ALOAD 12
+    ALOAD 18
+    INVOKEINTERFACE androidx/compose/runtime/Composer.updateRememberedValue (Ljava/lang/Object;)V (itf)
+   L63
+    LINENUMBER 649 L63
+    ALOAD 18
+   L64
+    GOTO L65
+   L57
+    LINENUMBER 650 L57
+    ALOAD 15
+   L65
+    LINENUMBER 646 L65
+    NOP
+   L66
+    LINENUMBER 645 L66
+    NOP
+   L67
+    LINENUMBER 645 L67
+    NOP
+    GOTO L68
+   L68
+    LINENUMBER 126 L68
+    CHECKCAST kotlin/jvm/functions/Function1
+    ASTORE 11
+   L69
+    ALOAD 5
+    INVOKEINTERFACE androidx/compose/runtime/Composer.endReplaceGroup ()V (itf)
+    ALOAD 11
+   L70
+    ICONST_1
+    ACONST_NULL
+    INVOKESTATIC androidx/compose/ui/semantics/SemanticsModifierKt.semantics$default (Landroidx/compose/ui/Modifier;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Landroidx/compose/ui/Modifier;
+    GOTO L71
+   L48
+    LINENUMBER 128 L48
+    GETSTATIC androidx/compose/ui/Modifier.Companion : Landroidx/compose/ui/Modifier$Companion;
+    CHECKCAST androidx/compose/ui/Modifier
+   L71
+    LINENUMBER 125 L71
+    ASTORE 10
+   L72
+    ALOAD 5
+    INVOKEINTERFACE androidx/compose/runtime/Composer.endReplaceGroup ()V (itf)
+    ALOAD 10
+   L73
+    LINENUMBER 124 L73
+    INVOKEINTERFACE androidx/compose/ui/Modifier.then (Landroidx/compose/ui/Modifier;)Landroidx/compose/ui/Modifier; (itf)
+    ASTORE 10
+   L74
+    LINENUMBER 131 L74
+    GETSTATIC androidx/compose/foundation/layout/Arrangement.INSTANCE : Landroidx/compose/foundation/layout/Arrangement;
+    ICONST_2
+    ISTORE 11
+    NOP
+   L75
+    ICONST_0
+    ISTORE 12
+   L76
+    LINENUMBER 651 L76
+    ILOAD 11
+    I2F
+    INVOKESTATIC androidx/compose/ui/unit/Dp.constructor-impl (F)F
+    NOP
+    GOTO L77
+   L77
+    LINENUMBER 131 L77
+    INVOKEVIRTUAL androidx/compose/foundation/layout/Arrangement.spacedBy-0680j_4 (F)Landroidx/compose/foundation/layout/Arrangement$HorizontalOrVertical;
+    CHECKCAST androidx/compose/foundation/layout/Arrangement$Horizontal
+    ASTORE 11
+   L78
+    LINENUMBER 132 L78
+    GETSTATIC androidx/compose/ui/Alignment.Companion : Landroidx/compose/ui/Alignment$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/Alignment$Companion.getCenterVertically ()Landroidx/compose/ui/Alignment$Vertical;
+    ASTORE 12
+    SIPUSH 432
+    ISTORE 13
+   L79
+    LINENUMBER 117 L79
+    NOP
+   L80
+    ICONST_0
+    ISTORE 14
+   L81
+    ALOAD 5
+    LDC 693286680
+    LDC "CC(Row)P(2,1,3)99@5018L58,100@5081L130:Row.kt#2w3rfo"
+   L82
+    LINENUMBER 652 L82
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+   L83
+    LINENUMBER 653 L83
+    ALOAD 11
+    ALOAD 12
+    ALOAD 5
+    BIPUSH 14
+    ILOAD 13
+    ICONST_3
+    ISHR
+    IAND
+    BIPUSH 112
+    ILOAD 13
+    ICONST_3
+    ISHR
+    IAND
+    IOR
+    INVOKESTATIC androidx/compose/foundation/layout/RowKt.rowMeasurePolicy (Landroidx/compose/foundation/layout/Arrangement$Horizontal;Landroidx/compose/ui/Alignment$Vertical;Landroidx/compose/runtime/Composer;I)Landroidx/compose/ui/layout/MeasurePolicy;
+    ASTORE 15
+   L84
+    BIPUSH 112
+    ILOAD 13
+    ICONST_3
+    ISHL
+    IAND
+    ISTORE 16
+   L85
+    LINENUMBER 654 L85
+    NOP
+   L86
+    ICONST_0
+    ISTORE 17
+   L87
+    ALOAD 5
+    LDC -1323940314
+    LDC "CC(Layout)P(!1,2)79@3208L23,82@3359L411:Layout.kt#80mrfh"
+   L88
+    LINENUMBER 655 L88
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+    ALOAD 5
+    ICONST_0
+   L89
+    LINENUMBER 656 L89
+    INVOKESTATIC androidx/compose/runtime/ComposablesKt.getCurrentCompositeKeyHash (Landroidx/compose/runtime/Composer;I)I
+    ISTORE 18
+   L90
+    ALOAD 5
+   L91
+    LINENUMBER 657 L91
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getCurrentCompositionLocalMap ()Landroidx/compose/runtime/CompositionLocalMap; (itf)
+    ASTORE 19
+   L92
+    ALOAD 5
+   L93
+    LINENUMBER 658 L93
+    ALOAD 10
+    INVOKESTATIC androidx/compose/ui/ComposedModifierKt.materializeModifier (Landroidx/compose/runtime/Composer;Landroidx/compose/ui/Modifier;)Landroidx/compose/ui/Modifier;
+    ASTORE 20
+   L94
+    LINENUMBER 660 L94
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getConstructor ()Lkotlin/jvm/functions/Function0;
+    ASTORE 21
+    BIPUSH 6
+    SIPUSH 896
+    ILOAD 16
+    BIPUSH 6
+    ISHL
+    IAND
+    IOR
+    ISTORE 22
+   L95
+    LINENUMBER 659 L95
+    NOP
+   L96
+    ICONST_0
+    ISTORE 23
+   L97
+    ALOAD 5
+    LDC -692256719
+    LDC "CC(ReusableComposeNode)P(1,2)376@14062L9:Composables.kt#9igjgp"
+   L98
+    LINENUMBER 661 L98
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+   L99
+    LINENUMBER 662 L99
+    ALOAD 5
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getApplier ()Landroidx/compose/runtime/Applier; (itf)
+    INSTANCEOF androidx/compose/runtime/Applier
+    IFNE L100
+    INVOKESTATIC androidx/compose/runtime/ComposablesKt.invalidApplier ()V
+   L100
+    ALOAD 5
+   L101
+    LINENUMBER 663 L101
+    INVOKEINTERFACE androidx/compose/runtime/Composer.startReusableNode ()V (itf)
+   L102
+    LINENUMBER 664 L102
+    ALOAD 5
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getInserting ()Z (itf)
+    IFEQ L103
+    ALOAD 5
+   L104
+    LINENUMBER 665 L104
+    ALOAD 21
+    INVOKEINTERFACE androidx/compose/runtime/Composer.createNode (Lkotlin/jvm/functions/Function0;)V (itf)
+    GOTO L105
+   L103
+    ALOAD 5
+   L106
+    LINENUMBER 667 L106
+    INVOKEINTERFACE androidx/compose/runtime/Composer.useNode ()V (itf)
+   L105
+    LINENUMBER 669 L105
+    ALOAD 5
+    INVOKESTATIC androidx/compose/runtime/Updater.constructor-impl (Landroidx/compose/runtime/Composer;)Landroidx/compose/runtime/Composer;
+    ASTORE 24
+   L107
+    ICONST_0
+    ISTORE 25
+   L108
+    LINENUMBER 670 L108
+    ALOAD 24
+    ALOAD 15
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getSetMeasurePolicy ()Lkotlin/jvm/functions/Function2;
+    INVOKESTATIC androidx/compose/runtime/Updater.set-impl (Landroidx/compose/runtime/Composer;Ljava/lang/Object;Lkotlin/jvm/functions/Function2;)V
+   L109
+    LINENUMBER 671 L109
+    ALOAD 24
+    ALOAD 19
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getSetResolvedCompositionLocals ()Lkotlin/jvm/functions/Function2;
+    INVOKESTATIC androidx/compose/runtime/Updater.set-impl (Landroidx/compose/runtime/Composer;Ljava/lang/Object;Lkotlin/jvm/functions/Function2;)V
+   L110
+    LINENUMBER 673 L110
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getSetCompositeKeyHash ()Lkotlin/jvm/functions/Function2;
+    ASTORE 26
+   L111
+    ICONST_0
+    ISTORE 27
+   L112
+    LINENUMBER 674 L112
+    ALOAD 24
+    ASTORE 28
+   L113
+    ICONST_0
+    ISTORE 29
+   L114
+    LINENUMBER 675 L114
+    ALOAD 28
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getInserting ()Z (itf)
+    IFNE L115
+    ALOAD 28
+    INVOKEINTERFACE androidx/compose/runtime/Composer.rememberedValue ()Ljava/lang/Object; (itf)
+    ILOAD 18
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+    INVOKESTATIC kotlin/jvm/internal/Intrinsics.areEqual (Ljava/lang/Object;Ljava/lang/Object;)Z
+    IFNE L116
+   L115
+    LINENUMBER 676 L115
+    ALOAD 28
+    ILOAD 18
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+    INVOKEINTERFACE androidx/compose/runtime/Composer.updateRememberedValue (Ljava/lang/Object;)V (itf)
+   L117
+    LINENUMBER 677 L117
+    ALOAD 24
+    ILOAD 18
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+    ALOAD 26
+    INVOKEINTERFACE androidx/compose/runtime/Composer.apply (Ljava/lang/Object;Lkotlin/jvm/functions/Function2;)V (itf)
+   L116
+    LINENUMBER 679 L116
+    NOP
+   L118
+    LINENUMBER 674 L118
+    NOP
+   L119
+    LINENUMBER 679 L119
+    NOP
+   L120
+    LINENUMBER 680 L120
+    ALOAD 24
+    ALOAD 20
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getSetModifier ()Lkotlin/jvm/functions/Function2;
+    INVOKESTATIC androidx/compose/runtime/Updater.set-impl (Landroidx/compose/runtime/Composer;Ljava/lang/Object;Lkotlin/jvm/functions/Function2;)V
+   L121
+    LINENUMBER 681 L121
+    NOP
+   L122
+    LINENUMBER 669 L122
+    NOP
+   L123
+    LINENUMBER 682 L123
+    ALOAD 5
+    BIPUSH 14
+    ILOAD 22
+    BIPUSH 6
+    ISHR
+    IAND
+    ISTORE 30
+    ASTORE 31
+   L124
+    ICONST_0
+    ISTORE 32
+   L125
+    ALOAD 31
+    LDC -407840262
+    LDC "C101@5126L9:Row.kt#2w3rfo"
+   L126
+    LINENUMBER 683 L126
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+    GETSTATIC androidx/compose/foundation/layout/RowScopeInstance.INSTANCE : Landroidx/compose/foundation/layout/RowScopeInstance;
+    ALOAD 31
+    BIPUSH 6
+    BIPUSH 112
+    ILOAD 13
+    BIPUSH 6
+    ISHR
+    IAND
+    IOR
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+    CHECKCAST java/lang/Number
+    INVOKEVIRTUAL java/lang/Number.intValue ()I
+    ISTORE 33
+    ASTORE 34
+    CHECKCAST androidx/compose/foundation/layout/RowScope
+    ASTORE 35
+   L127
+    ICONST_0
+    ISTORE 36
+   L128
+    ALOAD 34
+    LDC -1966404100
+    LDC "C:LedgerTable.kt#l5mm4u"
+   L129
+    LINENUMBER 134 L129
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+    ALOAD 34
+    LDC 1460588511
+    INVOKEINTERFACE androidx/compose/runtime/Composer.startReplaceGroup (I)V (itf)
+    ALOAD 34
+    LDC "*147@5835L19,135@5220L1162"
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformation (Landroidx/compose/runtime/Composer;Ljava/lang/String;)V
+    ALOAD 0
+    CHECKCAST java/lang/Iterable
+    ASTORE 37
+   L130
+    ICONST_0
+    ISTORE 38
+   L131
+    LINENUMBER 684 L131
+    ICONST_0
+    ISTORE 39
+   L132
+    LINENUMBER 685 L132
+    ALOAD 37
+    INVOKEINTERFACE java/lang/Iterable.iterator ()Ljava/util/Iterator; (itf)
+    ASTORE 40
+   L133
+    ALOAD 40
+    INVOKEINTERFACE java/util/Iterator.hasNext ()Z (itf)
+    IFEQ L134
+    ALOAD 40
+    INVOKEINTERFACE java/util/Iterator.next ()Ljava/lang/Object; (itf)
+    ASTORE 41
+   L135
+    ILOAD 39
+    IINC 39 1
+    ISTORE 42
+    ILOAD 42
+    IFGE L136
+    ICONST_1
+    POP
+    INVOKESTATIC kotlin/collections/CollectionsKt.throwIndexOverflow ()V
+    GOTO L136
+   L136
+    ILOAD 42
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+   L137
+    LINENUMBER 685 L137
+    ALOAD 41
+    CHECKCAST java/lang/String
+    ASTORE 43
+    CHECKCAST java/lang/Number
+    INVOKEVIRTUAL java/lang/Number.intValue ()I
+    ISTORE 44
+   L138
+    ICONST_0
+    ISTORE 45
+   L139
+    LINENUMBER 135 L139
+    ILOAD 44
+    ILOAD 1
+    IF_ICMPNE L140
+    ICONST_1
+    GOTO L141
+   L140
+    ICONST_0
+   L141
+    ISTORE 46
+   L142
+    LINENUMBER 137 L142
+    GETSTATIC androidx/compose/ui/Modifier.Companion : Landroidx/compose/ui/Modifier$Companion;
+    CHECKCAST androidx/compose/ui/Modifier
+   L143
+    LINENUMBER 138 L143
+    GETSTATIC com/homefolio/app/ui/components/HfShape.INSTANCE : Lcom/homefolio/app/ui/components/HfShape;
+    INVOKEVIRTUAL com/homefolio/app/ui/components/HfShape.getMinTouchTarget-D9Ej5fM ()F
+    FCONST_0
+    ICONST_2
+    ACONST_NULL
+    INVOKESTATIC androidx/compose/foundation/layout/SizeKt.heightIn-VpY3zN4$default (Landroidx/compose/ui/Modifier;FFILjava/lang/Object;)Landroidx/compose/ui/Modifier;
+   L144
+    LINENUMBER 139 L144
+    GETSTATIC com/homefolio/app/ui/components/HfShape.INSTANCE : Lcom/homefolio/app/ui/components/HfShape;
+    INVOKEVIRTUAL com/homefolio/app/ui/components/HfShape.getSmallRadius-D9Ej5fM ()F
+    INVOKESTATIC androidx/compose/foundation/shape/RoundedCornerShapeKt.RoundedCornerShape-0680j_4 (F)Landroidx/compose/foundation/shape/RoundedCornerShape;
+    CHECKCAST androidx/compose/ui/graphics/Shape
+    INVOKESTATIC androidx/compose/ui/draw/ClipKt.clip (Landroidx/compose/ui/Modifier;Landroidx/compose/ui/graphics/Shape;)Landroidx/compose/ui/Modifier;
+   L145
+    LINENUMBER 140 L145
+    ILOAD 46
+    IFEQ L146
+    ALOAD 9
+    INVOKEVIRTUAL com/homefolio/app/ui/theme/PassbookPalette.getSurfaceRaised-0d7_KjU ()J
+    GOTO L147
+   L146
+    GETSTATIC androidx/compose/ui/graphics/Color.Companion : Landroidx/compose/ui/graphics/Color$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/graphics/Color$Companion.getTransparent-0d7_KjU ()J
+   L147
+    ACONST_NULL
+    ICONST_2
+    ACONST_NULL
+    INVOKESTATIC androidx/compose/foundation/BackgroundKt.background-bw27NRU$default (Landroidx/compose/ui/Modifier;JLandroidx/compose/ui/graphics/Shape;ILjava/lang/Object;)Landroidx/compose/ui/Modifier;
+   L148
+    LINENUMBER 142 L148
+    ILOAD 46
+    IFEQ L149
+   L150
+    LINENUMBER 143 L150
+    GETSTATIC androidx/compose/ui/Modifier.Companion : Landroidx/compose/ui/Modifier$Companion;
+    CHECKCAST androidx/compose/ui/Modifier
+    ICONST_1
+    ISTORE 47
+   L151
+    ICONST_0
+    ISTORE 48
+   L152
+    LINENUMBER 686 L152
+    ILOAD 47
+    I2F
+    INVOKESTATIC androidx/compose/ui/unit/Dp.constructor-impl (F)F
+    GOTO L153
+   L153
+    LINENUMBER 143 L153
+    ALOAD 9
+    INVOKEVIRTUAL com/homefolio/app/ui/theme/PassbookPalette.getRuleStrong-0d7_KjU ()J
+    GETSTATIC com/homefolio/app/ui/components/HfShape.INSTANCE : Lcom/homefolio/app/ui/components/HfShape;
+    INVOKEVIRTUAL com/homefolio/app/ui/components/HfShape.getSmallRadius-D9Ej5fM ()F
+    INVOKESTATIC androidx/compose/foundation/shape/RoundedCornerShapeKt.RoundedCornerShape-0680j_4 (F)Landroidx/compose/foundation/shape/RoundedCornerShape;
+    CHECKCAST androidx/compose/ui/graphics/Shape
+    INVOKESTATIC androidx/compose/foundation/BorderKt.border-xT4_qwU (Landroidx/compose/ui/Modifier;FJLandroidx/compose/ui/graphics/Shape;)Landroidx/compose/ui/Modifier;
+    GOTO L154
+   L149
+    LINENUMBER 145 L149
+    GETSTATIC androidx/compose/ui/Modifier.Companion : Landroidx/compose/ui/Modifier$Companion;
+    CHECKCAST androidx/compose/ui/Modifier
+   L154
+    LINENUMBER 141 L154
+    INVOKEINTERFACE androidx/compose/ui/Modifier.then (Landroidx/compose/ui/Modifier;)Landroidx/compose/ui/Modifier; (itf)
+   L155
+    LINENUMBER 148 L155
+    ILOAD 46
+    ICONST_0
+    GETSTATIC androidx/compose/ui/semantics/Role.Companion : Landroidx/compose/ui/semantics/Role$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/semantics/Role$Companion.getTab-o7Vup1c ()I
+    INVOKESTATIC androidx/compose/ui/semantics/Role.box-impl (I)Landroidx/compose/ui/semantics/Role;
+    ALOAD 34
+    LDC 968840126
+    INVOKEINTERFACE androidx/compose/runtime/Composer.startReplaceGroup (I)V (itf)
+    ALOAD 34
+    LDC "CC(remember):LedgerTable.kt#9igjgp"
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformation (Landroidx/compose/runtime/Composer;Ljava/lang/String;)V
+    ALOAD 34
+    ASTORE 48
+    ILOAD 8
+    SIPUSH 896
+    IAND
+    SIPUSH 256
+    IF_ICMPNE L156
+    ICONST_1
+    GOTO L157
+   L156
+    ICONST_0
+   L157
+    ALOAD 5
+    ILOAD 44
+    INVOKEINTERFACE androidx/compose/runtime/Composer.changed (I)Z (itf)
+    IOR
+    ISTORE 49
+   L158
+    ICONST_0
+    ISTORE 50
+   L159
+    LINENUMBER 687 L159
+    ALOAD 48
+    INVOKEINTERFACE androidx/compose/runtime/Composer.rememberedValue ()Ljava/lang/Object; (itf)
+    ASTORE 51
+   L160
+    ICONST_0
+    ISTORE 52
+   L161
+    LINENUMBER 688 L161
+    ILOAD 49
+    IFNE L162
+    ALOAD 51
+    GETSTATIC androidx/compose/runtime/Composer.Companion : Landroidx/compose/runtime/Composer$Companion;
+    INVOKEVIRTUAL androidx/compose/runtime/Composer$Companion.getEmpty ()Ljava/lang/Object;
+    IF_ACMPNE L163
+   L162
+    LINENUMBER 689 L162
+    ASTORE 53
+    ISTORE 54
+    ISTORE 55
+    ASTORE 56
+    ICONST_0
+    ISTORE 57
+   L164
+    LINENUMBER 148 L164
+    ALOAD 2
+    ILOAD 44
+    INVOKEDYNAMIC invoke(Lkotlin/jvm/functions/Function1;I)Lkotlin/jvm/functions/Function0; [
+      // handle kind 0x6 : INVOKESTATIC
+      java/lang/invoke/LambdaMetafactory.metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+      // arguments:
+      ()Ljava/lang/Object;, 
+      // handle kind 0x6 : INVOKESTATIC
+      com/homefolio/app/ui/components/LedgerTableKt.LedgerSegmented$lambda$9$lambda$8$lambda$6$lambda$5(Lkotlin/jvm/functions/Function1;I)Lkotlin/Unit;, 
+      ()Lkotlin/Unit;
+    ]
+    GOTO L165
+   L165
+    ASTORE 58
+    ALOAD 56
+    ILOAD 55
+    ILOAD 54
+    ALOAD 53
+    ALOAD 58
+   L166
+    LINENUMBER 689 L166
+    ASTORE 59
+   L167
+    LINENUMBER 690 L167
+    ALOAD 48
+    ALOAD 59
+    INVOKEINTERFACE androidx/compose/runtime/Composer.updateRememberedValue (Ljava/lang/Object;)V (itf)
+   L168
+    LINENUMBER 691 L168
+    ALOAD 59
+   L169
+    GOTO L170
+   L163
+    LINENUMBER 692 L163
+    ALOAD 51
+   L170
+    LINENUMBER 688 L170
+    NOP
+   L171
+    LINENUMBER 687 L171
+    NOP
+   L172
+    LINENUMBER 687 L172
+    GOTO L173
+   L173
+    LINENUMBER 148 L173
+    CHECKCAST kotlin/jvm/functions/Function0
+    ASTORE 47
+    ALOAD 34
+    INVOKEINTERFACE androidx/compose/runtime/Composer.endReplaceGroup ()V (itf)
+    ALOAD 47
+    ICONST_2
+    ACONST_NULL
+    INVOKESTATIC androidx/compose/foundation/selection/SelectableKt.selectable-XHw0xAI$default (Landroidx/compose/ui/Modifier;ZZLandroidx/compose/ui/semantics/Role;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)Landroidx/compose/ui/Modifier;
+   L174
+    LINENUMBER 149 L174
+    GETSTATIC com/homefolio/app/ui/components/HfSpace.INSTANCE : Lcom/homefolio/app/ui/components/HfSpace;
+    INVOKEVIRTUAL com/homefolio/app/ui/components/HfSpace.getMd-D9Ej5fM ()F
+    FCONST_0
+    ICONST_2
+    ACONST_NULL
+    INVOKESTATIC androidx/compose/foundation/layout/PaddingKt.padding-VpY3zN4$default (Landroidx/compose/ui/Modifier;FFILjava/lang/Object;)Landroidx/compose/ui/Modifier;
+    ASTORE 47
+   L175
+    LINENUMBER 150 L175
+    GETSTATIC androidx/compose/ui/Alignment.Companion : Landroidx/compose/ui/Alignment$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/Alignment$Companion.getCenter ()Landroidx/compose/ui/Alignment;
+    ASTORE 48
+    BIPUSH 48
+    ISTORE 50
+   L176
+    LINENUMBER 136 L176
+    NOP
+   L177
+    ICONST_0
+    ISTORE 51
+   L178
+    ALOAD 34
+    LDC 733328855
+    LDC "CC(Box)P(2,1,3)72@3384L130:Box.kt#2w3rfo"
+   L179
+    LINENUMBER 693 L179
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+   L180
+    LINENUMBER 694 L180
+    ICONST_0
+    ISTORE 49
+   L181
+    LINENUMBER 697 L181
+    ALOAD 48
+    ILOAD 49
+    INVOKESTATIC androidx/compose/foundation/layout/BoxKt.maybeCachedBoxMeasurePolicy (Landroidx/compose/ui/Alignment;Z)Landroidx/compose/ui/layout/MeasurePolicy;
+    ASTORE 52
+   L182
+    BIPUSH 112
+    ILOAD 50
+    ICONST_3
+    ISHL
+    IAND
+    ISTORE 57
+   L183
+    LINENUMBER 698 L183
+    NOP
+   L184
+    ICONST_0
+    ISTORE 59
+   L185
+    ALOAD 34
+    LDC -1323940314
+    LDC "CC(Layout)P(!1,2)79@3208L23,82@3359L411:Layout.kt#80mrfh"
+   L186
+    LINENUMBER 699 L186
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+    ALOAD 34
+    ICONST_0
+   L187
+    LINENUMBER 700 L187
+    INVOKESTATIC androidx/compose/runtime/ComposablesKt.getCurrentCompositeKeyHash (Landroidx/compose/runtime/Composer;I)I
+    ISTORE 60
+   L188
+    ALOAD 34
+   L189
+    LINENUMBER 701 L189
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getCurrentCompositionLocalMap ()Landroidx/compose/runtime/CompositionLocalMap; (itf)
+    ASTORE 61
+   L190
+    ALOAD 34
+   L191
+    LINENUMBER 702 L191
+    ALOAD 47
+    INVOKESTATIC androidx/compose/ui/ComposedModifierKt.materializeModifier (Landroidx/compose/runtime/Composer;Landroidx/compose/ui/Modifier;)Landroidx/compose/ui/Modifier;
+    ASTORE 62
+   L192
+    LINENUMBER 704 L192
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getConstructor ()Lkotlin/jvm/functions/Function0;
+    ASTORE 63
+    BIPUSH 6
+    SIPUSH 896
+    ILOAD 57
+    BIPUSH 6
+    ISHL
+    IAND
+    IOR
+    ISTORE 64
+   L193
+    LINENUMBER 703 L193
+    NOP
+   L194
+    ICONST_0
+    ISTORE 65
+   L195
+    ALOAD 34
+    LDC -692256719
+    LDC "CC(ReusableComposeNode)P(1,2)376@14062L9:Composables.kt#9igjgp"
+   L196
+    LINENUMBER 705 L196
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+   L197
+    LINENUMBER 706 L197
+    ALOAD 34
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getApplier ()Landroidx/compose/runtime/Applier; (itf)
+    INSTANCEOF androidx/compose/runtime/Applier
+    IFNE L198
+    INVOKESTATIC androidx/compose/runtime/ComposablesKt.invalidApplier ()V
+   L198
+    ALOAD 34
+   L199
+    LINENUMBER 707 L199
+    INVOKEINTERFACE androidx/compose/runtime/Composer.startReusableNode ()V (itf)
+   L200
+    LINENUMBER 708 L200
+    ALOAD 34
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getInserting ()Z (itf)
+    IFEQ L201
+    ALOAD 34
+   L202
+    LINENUMBER 709 L202
+    ALOAD 63
+    INVOKEINTERFACE androidx/compose/runtime/Composer.createNode (Lkotlin/jvm/functions/Function0;)V (itf)
+    GOTO L203
+   L201
+    ALOAD 34
+   L204
+    LINENUMBER 711 L204
+    INVOKEINTERFACE androidx/compose/runtime/Composer.useNode ()V (itf)
+   L203
+    LINENUMBER 713 L203
+    ALOAD 34
+    INVOKESTATIC androidx/compose/runtime/Updater.constructor-impl (Landroidx/compose/runtime/Composer;)Landroidx/compose/runtime/Composer;
+    ASTORE 66
+   L205
+    ICONST_0
+    ISTORE 67
+   L206
+    LINENUMBER 714 L206
+    ALOAD 66
+    ALOAD 52
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getSetMeasurePolicy ()Lkotlin/jvm/functions/Function2;
+    INVOKESTATIC androidx/compose/runtime/Updater.set-impl (Landroidx/compose/runtime/Composer;Ljava/lang/Object;Lkotlin/jvm/functions/Function2;)V
+   L207
+    LINENUMBER 715 L207
+    ALOAD 66
+    ALOAD 61
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getSetResolvedCompositionLocals ()Lkotlin/jvm/functions/Function2;
+    INVOKESTATIC androidx/compose/runtime/Updater.set-impl (Landroidx/compose/runtime/Composer;Ljava/lang/Object;Lkotlin/jvm/functions/Function2;)V
+   L208
+    LINENUMBER 717 L208
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getSetCompositeKeyHash ()Lkotlin/jvm/functions/Function2;
+    ASTORE 68
+   L209
+    ICONST_0
+    ISTORE 69
+   L210
+    LINENUMBER 718 L210
+    ALOAD 66
+    ASTORE 70
+   L211
+    ICONST_0
+    ISTORE 71
+   L212
+    LINENUMBER 719 L212
+    ALOAD 70
+    INVOKEINTERFACE androidx/compose/runtime/Composer.getInserting ()Z (itf)
+    IFNE L213
+    ALOAD 70
+    INVOKEINTERFACE androidx/compose/runtime/Composer.rememberedValue ()Ljava/lang/Object; (itf)
+    ILOAD 60
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+    INVOKESTATIC kotlin/jvm/internal/Intrinsics.areEqual (Ljava/lang/Object;Ljava/lang/Object;)Z
+    IFNE L214
+   L213
+    LINENUMBER 720 L213
+    ALOAD 70
+    ILOAD 60
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+    INVOKEINTERFACE androidx/compose/runtime/Composer.updateRememberedValue (Ljava/lang/Object;)V (itf)
+   L215
+    LINENUMBER 721 L215
+    ALOAD 66
+    ILOAD 60
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+    ALOAD 68
+    INVOKEINTERFACE androidx/compose/runtime/Composer.apply (Ljava/lang/Object;Lkotlin/jvm/functions/Function2;)V (itf)
+   L214
+    LINENUMBER 723 L214
+    NOP
+   L216
+    LINENUMBER 718 L216
+    NOP
+   L217
+    LINENUMBER 723 L217
+    NOP
+   L218
+    LINENUMBER 724 L218
+    ALOAD 66
+    ALOAD 62
+    GETSTATIC androidx/compose/ui/node/ComposeUiNode.Companion : Landroidx/compose/ui/node/ComposeUiNode$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/node/ComposeUiNode$Companion.getSetModifier ()Lkotlin/jvm/functions/Function2;
+    INVOKESTATIC androidx/compose/runtime/Updater.set-impl (Landroidx/compose/runtime/Composer;Ljava/lang/Object;Lkotlin/jvm/functions/Function2;)V
+   L219
+    LINENUMBER 725 L219
+    NOP
+   L220
+    LINENUMBER 713 L220
+    NOP
+   L221
+    LINENUMBER 726 L221
+    ALOAD 34
+    BIPUSH 14
+    ILOAD 64
+    BIPUSH 6
+    ISHR
+    IAND
+    ISTORE 72
+    ASTORE 73
+   L222
+    ICONST_0
+    ISTORE 74
+   L223
+    ALOAD 73
+    LDC -2146769399
+    LDC "C73@3429L9:Box.kt#2w3rfo"
+   L224
+    LINENUMBER 727 L224
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+    GETSTATIC androidx/compose/foundation/layout/BoxScopeInstance.INSTANCE : Landroidx/compose/foundation/layout/BoxScopeInstance;
+    ALOAD 73
+    BIPUSH 6
+    BIPUSH 112
+    ILOAD 50
+    BIPUSH 6
+    ISHR
+    IAND
+    IOR
+    INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
+    CHECKCAST java/lang/Number
+    INVOKEVIRTUAL java/lang/Number.intValue ()I
+    ISTORE 75
+    ASTORE 76
+    CHECKCAST androidx/compose/foundation/layout/BoxScope
+    ASTORE 77
+   L225
+    ICONST_0
+    ISTORE 78
+   L226
+    ALOAD 76
+    LDC -1385316028
+    LDC "C151@5995L373:LedgerTable.kt#l5mm4u"
+   L227
+    LINENUMBER 152 L227
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerStart (Landroidx/compose/runtime/Composer;ILjava/lang/String;)V
+   L228
+    LINENUMBER 154 L228
+    GETSTATIC com/homefolio/app/ui/components/HfTextStyles.INSTANCE : Lcom/homefolio/app/ui/components/HfTextStyles;
+    INVOKEVIRTUAL com/homefolio/app/ui/components/HfTextStyles.getBodySmall ()Landroidx/compose/ui/text/TextStyle;
+   L229
+    LINENUMBER 155 L229
+    ILOAD 46
+    IFEQ L230
+    ALOAD 9
+    INVOKEVIRTUAL com/homefolio/app/ui/theme/PassbookPalette.getInk-0d7_KjU ()J
+    GOTO L231
+   L230
+    ALOAD 9
+    INVOKEVIRTUAL com/homefolio/app/ui/theme/PassbookPalette.getInkMuted-0d7_KjU ()J
+   L231
+    LINENUMBER 154 L231
+    LCONST_0
+   L232
+    LINENUMBER 156 L232
+    ILOAD 46
+    IFEQ L233
+    GETSTATIC androidx/compose/ui/text/font/FontWeight.Companion : Landroidx/compose/ui/text/font/FontWeight$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/text/font/FontWeight$Companion.getSemiBold ()Landroidx/compose/ui/text/font/FontWeight;
+    GOTO L234
+   L233
+    GETSTATIC androidx/compose/ui/text/font/FontWeight.Companion : Landroidx/compose/ui/text/font/FontWeight$Companion;
+    INVOKEVIRTUAL androidx/compose/ui/text/font/FontWeight$Companion.getNormal ()Landroidx/compose/ui/text/font/FontWeight;
+   L234
+    LINENUMBER 154 L234
+    ACONST_NULL
+    ACONST_NULL
+    ACONST_NULL
+    ACONST_NULL
+    LCONST_0
+    ACONST_NULL
+    ACONST_NULL
+    ACONST_NULL
+    LCONST_0
+    ACONST_NULL
+    ACONST_NULL
+    ACONST_NULL
+    ICONST_0
+    ICONST_0
+    LCONST_0
+    ACONST_NULL
+    ACONST_NULL
+    ACONST_NULL
+    ICONST_0
+    ICONST_0
+    ACONST_NULL
+    LDC 16777210
+    ACONST_NULL
+    INVOKESTATIC androidx/compose/ui/text/TextStyle.copy-p1EtxEg$default (Landroidx/compose/ui/text/TextStyle;JJLandroidx/compose/ui/text/font/FontWeight;Landroidx/compose/ui/text/font/FontStyle;Landroidx/compose/ui/text/font/FontSynthesis;Landroidx/compose/ui/text/font/FontFamily;Ljava/lang/String;JLandroidx/compose/ui/text/style/BaselineShift;Landroidx/compose/ui/text/style/TextGeometricTransform;Landroidx/compose/ui/text/intl/LocaleList;JLandroidx/compose/ui/text/style/TextDecoration;Landroidx/compose/ui/graphics/Shadow;Landroidx/compose/ui/graphics/drawscope/DrawStyle;IIJLandroidx/compose/ui/text/style/TextIndent;Landroidx/compose/ui/text/PlatformTextStyle;Landroidx/compose/ui/text/style/LineHeightStyle;IILandroidx/compose/ui/text/style/TextMotion;ILjava/lang/Object;)Landroidx/compose/ui/text/TextStyle;
+    ASTORE 79
+   L235
+    LINENUMBER 153 L235
+    ALOAD 43
+    ACONST_NULL
+    LCONST_0
+    LCONST_0
+    ACONST_NULL
+    ACONST_NULL
+    ACONST_NULL
+    LCONST_0
+    ACONST_NULL
+    ACONST_NULL
+    LCONST_0
+    ICONST_0
+   L236
+    LINENUMBER 159 L236
+    ICONST_0
+   L237
+    LINENUMBER 158 L237
+    ICONST_1
+    ICONST_0
+    ACONST_NULL
+   L238
+    LINENUMBER 154 L238
+    ALOAD 79
+    ALOAD 76
+    ICONST_0
+    SIPUSH 3456
+    LDC 53246
+   L239
+    LINENUMBER 152 L239
+    INVOKESTATIC androidx/compose/material3/TextKt.Text--4IGK_g (Ljava/lang/String;Landroidx/compose/ui/Modifier;JJLandroidx/compose/ui/text/font/FontStyle;Landroidx/compose/ui/text/font/FontWeight;Landroidx/compose/ui/text/font/FontFamily;JLandroidx/compose/ui/text/style/TextDecoration;Landroidx/compose/ui/text/style/TextAlign;JIZIILkotlin/jvm/functions/Function1;Landroidx/compose/ui/text/TextStyle;Landroidx/compose/runtime/Composer;III)V
+    ALOAD 76
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L240
+    LINENUMBER 161 L240
+    GOTO L241
+   L241
+    GETSTATIC kotlin/Unit.INSTANCE : Lkotlin/Unit;
+   L242
+    LINENUMBER 727 L242
+    POP
+    ALOAD 73
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L243
+    LINENUMBER 726 L243
+    ALOAD 34
+   L244
+    LINENUMBER 728 L244
+    INVOKEINTERFACE androidx/compose/runtime/Composer.endNode ()V (itf)
+    ALOAD 34
+   L245
+    LINENUMBER 705 L245
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L246
+    LINENUMBER 729 L246
+    NOP
+   L247
+    ALOAD 34
+   L248
+    LINENUMBER 699 L248
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L249
+    LINENUMBER 730 L249
+    NOP
+   L250
+    ALOAD 34
+   L251
+    LINENUMBER 693 L251
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L252
+    LINENUMBER 731 L252
+    GOTO L253
+   L253
+    LINENUMBER 162 L253
+    GOTO L254
+   L254
+    GETSTATIC kotlin/Unit.INSTANCE : Lkotlin/Unit;
+   L255
+    LINENUMBER 685 L255
+    POP
+   L256
+    GOTO L133
+   L134
+    LINENUMBER 732 L134
+    GOTO L257
+   L257
+    ALOAD 34
+    INVOKEINTERFACE androidx/compose/runtime/Composer.endReplaceGroup ()V (itf)
+    ALOAD 34
+   L258
+    LINENUMBER 134 L258
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L259
+    LINENUMBER 163 L259
+    NOP
+    GOTO L260
+   L260
+    GETSTATIC kotlin/Unit.INSTANCE : Lkotlin/Unit;
+   L261
+    LINENUMBER 683 L261
+    POP
+    ALOAD 31
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L262
+    LINENUMBER 682 L262
+    ALOAD 5
+   L263
+    LINENUMBER 733 L263
+    INVOKEINTERFACE androidx/compose/runtime/Composer.endNode ()V (itf)
+    ALOAD 5
+   L264
+    LINENUMBER 661 L264
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L265
+    LINENUMBER 734 L265
+    NOP
+   L266
+    ALOAD 5
+   L267
+    LINENUMBER 655 L267
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L268
+    LINENUMBER 735 L268
+    NOP
+   L269
+    ALOAD 5
+   L270
+    LINENUMBER 652 L270
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.sourceInformationMarkerEnd (Landroidx/compose/runtime/Composer;)V
+   L271
+    LINENUMBER 736 L271
+    NOP
+    GOTO L272
+   L272
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.isTraceInProgress ()Z
+    IFEQ L273
+    INVOKESTATIC androidx/compose/runtime/ComposerKt.traceEventEnd ()V
+   L273
+    GOTO L274
+   L24
+    LINENUMBER 164 L24
+    ALOAD 5
+    INVOKEINTERFACE androidx/compose/runtime/Composer.skipToGroupEnd ()V (itf)
+   L274
+    ALOAD 5
+    INVOKEINTERFACE androidx/compose/runtime/Composer.endRestartGroup ()Landroidx/compose/runtime/ScopeUpdateScope; (itf)
+    ASTORE 9
+   L275
+    ALOAD 9
+    IFNULL L276
+    ALOAD 9
+    ALOAD 0
+    ILOAD 1
+    ALOAD 2
+    ALOAD 3
+    ALOAD 4
+    ILOAD 6
+    ILOAD 7
+    INVOKEDYNAMIC invoke(Ljava/util/List;ILkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Ljava/lang/String;II)Lkotlin/jvm/functions/Function2; [
+      // handle kind 0x6 : INVOKESTATIC
+      java/lang/invoke/LambdaMetafactory.metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+      // arguments:
+      (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;, 
+      // handle kind 0x6 : INVOKESTATIC
+      com/homefolio/app/ui/components/LedgerTableKt.LedgerSegmented$lambda$10(Ljava/util/List;ILkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Ljava/lang/String;IILandroidx/compose/runtime/Composer;I)Lkotlin/Unit;, 
+      (Landroidx/compose/runtime/Composer;Ljava/lang/Integer;)Lkotlin/Unit;
+    ]
+    INVOKEINTERFACE androidx/compose/runtime/ScopeUpdateScope.updateScope (Lkotlin/jvm/functions/Function2;)V (itf)
+    GOTO L277
+   L276
+    NOP
+   L277
+    NOP
+    RETURN
+   L278
+    LOCALVARIABLE $i$f$getCurrent I L32 L34 12
+    LOCALVARIABLE this_$iv Landroidx/compose/runtime/CompositionLocal; L31 L34 10
+    LOCALVARIABLE $changed$iv I L31 L34 11
+    LOCALVARIABLE $i$f$getDp I L40 L41 11
+    LOCALVARIABLE $this$dp$iv I L39 L41 10
+    LOCALVARIABLE $i$f$getDp I L45 L46 11
+    LOCALVARIABLE $this$dp$iv I L44 L46 10
+    LOCALVARIABLE $i$a$-cache-LedgerTableKt$LedgerSegmented$1 I L59 L60 17
+    LOCALVARIABLE value$iv Ljava/lang/Object; L62 L64 18
+    LOCALVARIABLE $i$a$-let-ComposerKt$cache$1$iv I L55 L66 16
+    LOCALVARIABLE it$iv Ljava/lang/Object; L54 L66 15
+    LOCALVARIABLE $i$f$cache I L53 L68 14
+    LOCALVARIABLE $this$cache$iv Landroidx/compose/runtime/Composer; L52 L68 12
+    LOCALVARIABLE invalid$iv Z L52 L68 13
+    LOCALVARIABLE $i$f$getDp I L76 L77 12
+    LOCALVARIABLE $this$dp$iv I L75 L77 11
+    LOCALVARIABLE $i$f$getDp I L152 L153 48
+    LOCALVARIABLE $this$dp$iv I L151 L153 47
+    LOCALVARIABLE $i$a$-cache-LedgerTableKt$LedgerSegmented$2$1$1 I L164 L165 57
+    LOCALVARIABLE value$iv Ljava/lang/Object; L167 L169 59
+    LOCALVARIABLE $i$a$-let-ComposerKt$cache$1$iv I L161 L171 52
+    LOCALVARIABLE it$iv Ljava/lang/Object; L160 L171 51
+    LOCALVARIABLE $i$f$cache I L159 L173 50
+    LOCALVARIABLE $this$cache$iv Landroidx/compose/runtime/Composer; L158 L173 48
+    LOCALVARIABLE invalid$iv Z L158 L173 49
+    LOCALVARIABLE $i$a$-Box-LedgerTableKt$LedgerSegmented$2$1$2 I L226 L241 78
+    LOCALVARIABLE $this$LedgerSegmented_u24lambda_u249_u24lambda_u248_u24lambda_u247 Landroidx/compose/foundation/layout/BoxScope; L225 L241 77
+    LOCALVARIABLE $composer Landroidx/compose/runtime/Composer; L225 L241 76
+    LOCALVARIABLE $changed I L225 L241 75
+    LOCALVARIABLE $i$a$-Layout-BoxKt$Box$1$iv I L223 L243 74
+    LOCALVARIABLE $composer$iv Landroidx/compose/runtime/Composer; L222 L243 73
+    LOCALVARIABLE $changed$iv I L222 L243 72
+    LOCALVARIABLE $i$a$-with-Updater$set$1$iv$iv$iv I L212 L216 71
+    LOCALVARIABLE $this$set_impl_u24lambda_u240$iv$iv$iv Landroidx/compose/runtime/Composer; L211 L216 70
+    LOCALVARIABLE $i$f$set-impl I L210 L218 69
+    LOCALVARIABLE block$iv$iv$iv Lkotlin/jvm/functions/Function2; L209 L218 68
+    LOCALVARIABLE $i$a$-ReusableComposeNode-LayoutKt$Layout$1$iv$iv I L206 L220 67
+    LOCALVARIABLE $this$Layout_u24lambda_u240$iv$iv Landroidx/compose/runtime/Composer; L205 L220 66
+    LOCALVARIABLE $i$f$ReusableComposeNode I L195 L247 65
+    LOCALVARIABLE factory$iv$iv$iv Lkotlin/jvm/functions/Function0; L194 L247 63
+    LOCALVARIABLE $changed$iv$iv$iv I L194 L247 64
+    LOCALVARIABLE $i$f$Layout I L185 L250 59
+    LOCALVARIABLE compositeKeyHash$iv$iv I L188 L250 60
+    LOCALVARIABLE localMap$iv$iv Landroidx/compose/runtime/CompositionLocalMap; L190 L250 61
+    LOCALVARIABLE materialized$iv$iv Landroidx/compose/ui/Modifier; L192 L250 62
+    LOCALVARIABLE $changed$iv$iv I L184 L250 57
+    LOCALVARIABLE $i$f$Box I L178 L253 51
+    LOCALVARIABLE measurePolicy$iv Landroidx/compose/ui/layout/MeasurePolicy; L182 L253 52
+    LOCALVARIABLE modifier$iv Landroidx/compose/ui/Modifier; L177 L253 47
+    LOCALVARIABLE contentAlignment$iv Landroidx/compose/ui/Alignment; L177 L253 48
+    LOCALVARIABLE propagateMinConstraints$iv Z L181 L253 49
+    LOCALVARIABLE $changed$iv I L177 L253 50
+    LOCALVARIABLE $i$a$-forEachIndexed-LedgerTableKt$LedgerSegmented$2$1 I L139 L254 45
+    LOCALVARIABLE selected Z L142 L254 46
+    LOCALVARIABLE index I L138 L254 44
+    LOCALVARIABLE label Ljava/lang/String; L138 L254 43
+    LOCALVARIABLE item$iv Ljava/lang/Object; L135 L256 41
+    LOCALVARIABLE $i$f$forEachIndexed I L131 L257 38
+    LOCALVARIABLE index$iv I L132 L257 39
+    LOCALVARIABLE $this$forEachIndexed$iv Ljava/lang/Iterable; L130 L257 37
+    LOCALVARIABLE $i$a$-Row-LedgerTableKt$LedgerSegmented$2 I L128 L260 36
+    LOCALVARIABLE $this$LedgerSegmented_u24lambda_u249 Landroidx/compose/foundation/layout/RowScope; L127 L260 35
+    LOCALVARIABLE $composer Landroidx/compose/runtime/Composer; L127 L260 34
+    LOCALVARIABLE $changed I L127 L260 33
+    LOCALVARIABLE $i$a$-Layout-RowKt$Row$1$iv I L125 L262 32
+    LOCALVARIABLE $composer$iv Landroidx/compose/runtime/Composer; L124 L262 31
+    LOCALVARIABLE $changed$iv I L124 L262 30
+    LOCALVARIABLE $i$a$-with-Updater$set$1$iv$iv$iv I L114 L118 29
+    LOCALVARIABLE $this$set_impl_u24lambda_u240$iv$iv$iv Landroidx/compose/runtime/Composer; L113 L118 28
+    LOCALVARIABLE $i$f$set-impl I L112 L120 27
+    LOCALVARIABLE block$iv$iv$iv Lkotlin/jvm/functions/Function2; L111 L120 26
+    LOCALVARIABLE $i$a$-ReusableComposeNode-LayoutKt$Layout$1$iv$iv I L108 L122 25
+    LOCALVARIABLE $this$Layout_u24lambda_u240$iv$iv Landroidx/compose/runtime/Composer; L107 L122 24
+    LOCALVARIABLE $i$f$ReusableComposeNode I L97 L266 23
+    LOCALVARIABLE factory$iv$iv$iv Lkotlin/jvm/functions/Function0; L96 L266 21
+    LOCALVARIABLE $changed$iv$iv$iv I L96 L266 22
+    LOCALVARIABLE $i$f$Layout I L87 L269 17
+    LOCALVARIABLE compositeKeyHash$iv$iv I L90 L269 18
+    LOCALVARIABLE localMap$iv$iv Landroidx/compose/runtime/CompositionLocalMap; L92 L269 19
+    LOCALVARIABLE materialized$iv$iv Landroidx/compose/ui/Modifier; L94 L269 20
+    LOCALVARIABLE $changed$iv$iv I L86 L269 16
+    LOCALVARIABLE $i$f$Row I L81 L272 14
+    LOCALVARIABLE measurePolicy$iv Landroidx/compose/ui/layout/MeasurePolicy; L84 L272 15
+    LOCALVARIABLE modifier$iv Landroidx/compose/ui/Modifier; L80 L272 10
+    LOCALVARIABLE horizontalArrangement$iv Landroidx/compose/foundation/layout/Arrangement$Horizontal; L80 L272 11
+    LOCALVARIABLE verticalAlignment$iv Landroidx/compose/ui/Alignment$Vertical; L80 L272 12
+    LOCALVARIABLE $changed$iv I L80 L272 13
+    LOCALVARIABLE p Lcom/homefolio/app/ui/theme/PassbookPalette; L35 L273 9
+    LOCALVARIABLE $dirty I L2 L278 8
+    LOCALVARIABLE options Ljava/util/List; L0 L278 0
+    LOCALVARIABLE selectedIndex I L0 L278 1
+    LOCALVARIABLE onSelect Lkotlin/jvm/functions/Function1; L0 L278 2
+    LOCALVARIABLE modifier Landroidx/compose/ui/Modifier; L0 L278 3
+    LOCALVARIABLE contentDescription Ljava/lang/String; L0 L278 4
+    LOCALVARIABLE $composer Landroidx/compose/runtime/Composer; L0 L278 5
+    LOCALVARIABLE $changed I L0 L278 6
+    MAXSTACK = 32
+    MAXLOCALS = 84
+
+File is unknown
+The root cause java.lang.OutOfMemoryError was thrown at: org.jetbrains.org.objectweb.asm.tree.InsnList.toArray(InsnList.java:178)
+	at org.jetbrains.kotlin.codegen.TransformationMethodVisitor.visitEnd(TransformationMethodVisitor.kt:89)
+	at org.jetbrains.org.objectweb.asm.MethodVisitor.visitEnd(MethodVisitor.java:783)
+	at org.jetbrains.org.objectweb.asm.tree.MethodNode.accept(MethodNode.java:772)
+	at org.jetbrains.kotlin.backend.jvm.codegen.ClassCodegen.generateMethod(ClassCodegen.kt:454)
+	at org.jetbrains.kotlin.backend.jvm.codegen.ClassCodegen.generate(ClassCodegen.kt:169)
+	at org.jetbrains.kotlin.backend.jvm.FileCodegen.lower(JvmPhases.kt:39)
+	at org.jetbrains.kotlin.backend.common.phaser.PhaseFactoriesKt.createFilePhase$lambda$4(PhaseFactories.kt:71)
+	at org.jetbrains.kotlin.backend.common.phaser.PhaseBuildersKt$createSimpleNamedCompilerPhase$1.phaseBody(PhaseBuilders.kt:69)
+	at org.jetbrains.kotlin.backend.common.phaser.SimpleNamedCompilerPhase.phaseBody(CompilerPhase.kt:226)
+	at org.jetbrains.kotlin.backend.common.phaser.AbstractNamedCompilerPhase.invoke(CompilerPhase.kt:113)
+	at org.jetbrains.kotlin.backend.common.phaser.PerformByIrFilePhase.invokeSequential(performByIrFile.kt:52)
+	at org.jetbrains.kotlin.backend.common.phaser.PerformByIrFilePhase.invoke(performByIrFile.kt:42)
+	at org.jetbrains.kotlin.backend.common.phaser.PerformByIrFilePhase.invoke(performByIrFile.kt:28)
+	at org.jetbrains.kotlin.backend.common.phaser.NamedCompilerPhase.phaseBody(CompilerPhase.kt:166)
+	at org.jetbrains.kotlin.backend.common.phaser.AbstractNamedCompilerPhase.invoke(CompilerPhase.kt:113)
+	at org.jetbrains.kotlin.backend.common.phaser.CompositePhase.invoke(PhaseBuilders.kt:27)
+	at org.jetbrains.kotlin.backend.common.phaser.CompositePhase.invoke(PhaseBuilders.kt:14)
+	at org.jetbrains.kotlin.backend.common.phaser.NamedCompilerPhase.phaseBody(CompilerPhase.kt:166)
+	at org.jetbrains.kotlin.backend.common.phaser.AbstractNamedCompilerPhase.invoke(CompilerPhase.kt:113)
+	at org.jetbrains.kotlin.backend.common.phaser.CompilerPhaseKt.invokeToplevel(CompilerPhase.kt:62)
+	at org.jetbrains.kotlin.backend.jvm.JvmIrCodegenFactory.invokeCodegen(JvmIrCodegenFactory.kt:371)
+	at org.jetbrains.kotlin.codegen.CodegenFactory.generateModule(CodegenFactory.kt:47)
+	at org.jetbrains.kotlin.backend.jvm.JvmIrCodegenFactory.generateModuleInFrontendIRMode(JvmIrCodegenFactory.kt:433)
+	at org.jetbrains.kotlin.cli.jvm.compiler.pipeline.JvmCompilerPipelineKt.generateCodeFromIr(jvmCompilerPipeline.kt:192)
+	at org.jetbrains.kotlin.cli.jvm.compiler.pipeline.JvmCompilerPipelineKt.runBackend(jvmCompilerPipeline.kt:80)
+	at org.jetbrains.kotlin.cli.jvm.compiler.pipeline.JvmCompilerPipelineLightTreeKt.compileModule(jvmCompilerPipelineLightTree.kt:264)
+	at org.jetbrains.kotlin.cli.jvm.compiler.pipeline.JvmCompilerPipelineLightTreeKt.compileSingleModuleUsingFrontendIrAndLightTree(jvmCompilerPipelineLightTree.kt:231)
+	at org.jetbrains.kotlin.cli.jvm.compiler.pipeline.JvmCompilerPipelineLightTreeKt.compileModulesUsingFrontendIrAndLightTree(jvmCompilerPipelineLightTree.kt:86)
+	at org.jetbrains.kotlin.cli.jvm.K2JVMCompiler.doExecute(K2JVMCompiler.kt:146)
+	at org.jetbrains.kotlin.cli.jvm.K2JVMCompiler.doExecute(K2JVMCompiler.kt:43)
+	at org.jetbrains.kotlin.cli.common.CLICompiler.execImpl(CLICompiler.kt:102)
+	at org.jetbrains.kotlin.cli.common.CLICompiler.exec(CLICompiler.kt:316)
+	at org.jetbrains.kotlin.incremental.IncrementalJvmCompilerRunner.runCompiler(IncrementalJvmCompilerRunner.kt:464)
+	at org.jetbrains.kotlin.incremental.IncrementalJvmCompilerRunner.runCompiler(IncrementalJvmCompilerRunner.kt:73)
+	at org.jetbrains.kotlin.incremental.IncrementalCompilerRunner.doCompile(IncrementalCompilerRunner.kt:506)
+	at org.jetbrains.kotlin.incremental.IncrementalCompilerRunner.compileImpl(IncrementalCompilerRunner.kt:423)
+	at org.jetbrains.kotlin.incremental.IncrementalCompilerRunner.compileNonIncrementally(IncrementalCompilerRunner.kt:301)
+	at org.jetbrains.kotlin.incremental.IncrementalCompilerRunner.compile(IncrementalCompilerRunner.kt:129)
+	at org.jetbrains.kotlin.daemon.CompileServiceImplBase.execIncrementalCompiler(CompileServiceImpl.kt:674)
+	at org.jetbrains.kotlin.daemon.CompileServiceImplBase.access$execIncrementalCompiler(CompileServiceImpl.kt:91)
+	at org.jetbrains.kotlin.daemon.CompileServiceImpl.compile(CompileServiceImpl.kt:1659)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:569)
+	at java.rmi/sun.rmi.server.UnicastServerRef.dispatch(UnicastServerRef.java:360)
+	at java.rmi/sun.rmi.transport.Transport$1.run(Transport.java:200)
+	at java.rmi/sun.rmi.transport.Transport$1.run(Transport.java:197)
+	at java.base/java.security.AccessController.doPrivileged(AccessController.java:712)
+	at java.rmi/sun.rmi.transport.Transport.serviceCall(Transport.java:196)
+	at java.rmi/sun.rmi.transport.tcp.TCPTransport.handleMessages(TCPTransport.java:587)
+	at java.rmi/sun.rmi.transport.tcp.TCPTransport$ConnectionHandler.run0(TCPTransport.java:828)
+	at java.rmi/sun.rmi.transport.tcp.TCPTransport$ConnectionHandler.lambda$run$0(TCPTransport.java:705)
+	at java.base/java.security.AccessController.doPrivileged(AccessController.java:399)
+	at java.rmi/sun.rmi.transport.tcp.TCPTransport$ConnectionHandler.run(TCPTransport.java:704)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1136)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:635)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+Caused by: java.lang.OutOfMemoryError: GC overhead limit exceeded
+	at org.jetbrains.org.objectweb.asm.tree.InsnList.toArray(InsnList.java:178)
+	at org.jetbrains.org.objectweb.asm.tree.InsnList.indexOf(InsnList.java:131)
+	at org.jetbrains.kotlin.codegen.optimization.common.FastAnalyzer$Companion.findMergeNodes(FastAnalyzer.kt:355)
+	at org.jetbrains.kotlin.codegen.optimization.common.FastAnalyzer.<init>(FastAnalyzer.kt:32)
+	at org.jetbrains.kotlin.codegen.optimization.common.FastMethodAnalyzer.<init>(FastMethodAnalyzer.kt:48)
+	at org.jetbrains.kotlin.codegen.optimization.common.FastMethodAnalyzer.<init>(FastMethodAnalyzer.kt:42)
+	at org.jetbrains.kotlin.codegen.optimization.common.FastMethodAnalyzer.<init>(FastMethodAnalyzer.kt)
+	at org.jetbrains.kotlin.codegen.optimization.transformer.MethodTransformer.analyze(MethodTransformer.java:48)
+	at org.jetbrains.kotlin.codegen.optimization.ConstantConditionEliminationMethodTransformer$ConstantConditionsOptimization.collectRewriteActions(ConstantConditionEliminationMethodTransformer.kt:65)
+	at org.jetbrains.kotlin.codegen.optimization.ConstantConditionEliminationMethodTransformer$ConstantConditionsOptimization.run(ConstantConditionEliminationMethodTransformer.kt:56)
+	at org.jetbrains.kotlin.codegen.optimization.ConstantConditionEliminationMethodTransformer.transform(ConstantConditionEliminationMethodTransformer.kt:39)
+	at org.jetbrains.kotlin.codegen.optimization.transformer.CompositeMethodTransformer.transform(CompositeMethodTransformer.kt:25)
+	at org.jetbrains.kotlin.codegen.optimization.OptimizationMethodVisitor.performTransformations(OptimizationMethodVisitor.kt:74)
+	at org.jetbrains.kotlin.codegen.TransformationMethodVisitor.visitEnd(TransformationMethodVisitor.kt:67)
+	at org.jetbrains.org.objectweb.asm.MethodVisitor.visitEnd(MethodVisitor.java:783)
+	at org.jetbrains.org.objectweb.asm.tree.MethodNode.accept(MethodNode.java:772)
+	at org.jetbrains.kotlin.backend.jvm.codegen.ClassCodegen.generateMethod(ClassCodegen.kt:454)
+	at org.jetbrains.kotlin.backend.jvm.codegen.ClassCodegen.generate(ClassCodegen.kt:169)
+	at org.jetbrains.kotlin.backend.jvm.FileCodegen.lower(JvmPhases.kt:39)
+	at org.jetbrains.kotlin.backend.common.phaser.PhaseFactoriesKt.createFilePhase$lambda$4(PhaseFactories.kt:71)
+	at org.jetbrains.kotlin.backend.common.phaser.PhaseFactoriesKt$$Lambda$182/0x0000777c78145d28.invoke(Unknown Source)
+	at org.jetbrains.kotlin.backend.common.phaser.PhaseBuildersKt$createSimpleNamedCompilerPhase$1.phaseBody(PhaseBuilders.kt:69)
+	at org.jetbrains.kotlin.backend.common.phaser.SimpleNamedCompilerPhase.phaseBody(CompilerPhase.kt:226)
+	at org.jetbrains.kotlin.backend.common.phaser.AbstractNamedCompilerPhase.invoke(CompilerPhase.kt:113)
+	at org.jetbrains.kotlin.backend.common.phaser.PerformByIrFilePhase.invokeSequential(performByIrFile.kt:52)
+	at org.jetbrains.kotlin.backend.common.phaser.PerformByIrFilePhase.invoke(performByIrFile.kt:42)
+	at org.jetbrains.kotlin.backend.common.phaser.PerformByIrFilePhase.invoke(performByIrFile.kt:28)
+	at org.jetbrains.kotlin.backend.common.phaser.NamedCompilerPhase.phaseBody(CompilerPhase.kt:166)
+	at org.jetbrains.kotlin.backend.common.phaser.AbstractNamedCompilerPhase.invoke(CompilerPhase.kt:113)
+	at org.jetbrains.kotlin.backend.common.phaser.CompositePhase.invoke(PhaseBuilders.kt:27)
+	at org.jetbrains.kotlin.backend.common.phaser.CompositePhase.invoke(PhaseBuilders.kt:14)
+	at org.jetbrains.kotlin.backend.common.phaser.NamedCompilerPhase.phaseBody(CompilerPhase.kt:166)
+
+

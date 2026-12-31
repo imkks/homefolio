@@ -1,9 +1,8 @@
 package com.homefolio.app.feature.firstrun
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,12 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,31 +24,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.homefolio.app.ui.components.Hairline
-import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.HfIcon
-import com.homefolio.app.ui.components.HfIconTile
 import com.homefolio.app.ui.components.HfIcons
 import com.homefolio.app.ui.components.HfShape
 import com.homefolio.app.ui.components.HfSpace
 import com.homefolio.app.ui.components.HfTextStyles
-import com.homefolio.app.ui.components.ScreenHeader
-import com.homefolio.app.ui.components.SectionCard
+import com.homefolio.app.ui.components.OnboardingArch
+import com.homefolio.app.ui.components.PrimaryButton
+import com.homefolio.app.ui.components.QuietAction
 import com.homefolio.app.ui.components.hfEntrance
 
 /**
- * First run: the privacy promise first, then three ways in, each wired to
- * its flow by the shell — sample data, statement import review, or an
- * empty manual portfolio. The hero is the one rich moment; the three
- * doors below it stay quiet, with import as the single champagne action.
+ * First run (SPEC-FIXES §11/§13.5): arch, headline, trust line,
+ * then the four doors in order — statements (primary), manual,
+ * sample, restore — open rows, no dead third, one Guide footer
+ * link. Import progress is stage text plus cancel; no looping
+ * spinner (MOTION.md). First feed enable later runs the
+ * codes-only consent dialog (§8.11) at that moment, not here.
  */
 @Composable
 fun FirstRunScreen(
@@ -61,197 +58,181 @@ fun FirstRunScreen(
     onStartManually: () -> Unit,
     onRestoreBackup: (() -> Unit)? = null,
     restoreStatus: String? = null,
+    importBusy: Boolean = false,
+    importProgressStage: String? = null,
+    importStatus: String? = null,
+    onCancelImport: (() -> Unit)? = null,
+    onGuide: (() -> Unit)? = null,
+    chavanniDoor: (@Composable () -> Unit)? = null,
 ) {
     var busy by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(busy) {
-        if (busy) { kotlinx.coroutines.delay(900); busy = false }
+        if (busy) {
+            kotlinx.coroutines.delay(900)
+            busy = false
+        }
     }
+    val enabled = !busy && !importBusy
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(HfColors.Background),
+            .background(HfColors.Background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
     ) {
-        ScreenHeader(
-            title = "Homefolio",
-            trailing = {
-                // Capped + ellipsised: uncapped, this trailing text
-                // is measured first and squeezes the weighted title
-                // into a mid-word wrap at 320dp / font scale 1.3.
-                Text(
-                    text = "Private family ledger",
-                    modifier = Modifier.widthIn(max = 128.dp),
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.End,
-                )
-            },
+        Column(
+            modifier = Modifier.hfEntrance(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            OnboardingArch(size = HfShape.ArchMarkLarge * 3)
+            Spacer(Modifier.height(HfSpace.Lg))
+            Text(
+                text = "Your family's wealth, kept at home",
+                modifier = Modifier.semantics { heading() },
+                style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(HfSpace.Sm))
+            Text(
+                text = "Your amounts and PAN stay on this phone. " +
+                    "Price feeds send codes only, never amounts or PAN.",
+                style = HfTextStyles.Body.copy(color = HfColors.Secondary),
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.height(HfSpace.Xxl))
+
+        if (importBusy) {
+            Text(
+                text = importProgressStage ?: "Reading your statement",
+                style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+            )
+            Spacer(Modifier.height(HfSpace.Sm))
+            Text(
+                text = "Nothing is added until you review it. " +
+                    "You can leave — the review waits in Inbox.",
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+            )
+            if (onCancelImport != null) {
+                Spacer(Modifier.height(HfSpace.Sm))
+                QuietAction(text = "Cancel import", onClick = onCancelImport)
+            }
+            Spacer(Modifier.height(HfSpace.Xl))
+        }
+        if (!importBusy && importStatus != null) {
+            Text(
+                text = importStatus,
+                style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
+            )
+            Spacer(Modifier.height(HfSpace.Lg))
+        }
+        if (restoreStatus != null) {
+            Text(
+                text = restoreStatus,
+                style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
+            )
+            Spacer(Modifier.height(HfSpace.Lg))
+        }
+
+        PrimaryButton(
+            text = "Add statements",
+            onClick = { busy = true; onImportStatement() },
+            enabled = enabled,
+        )
+        Spacer(Modifier.height(HfSpace.Sm))
+        Text(
+            text = "CAMS, MFCentral, Zerodha and more · read on this phone",
+            style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(HfSpace.Lg))
+        Hairline()
+        DoorRow(
+            icon = HfIcons.edit,
+            title = "Add manually",
+            subtitle = "A holding, transaction or balance",
+            enabled = enabled,
+            onClick = { busy = true; onStartManually() },
         )
         Hairline()
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = HfShape.PageMargin, vertical = HfSpace.Xl),
-            verticalArrangement = Arrangement.spacedBy(HfSpace.SectionGap),
-        ) {
-            HeroCard(modifier = Modifier.hfEntrance()) {
-                Text(
-                    text = "Your family's wealth, kept at home — on this phone",
-                    style = HfTextStyles.FigureLarge.copy(color = HfColors.Ivory),
-                )
-                Spacer(Modifier.height(HfSpace.Lg))
-                Text(
-                    text = "No account. No server. Your PAN, statements and amounts stay on this device.",
-                    style = HfTextStyles.Body.copy(color = HfColors.Secondary),
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
-                FirstRunOption(
-                    icon = HfIcons.chart,
-                    title = "Explore sample data",
-                    subtitle = "A made-up family portfolio, nothing of yours",
-                    emphasized = false,
-                    enabled = !busy,
-                    onClick = { busy = true; onExploreSample() },
-                )
-                FirstRunOption(
-                    icon = HfIcons.doc,
-                    title = "Import a statement",
-                    subtitle = "CAMS, KFintech, MFCentral, NSDL or CDSL CAS, read on this phone",
-                    emphasized = true,
-                    enabled = !busy,
-                    onClick = { busy = true; onImportStatement() },
-                )
-                FirstRunOption(
-                    icon = HfIcons.edit,
-                    title = "Start manually",
-                    subtitle = "Add holdings yourself, one at a time",
-                    emphasized = false,
-                    enabled = !busy,
-                    onClick = { busy = true; onStartManually() },
-                )
-                if (onRestoreBackup != null) {
-                    FirstRunOption(
-                        icon = HfIcons.refresh,
-                        title = "Restore from backup",
-                        subtitle = "Open an encrypted .hfbackup file from another phone",
-                        emphasized = false,
-                        enabled = !busy,
-                        onClick = { busy = true; onRestoreBackup() },
-                    )
-                }
-            }
-            if (restoreStatus != null) {
-                Text(
-                    text = restoreStatus,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = HfTextStyles.BodySmall.copy(color = HfColors.LossRose),
-                )
-            }
-
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    HfIcon(
-                        icon = HfIcons.shield,
-                        contentDescription = null,
-                        tint = HfColors.Secondary,
-                    )
-                    Spacer(Modifier.width(HfSpace.Md))
-                    Text(
-                        text = "What leaves this phone",
-                        style = HfTextStyles.Label.copy(color = HfColors.Secondary),
-                    )
-                }
-                Spacer(Modifier.height(HfSpace.Md))
-                Text(
-                    text = "Prices only, when you allow it",
-                    style = HfTextStyles.SectionTitle.copy(color = HfColors.Ivory),
-                )
-                Spacer(Modifier.height(HfSpace.Sm))
-                Text(
-                    text = "When you allow a price refresh, Homefolio asks mfapi.in for mutual fund prices and Yahoo Finance for share prices. It sends only the fund or share codes being priced — never your amounts, PAN or statements. Every request is logged in Privacy centre.",
-                    style = HfTextStyles.Body.copy(color = HfColors.Secondary),
-                )
-            }
-
-            Text(
-                text = "Works fully offline. Save an encrypted backup anytime from Privacy centre.",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = HfSpace.Xl),
-                style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-                textAlign = TextAlign.Center,
+        DoorRow(
+            icon = HfIcons.chart,
+            title = "Explore sample",
+            subtitle = "A made-up family portfolio",
+            enabled = enabled,
+            onClick = { busy = true; onExploreSample() },
+        )
+        if (chavanniDoor != null) {
+            Hairline()
+            chavanniDoor()
+        }
+        if (onRestoreBackup != null) {
+            Hairline()
+            DoorRow(
+                icon = HfIcons.refresh,
+                title = "Restore backup",
+                subtitle = "From an encrypted backup file",
+                enabled = enabled,
+                onClick = { busy = true; onRestoreBackup() },
+            )
+        }
+        Hairline()
+        Spacer(Modifier.height(HfSpace.Xl))
+        if (onGuide != null) {
+            QuietAction(
+                text = "How Homefolio works · Guide",
+                onClick = onGuide,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
             )
         }
     }
 }
 
 @Composable
-private fun FirstRunOption(
+private fun DoorRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    emphasized: Boolean,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val container = if (emphasized) HfColors.Champagne else HfColors.Raised
-    val titleColor = if (emphasized) HfColors.OnChampagne else HfColors.Ivory
-    val subtitleColor = if (emphasized) HfColors.OnChampagne else HfColors.Secondary
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier
+    Row(
+        modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = HfShape.MinTouchTarget)
             .then(
                 if (enabled) Modifier
                 else Modifier.graphicsLayer { alpha = 0.45f },
             )
+            .clickable(role = Role.Button, enabled = enabled) { onClick() }
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title. $subtitle"
-            },
-        shape = RoundedCornerShape(HfShape.CardRadius),
-        color = container,
-        border = if (emphasized) {
-            null
-        } else {
-            BorderStroke(1.dp, HfColors.Outline)
-        },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = HfSpace.Xl, vertical = HfSpace.Lg),
-            verticalAlignment = Alignment.Top,
-        ) {
-            HfIconTile(icon = icon, tint = titleColor, tileColor = if (emphasized) HfColors.Ivory else HfColors.Higher)
-            Spacer(Modifier.width(HfSpace.Lg))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = HfTextStyles.CardTitle.copy(color = titleColor),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(HfSpace.Xs))
-                // Subtitles wrap, capped at three lines so a card
-                // cannot grow unbounded at large font scales.
-                Text(
-                    text = subtitle,
-                    style = HfTextStyles.BodySmall.copy(color = subtitleColor),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
-            Spacer(Modifier.width(HfSpace.Md))
-            HfIcon(
-                icon = HfIcons.chevron,
-                contentDescription = null,
-                tint = if (emphasized) HfColors.OnChampagne else HfColors.MutedSlate,
+            .padding(vertical = HfSpace.Md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HfIcon(icon = icon, contentDescription = null, tint = HfColors.Secondary)
+        Spacer(Modifier.width(HfSpace.Lg))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = HfTextStyles.CardTitle.copy(color = HfColors.Ivory),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(HfSpace.Xs))
+            Text(
+                text = subtitle,
+                style = HfTextStyles.BodySmall.copy(color = HfColors.Secondary),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+        HfIcon(
+            icon = HfIcons.chevronRight,
+            contentDescription = null,
+            tint = HfColors.MutedSlate,
+        )
     }
 }

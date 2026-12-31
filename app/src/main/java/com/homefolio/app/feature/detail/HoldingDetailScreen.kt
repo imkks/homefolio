@@ -1,6 +1,15 @@
 package com.homefolio.app.feature.detail
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,6 +42,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.homefolio.app.feature.manual.TransactionFormDialog
 import com.homefolio.app.ui.components.BackHeader
+import java.time.temporal.ChronoUnit
+import com.homefolio.app.ui.components.HfIcons
+import com.homefolio.app.ui.components.HfIcon
 import com.homefolio.app.ui.components.HfHaptics
 import com.homefolio.app.ui.components.DeltaText
 import com.homefolio.app.ui.components.EmptyState
@@ -42,6 +54,7 @@ import com.homefolio.app.ui.components.hfEntrance
 import com.homefolio.app.ui.components.HeroCard
 import com.homefolio.app.ui.components.HfColors
 import com.homefolio.app.ui.components.QuietAction
+import com.homefolio.app.ui.components.UNKNOWN_VALUE as UNKNOWN_TEXT
 import com.homefolio.app.ui.components.LedgerLoadingState
 import com.homefolio.app.ui.components.FitText
 import com.homefolio.app.ui.components.HfDialog
@@ -52,7 +65,6 @@ import com.homefolio.app.ui.components.KeyValueRow
 import com.homefolio.app.ui.components.LineChart
 import com.homefolio.app.ui.components.PrimaryButton
 import com.homefolio.app.ui.components.RangeSelector
-import com.homefolio.app.ui.components.SecondaryButton
 import com.homefolio.app.ui.components.SectionCard
 import com.homefolio.app.ui.components.SectionTitle
 import com.homefolio.app.ui.state.HomefolioStateHolder
@@ -68,6 +80,7 @@ import com.homefolio.model.AssetClass
 import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.Fee
 import com.homefolio.model.Interest
 import com.homefolio.model.LedgerEvent
@@ -97,18 +110,36 @@ fun HoldingDetailScreen(
 ) {
     val data by state.data.collectAsState()
     val familySnapshot by state.familySnapshot.collectAsState()
+    // Scope is a remember key throughout: switching person/
+    // family scope must not carry this holding's range,
+    // expanded events, or an open edit/delete dialog across
+    // scopes, and derived series recompute for the new scope.
+    val scope by state.scope.collectAsState()
     val amountsHidden by state.amountsHidden.collectAsState()
     val taxOverrides by state.taxOverrides.collectAsState()
     val loaded by state.loaded.collectAsState()
     val haptics = LocalHapticFeedback.current
-    var range by remember { mutableStateOf("1Y") }
-    var showAddTransaction by remember { mutableStateOf(false) }
-    var showAllEvents by remember(holdingId) { mutableStateOf(false) }
-    var editingEvent by remember { mutableStateOf<LedgerEvent?>(null) }
-    var deletingEvent by remember { mutableStateOf<LedgerEvent?>(null) }
-    var showSource by remember { mutableStateOf(false) }
+    var range by remember(holdingId, scope) { mutableStateOf("1Y") }
+    var showAddTransaction by remember(holdingId, scope) {
+        mutableStateOf(false)
+    }
+    var showAllEvents by remember(holdingId, scope) {
+        mutableStateOf(false)
+    }
+    var editingEvent by remember(holdingId, scope) {
+        mutableStateOf<LedgerEvent?>(null)
+    }
+    var deletingEvent by remember(holdingId, scope) {
+        mutableStateOf<LedgerEvent?>(null)
+    }
+    var showSource by remember(holdingId, scope) {
+        mutableStateOf(false)
+    }
+    var showRemoveHolding by remember(holdingId, scope) {
+        mutableStateOf(false)
+    }
 
-    val detail = remember(data, familySnapshot, holdingId) {
+    val detail = remember(data, familySnapshot, holdingId, scope) {
         state.holdingDetail(data, familySnapshot, holdingId)
     }
 
@@ -147,7 +178,7 @@ fun HoldingDetailScreen(
         val closed = detail.closed
         val realisedGain = closed?.realisedGain
         val effectiveAsOf = state.effectiveAsOf(data.isSample)
-        val valueSeries = remember(data, range, row.instrumentId, row.accountId) {
+        val valueSeries = remember(data, range, row.instrumentId, row.accountId, scope) {
             state.holdingValueSeries(
                 data = data,
                 instrumentId = row.instrumentId,
@@ -155,7 +186,7 @@ fun HoldingDetailScreen(
                 range = range,
             )
         }
-        val series = remember(data, range, row.instrumentId, row.accountId) {
+        val series = remember(data, range, row.instrumentId, row.accountId, scope) {
             state.investedSeries(
                 data = data,
                 scope = PanScope.Family,
@@ -164,7 +195,7 @@ fun HoldingDetailScreen(
                 accountId = row.accountId,
             )
         }
-        val resolvedTaxClass = remember(detail.instrument, taxOverrides, effectiveAsOf, data) {
+        val resolvedTaxClass = remember(detail.instrument, taxOverrides, effectiveAsOf, data, scope) {
             detail.instrument?.let { inst ->
                 com.homefolio.app.data.mapper.LedgerTaxMapper.resolve(
                     com.homefolio.app.data.mapper.TaxInstrumentInfo.from(
@@ -177,7 +208,152 @@ fun HoldingDetailScreen(
             }
         }
 
-        BackHeader(title = row.name, onBack = onBack)
+        // Pushed-screen chrome (SPEC-FIXES §1): back, name wraps,
+        // eye + overflow in the top bar; no gear, no scope pill.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = HfSpace.Md,
+                    end = HfShape.PageMargin,
+                    top = HfSpace.Sm,
+                    bottom = HfSpace.Sm,
+                )
+                .heightIn(min = HfShape.MinTouchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(HfShape.MinTouchTarget)
+                    .clip(RoundedCornerShape(HfShape.ControlRadius))
+                    .clickable(role = Role.Button, onClick = onBack)
+                    .semantics { contentDescription = "Back" },
+                contentAlignment = Alignment.Center,
+            ) {
+                HfIcon(
+                    icon = HfIcons.back,
+                    contentDescription = null,
+                    tint = HfColors.Ivory,
+                )
+            }
+            Text(
+                text = row.name,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() },
+                style = HfTextStyles.ScreenTitle.copy(color = HfColors.Ivory),
+            )
+            Box(
+                modifier = Modifier
+                    .size(HfShape.MinTouchTarget)
+                    .clip(RoundedCornerShape(HfShape.ControlRadius))
+                    .clickable(role = Role.Button) {
+                        state.toggleAmountsHidden()
+                    }
+                    .semantics {
+                        contentDescription = if (amountsHidden) {
+                            "Show amounts"
+                        } else {
+                            "Hide amounts"
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                HfIcon(
+                    icon = if (amountsHidden) {
+                        HfIcons.eyeOff
+                    } else {
+                        HfIcons.eye
+                    },
+                    contentDescription = null,
+                    tint = HfColors.MutedSlate,
+                )
+            }
+            Box {
+                var overflowOpen by remember(holdingId, scope) {
+                    mutableStateOf(false)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(HfShape.MinTouchTarget)
+                        .clip(RoundedCornerShape(HfShape.ControlRadius))
+                        .clickable(role = Role.Button) {
+                            overflowOpen = true
+                        }
+                        .semantics {
+                            contentDescription = "Holding options"
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HfIcon(
+                        icon = HfIcons.overflow,
+                        contentDescription = null,
+                        tint = HfColors.MutedSlate,
+                    )
+                }
+                DropdownMenu(
+                    expanded = overflowOpen,
+                    onDismissRequest = { overflowOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Add transaction",
+                                style = HfTextStyles.Body.copy(
+                                    color = HfColors.Ivory,
+                                ),
+                            )
+                        },
+                        onClick = {
+                            overflowOpen = false
+                            showAddTransaction = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Record corporate action",
+                                style = HfTextStyles.Body.copy(
+                                    color = HfColors.Ivory,
+                                ),
+                            )
+                        },
+                        onClick = {
+                            overflowOpen = false
+                            showAddTransaction = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "View statement source",
+                                style = HfTextStyles.Body.copy(
+                                    color = HfColors.Ivory,
+                                ),
+                            )
+                        },
+                        onClick = {
+                            overflowOpen = false
+                            showSource = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Remove holding",
+                                style = HfTextStyles.Body.copy(
+                                    color = HfColors.LossRose,
+                                ),
+                            )
+                        },
+                        onClick = {
+                            overflowOpen = false
+                            showRemoveHolding = true
+                        },
+                    )
+                }
+            }
+        }
         // Owner · masked identifier · type · account, codes in mono.
         // Indent aligns with the title, past the back button. Capped at
         // two lines: a 60-char institution + long folio/symbol must not
@@ -218,8 +394,6 @@ fun HoldingDetailScreen(
                 )
                 .semantics { contentDescription = subtitle.text },
             style = HfTextStyles.BodySmall.copy(color = HfColors.MutedSlate),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
         Hairline()
 
@@ -397,6 +571,25 @@ fun HoldingDetailScreen(
                         },
                     )
                 }
+                if (row.dayChangeAmount != null || row.dayChangePercent != null) {
+                    Hairline()
+                    KeyValueRow(
+                        label = "Day's change",
+                        supporting = data.prices[row.instrumentId]
+                            ?.previousAsOfDate?.let {
+                                "Since ${it.dateShortText()}"
+                            },
+                        value = row.dayChangeAmount
+                            .signedMoneyText(hidden = amountsHidden),
+                        valueColor = when {
+                            (row.dayChangeAmount?.signum() ?: 0) > 0 ->
+                                HfColors.Champagne
+                            (row.dayChangeAmount?.signum() ?: 0) < 0 ->
+                                HfColors.LossRose
+                            else -> HfColors.Ivory
+                        },
+                    )
+                }
                 Hairline()
                 val xirr = detail.xirrPercent
                 // Sub-year history: simple return, never labelled p.a.
@@ -422,6 +615,11 @@ fun HoldingDetailScreen(
                 )
             }
 
+            PrimaryButton(
+                text = "Add transaction",
+                onClick = { showAddTransaction = true },
+            )
+
             HoldingTaxSection(
                 instrument = detail.instrument,
                 amfiCategory = detail.instrument?.let { data.amfiCategories[it.id] },
@@ -431,6 +629,35 @@ fun HoldingDetailScreen(
                 taxOverrides = taxOverrides,
                 onSaveOverride = { state.saveTaxOverride(it) },
             )
+
+            // Long-term countdown from existing lots + threshold:
+            // earliest short-term lot turns long-term on this date.
+            run {
+                val taxClass = resolvedTaxClass
+                if (taxClass != null && closed == null) {
+                    val threshold = com.homefolio.tax.TaxRulesCatalog
+                        .forTransferDate(effectiveAsOf)
+                        .thresholdMonths(taxClass)
+                    val nextLt = detail.lots
+                        .mapNotNull { it.acquiredDate }
+                        .map { it.plusMonths(threshold.toLong()) }
+                        .filter { it.isAfter(effectiveAsOf) }
+                        .minOrNull()
+                    if (nextLt != null) {
+                        val days = ChronoUnit.DAYS.between(
+                            effectiveAsOf,
+                            nextLt,
+                        )
+                        Text(
+                            text = "Next lot turns long-term in " +
+                                "$days days · ${nextLt.dateText()}",
+                            style = HfTextStyles.BodySmall.copy(
+                                color = HfColors.Secondary,
+                            ),
+                        )
+                    }
+                }
+            }
 
             if (detail.lots.isNotEmpty()) {
                 // Not SectionBlock: the parent already spaces sections by
@@ -469,6 +696,22 @@ fun HoldingDetailScreen(
                                     "Lot bought ${lot.acquiredDate.dateText()}, " +
                                         "${lot.quantityRemaining.quantityText()} units, " +
                                         "cost ${lot.totalCostRemaining.moneyText()}, $term"
+                                },
+                                // Web per-lot [Enter cost & date] (§5.5):
+                                // edits the lot's source entry through
+                                // the append-only correction form.
+                                onEnterCostDate = if (
+                                    lot.totalCostRemaining == null ||
+                                    lot.acquiredDate == null
+                                ) {
+                                    detail.events.firstOrNull {
+                                        it.id == lot.sourceEventId &&
+                                            (it is Buy || it is OpeningLot)
+                                    }?.let { source ->
+                                        { editingEvent = source }
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }
@@ -533,6 +776,117 @@ fun HoldingDetailScreen(
                 }
             }
 
+            // Corporate actions (§5.5): bonus/split history from the
+            // ledger itself, with the same add/remove paths as
+            // transactions. Demerger/merger/ISIN-change actions have
+            // no core event type yet, so they are not offered here.
+            run {
+                val corporateActions = detail.events.filter {
+                    it is Bonus || it is Split
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
+                    SectionTitle("Corporate actions")
+                    SectionCard(
+                        contentPadding = PaddingValues(
+                            horizontal = HfSpace.Xl,
+                            vertical = HfSpace.Xs,
+                        ),
+                    ) {
+                        if (corporateActions.isEmpty()) {
+                            Text(
+                                text = "No bonus or split recorded for " +
+                                    "this holding. Add one with Add " +
+                                    "transaction; quantity adjusts and " +
+                                    "total cost stays the same.",
+                                modifier = Modifier.padding(
+                                    vertical = HfSpace.Md,
+                                ),
+                                style = HfTextStyles.BodySmall.copy(
+                                    color = HfColors.Secondary,
+                                ),
+                            )
+                        } else {
+                            corporateActions.forEachIndexed { index, event ->
+                                if (index > 0) Hairline()
+                                EventRow(
+                                    label = eventLabel(event),
+                                    dateText = event.meta.businessDate
+                                        .dateText(),
+                                    amountText = eventRatioText(event)
+                                        ?: UNKNOWN_TEXT,
+                                    amountColor = HfColors.Ivory,
+                                    amountSpoken = "${eventLabel(event)}, " +
+                                        "quantity adjusted, total cost " +
+                                        "unchanged",
+                                    canEdit = false,
+                                    onEdit = {},
+                                    onRemove = { deletingEvent = event },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Account & instrument identity (§5.5 subtitle facts, and
+            // FD/EPF/PPF/NPS account details): only stored facts —
+            // FD rate/maturity have no metadata column yet and are
+            // carried in the holding name when entered manually.
+            SectionCard(
+                contentPadding = PaddingValues(
+                    horizontal = HfSpace.Xl,
+                    vertical = HfSpace.Xs,
+                ),
+            ) {
+                KeyValueRow(
+                    label = "Account",
+                    value = detail.account?.label ?: UNKNOWN_TEXT,
+                    valueSerif = false,
+                )
+                detail.account?.institution?.let { institution ->
+                    Hairline()
+                    KeyValueRow(
+                        label = "Institution",
+                        value = institution,
+                        valueSerif = false,
+                    )
+                }
+                row.maskedIdentifier?.let { masked ->
+                    Hairline()
+                    KeyValueRow(
+                        label = "Folio / account",
+                        value = masked,
+                        valueSerif = false,
+                    )
+                }
+                detail.instrument?.isin?.let { isin ->
+                    Hairline()
+                    KeyValueRow(label = "ISIN", value = isin, valueSerif = false)
+                }
+                detail.instrument?.symbol?.let { symbol ->
+                    Hairline()
+                    KeyValueRow(
+                        label = "Ticker",
+                        value = symbol,
+                        valueSerif = false,
+                    )
+                }
+                detail.instrument?.schemeCode?.let { schemeCode ->
+                    Hairline()
+                    KeyValueRow(
+                        label = "Scheme code",
+                        value = schemeCode,
+                        valueSerif = false,
+                    )
+                }
+                Hairline()
+                KeyValueRow(
+                    label = "Currency",
+                    value = detail.instrument?.currency ?: "INR",
+                    valueSerif = false,
+                )
+            }
+
             // Data-quality note: quiet status word, no badge pill.
             SectionCard {
                 Text(
@@ -569,16 +923,12 @@ fun HoldingDetailScreen(
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(HfSpace.Md)) {
-                PrimaryButton(
-                    text = "Add transaction",
-                    onClick = { showAddTransaction = true },
-                )
-                SecondaryButton(
-                    text = "View statement source",
-                    onClick = { showSource = true },
-                )
-            }
+            // Remove holding lives in the top-bar overflow;
+            // statement source too (SPEC-FIXES §7).
+            QuietAction(
+                text = "View statement source",
+                onClick = { showSource = true },
+            )
         }
 
         if (showAddTransaction) {
@@ -700,6 +1050,37 @@ fun HoldingDetailScreen(
                 )
             }
         }
+        if (showRemoveHolding) {
+            HfDialog(
+                onDismissRequest = { showRemoveHolding = false },
+                title = "Remove holding & all transactions?",
+                confirmText = "Remove holding",
+                onConfirm = {
+                    detail.events.forEach { event ->
+                        state.reverseEvent(
+                            event,
+                            reason = "Holding removed manually",
+                        )
+                    }
+                    showRemoveHolding = false
+                    onBack()
+                },
+                destructive = true,
+                dismissText = "Keep holding",
+            ) {
+                Text(
+                    text = "${row.name}: ${detail.events.size} entries " +
+                        "will be reversed and totals will update. " +
+                        "Importing a statement that contains this " +
+                        "holding again can bring it back — Homefolio " +
+                        "does not keep an ignore list for future " +
+                        "CAS or broker imports yet.",
+                    style = HfTextStyles.BodySmall.copy(
+                        color = HfColors.Secondary,
+                    ),
+                )
+            }
+        }
         if (showSource) {
             HfDialog(
                 onDismissRequest = { showSource = false },
@@ -775,6 +1156,7 @@ private fun LotRow(
     costText: String,
     termText: String,
     spoken: String,
+    onEnterCostDate: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -811,6 +1193,14 @@ private fun LotRow(
                 },
                 style = HfTextStyles.Caption.copy(color = HfColors.MutedSlate),
             )
+            if (onEnterCostDate != null) {
+                QuietAction(
+                    text = "Enter cost & date",
+                    contentDescription = "Enter cost and purchase date " +
+                        "for lot acquired $acquiredText",
+                    onClick = onEnterCostDate,
+                )
+            }
         }
         Spacer(Modifier.width(HfSpace.Lg))
         FitText(
@@ -908,6 +1298,7 @@ internal fun termLabel(
 private fun eventLabel(event: LedgerEvent): String = when (event) {
     is Buy -> "Purchase"
     is Sell -> "Sale"
+    is DividendReinvest -> "Dividend reinvested"
     is Dividend -> "Dividend"
     is Interest -> "Interest"
     is Fee -> "Fee"
@@ -929,6 +1320,7 @@ private fun eventRatioText(event: LedgerEvent): String? = when (event) {
 /** Signed cash amount where known; null (unknown) renders as "—". */
 private fun eventAmount(event: LedgerEvent): BigDecimal? = when (event) {
     is Buy -> event.resolvedTotalCost?.amount
+    is DividendReinvest -> event.resolvedTotalCost?.amount
     is Sell -> event.resolvedProceeds?.amount
     is Dividend -> event.amount.amount
     is Interest -> event.amount.amount

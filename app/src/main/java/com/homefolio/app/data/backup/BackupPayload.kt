@@ -2,16 +2,20 @@ package com.homefolio.app.data.backup
 
 import com.homefolio.app.data.mapper.TaxOverride
 import com.homefolio.database.AccountEntity
+import com.homefolio.database.ImportCancelledLegEntity
 import com.homefolio.database.ImportEntity
 import com.homefolio.database.ImportItemEntity
 import com.homefolio.database.ImportStatus
 import com.homefolio.database.InstrumentEntity
 import com.homefolio.database.LedgerEventEntity
+import com.homefolio.database.IsinRegistryEntity
 import com.homefolio.database.LedgerEventType
+import com.homefolio.database.MfPortfolioHoldingEntity
 import com.homefolio.database.PersonEntity
 import com.homefolio.database.PriceEntity
 import com.homefolio.database.toDomain
 import com.homefolio.feeds.MiniJson
+import com.homefolio.feeds.NiftyBenchmark
 import com.homefolio.model.AccountType
 import com.homefolio.model.AssetClass
 import com.homefolio.model.EventSource
@@ -60,6 +64,22 @@ data class BackupPayload(
     val prices: List<PriceEntity>,
     val imports: List<ImportEntity>,
     val importItems: List<ImportItemEntity>,
+    /**
+     * Cancelled legs remembered by import batches: restoring
+     * without them would let a reversed SIP resurrect on the
+     * next statement import. Absent in older backups.
+     */
+    val cancelledLegs: List<ImportCancelledLegEntity> = emptyList(),
+    /**
+     * Bulk reference data (DB v7): held schemes' MF disclosures +
+     * the ISIN registry. Included (versioned optional arrays;
+     * absent in older backups) so a restore never silently loses
+     * look-through/recognition data — disclosures copied from
+     * Chavanni cannot be re-synced from the archive at all.
+     * Public reference data only, no amounts.
+     */
+    val disclosures: List<MfPortfolioHoldingEntity> = emptyList(),
+    val registry: List<IsinRegistryEntity> = emptyList(),
     val settings: BackupSettings,
     val taxOverrides: List<TaxOverride> = emptyList(),
 ) {
@@ -71,6 +91,9 @@ data class BackupPayload(
             events = events.size,
             prices = prices.size,
             imports = imports.size,
+            cancelledLegs = cancelledLegs.size,
+            disclosures = disclosures.size,
+            registry = registry.size,
         )
 }
 
@@ -93,6 +116,13 @@ data class BackupCounts(
     val events: Int,
     val prices: Int,
     val imports: Int,
+    /** Remembered cancelled legs; restoring without them
+     *  resurrects reversed rows, so they count and verify
+     *  like every other row. */
+    val cancelledLegs: Int = 0,
+    /** Bulk disclosure rows + ISIN registry rows (v7 reference data). */
+    val disclosures: Int = 0,
+    val registry: Int = 0,
 ) {
     /** One plain line for preview/status copy. Counts only, no names. */
     fun describe(): String =
@@ -100,7 +130,17 @@ data class BackupCounts(
             "$accounts ${if (accounts == 1) "account" else "accounts"}, " +
             "$instruments ${if (instruments == 1) "holding" else "holdings"}, " +
             "$events ${if (events == 1) "ledger entry" else "ledger entries"}, " +
-            "$prices ${if (prices == 1) "price" else "prices"}"
+            "$prices ${if (prices == 1) "price" else "prices"}, " +
+            "$cancelledLegs cancelled " +
+            (if (cancelledLegs == 1) "leg" else "legs") +
+            (if (disclosures > 0 || registry > 0) {
+                ", $disclosures disclosure " +
+                    (if (disclosures == 1) "row" else "rows") +
+                    ", $registry registry " +
+                    (if (registry == 1) "row" else "rows")
+            } else {
+                ""
+            })
 }
 
 /**
@@ -127,6 +167,8 @@ object BackupPayloadCodec {
     private const val MAX_PRICES = 500_000
     private const val MAX_IMPORTS = 100_000
     private const val MAX_IMPORT_ITEMS = 500_000
+    private const val MAX_DISCLOSURES = 200_000
+    private const val MAX_REGISTRY = 200_000
     private const val MAX_STRING = 100_000
 
     fun encode(payload: BackupPayload): ByteArray {
@@ -141,6 +183,19 @@ object BackupPayloadCodec {
         out.arrayField("prices", payload.prices) { price(it) }
         out.arrayField("imports", payload.imports) { importBatch(it) }
         out.arrayField("importItems", payload.importItems) { importItem(it) }
+        if (payload.cancelledLegs.isNotEmpty()) {
+            out.arrayField("cancelledLegs", payload.cancelledLegs) {
+                cancelledLeg(it)
+            }
+        }
+        if (payload.disclosures.isNotEmpty()) {
+            out.arrayField("disclosures", payload.disclosures) {
+                disclosure(it)
+            }
+        }
+        if (payload.registry.isNotEmpty()) {
+            out.arrayField("registry", payload.registry) { registryRow(it) }
+        }
         if (payload.taxOverrides.isNotEmpty()) {
             out.arrayField("taxOverrides", payload.taxOverrides) { taxOverride(it) }
         }
@@ -148,6 +203,43 @@ object BackupPayloadCodec {
         out.append('}')
         return out.toString().toByteArray(Charsets.UTF_8)
     }
+
+    /**
+     * The form [decode] returns for [payload]: decode normalises
+     * symbolExchange (trim/uppercase) and strips benchmark
+     * identifiers, so export read-back verification must compare
+     * against this, not the raw snapshot — a stored lowercase
+     * exchange otherwise fails every export.
+     */
+    fun canonical(payload: BackupPayload): BackupPayload =
+        payload.copy(
+            instruments = canonicalInstruments(payload.instruments),
+            registry = payload.registry.map {
+                it.copy(isin = it.isin.trim().uppercase())
+            },
+        )
+
+    /** Benchmark identifiers stripped; exchange canonicalised. */
+    fun canonicalInstruments(
+        instruments: List<InstrumentEntity>,
+    ): List<InstrumentEntity> = instruments.map { instrument ->
+        if (instrument.id == NiftyBenchmark.INSTRUMENT_ID) {
+            instrument.copy(
+                isin = null,
+                schemeCode = null,
+                symbol = null,
+                symbolExchange = null,
+            )
+        } else {
+            instrument.copy(
+                symbolExchange =
+                    canonicalExchange(instrument.symbolExchange),
+            )
+        }
+    }
+
+    private fun canonicalExchange(raw: String?): String? =
+        raw?.trim()?.uppercase()?.ifEmpty { null }
 
     /** Plaintext cap: the encrypted file is already capped at 64MB;
      *  anything larger here did not come from BackupFormat. */
@@ -162,7 +254,10 @@ object BackupPayloadCodec {
             invalid("This backup is larger than Homefolio can safely restore.")
         }
         val root = try {
-            MiniJson.parse(bytes.toString(Charsets.UTF_8)) as? Map<*, *>
+            MiniJson.parse(
+                bytes.toString(Charsets.UTF_8),
+                rejectDuplicateKeys = true,
+            ) as? Map<*, *>
                 ?: invalid("This backup's contents are not readable.")
         } catch (e: BackupException) {
             throw e
@@ -187,7 +282,8 @@ object BackupPayloadCodec {
         // per-array caps alone allowed ~1.7M rows.
         val declaredRows = listOf(
             "people", "accounts", "instruments", "events", "prices",
-            "imports", "importItems", "taxOverrides",
+            "imports", "importItems", "cancelledLegs", "taxOverrides",
+            "disclosures", "registry",
         ).sumOf { key -> (map[key] as? List<*>)?.size ?: 0 }
         if (declaredRows > MAX_TOTAL_ROWS) {
             invalid("This backup is larger than Homefolio can safely restore.")
@@ -215,10 +311,43 @@ object BackupPayloadCodec {
                 imports = map.reqArray("imports", MAX_IMPORTS).map { decodeImport(it.obj()) },
                 importItems = map.reqArray("importItems", MAX_IMPORT_ITEMS)
                     .map { decodeImportItem(it.obj()) },
-                settings = (map["settings"] as? Map<*, *>)?.let {
-                    @Suppress("UNCHECKED_CAST")
-                    decodeSettings(it as Map<String, Any?>)
-                } ?: BackupSettings(),
+                // Present-but-wrong-type must refuse, never decode
+                // as empty/defaults: silently dropping cancelled
+                // legs resurrects reversed rows on the next import,
+                // and silently defaulting settings weakens the lock
+                // the backup carried. Absent (older backup) is the
+                // only legitimate empty/default case.
+                cancelledLegs = when (val raw = map["cancelledLegs"]) {
+                    null -> emptyList()
+                    is List<*> -> {
+                        if (raw.size > MAX_IMPORT_ITEMS) {
+                            invalid(
+                                "This backup is larger than Homefolio " +
+                                    "can safely restore.",
+                            )
+                        }
+                        raw.map { decodeCancelledLeg(it.obj()) }
+                    }
+                    else -> invalid(
+                        "This backup's contents are not readable.",
+                    )
+                },
+                disclosures = decodeOptionalArray(
+                    map, "disclosures", MAX_DISCLOSURES,
+                ) { decodeDisclosure(it.obj()) },
+                registry = decodeOptionalArray(
+                    map, "registry", MAX_REGISTRY,
+                ) { decodeRegistry(it.obj()) },
+                settings = when (val raw = map["settings"]) {
+                    null -> BackupSettings()
+                    is Map<*, *> -> {
+                        @Suppress("UNCHECKED_CAST")
+                        decodeSettings(raw as Map<String, Any?>)
+                    }
+                    else -> invalid(
+                        "This backup's contents are not readable.",
+                    )
+                },
                 taxOverrides = taxOverrides,
             )
         } catch (e: BackupException) {
@@ -251,6 +380,14 @@ object BackupPayloadCodec {
         uniqueIds(payload.events, { it.id }, "ledger entries")
         uniqueIds(payload.imports, { it.id }, "imports")
         uniqueIds(payload.importItems, { it.id }, "import rows")
+        uniqueIds(payload.cancelledLegs, { it.id }, "cancelled legs")
+        uniqueIds(payload.disclosures, { it.id }, "disclosure rows")
+        val registryIsins = payload.registry.map {
+            it.isin.trim().uppercase()
+        }
+        if (registryIsins.toSet().size != registryIsins.size) {
+            invalid("This backup contains duplicate registry rows, so it cannot be restored safely.")
+        }
 
         val overrideKeys = payload.taxOverrides.map { it.key }
         if (overrideKeys.any { it.isBlank() } || overrideKeys.toSet().size != overrideKeys.size) {
@@ -263,7 +400,9 @@ object BackupPayloadCodec {
             invalid("This backup contains invalid tax details, so it cannot be restored safely.")
         }
 
-        val isins = payload.instruments.mapNotNull { it.isin }
+        val isins = payload.instruments
+            .filter { it.id != NiftyBenchmark.INSTRUMENT_ID }
+            .mapNotNull { it.isin?.trim()?.uppercase()?.ifEmpty { null } }
         if (isins.toSet().size != isins.size) {
             invalid("This backup contains duplicate holdings, so it cannot be restored safely.")
         }
@@ -338,6 +477,12 @@ object BackupPayloadCodec {
             requireRef(item.importId in importIds)
             requireRef(refOrNull(item.eventId, eventIds))
         }
+        payload.cancelledLegs.forEach { leg ->
+            requireRef(leg.importId in importIds)
+        }
+        payload.disclosures.forEach { row ->
+            requireRef(row.schemeId in instrumentIds)
+        }
         val scopeId = payload.settings.scopeId
         if (scopeId != "family") {
             val scopePerson = runCatching { UUID.fromString(scopeId) }.getOrNull()
@@ -401,7 +546,15 @@ object BackupPayloadCodec {
         field("isin", i.isin)
         field("schemeCode", i.schemeCode)
         field("symbol", i.symbol)
+        // symbol_exchange (DB v4): which exchange proved the
+        // symbol (NSE/BSE). Omitted when unknown, so backups
+        // written before it decode with symbolExchange = null.
+        field("symbolExchange", canonicalExchange(i.symbolExchange))
         field("amfiCategory", i.amfiCategory)
+        // sector/market_cap (DB v7 bulk metadata): omitted when
+        // unknown, so older backups decode them as null.
+        field("sector", i.sector)
+        field("marketCap", i.marketCap)
         field("currency", i.currency)
         field("createdAt", i.createdAt.toString())
         field("updatedAt", i.updatedAt.toString())
@@ -452,6 +605,9 @@ object BackupPayloadCodec {
         field("source", p.source)
         field("asOf", p.asOf.toString())
         field("price", p.price.toPlainString())
+        // prev_close (DB v3): omitted when unknown, so backups
+        // written before it decode with prevClose = null.
+        field("prevClose", p.prevClose?.toPlainString())
         field("fetchedAt", p.fetchedAt.toString())
         field("feedInstrumentKey", p.feedInstrumentKey)
         field("currency", p.currency)
@@ -462,6 +618,7 @@ object BackupPayloadCodec {
         field("sourceKind", i.sourceKind)
         field("fileNameSanitised", i.fileNameSanitised)
         field("fileHash", i.fileHash)
+        field("parserVersion", i.parserVersion)
         field("panMasked", i.panMasked)
         field("personId", i.personId?.toString())
         field("periodStart", i.periodStart?.toString())
@@ -486,6 +643,53 @@ object BackupPayloadCodec {
         field("externalId", i.externalId)
         field("dedupKey", i.dedupKey)
         field("occurrenceIndex", i.occurrenceIndex?.toString(), raw = true)
+    }
+
+    private fun cancelledLeg(l: ImportCancelledLegEntity): String = obj {
+        field("id", l.id.toString())
+        field("importId", l.importId.toString())
+        field("accountKey", l.accountKey)
+        field("instrumentKey", l.instrumentKey)
+        field("eventType", l.eventType)
+        field("tradeDate", l.tradeDate?.toString())
+        field("quantity", l.quantity.toPlainString())
+        field("amount", l.amount.toPlainString())
+        field("folioMasked", l.folioMasked)
+        field("panMasked", l.panMasked)
+        field("mfIdentityHash", l.mfIdentityHash)
+        field("holderIdentityHash", l.holderIdentityHash)
+    }
+
+    private fun disclosure(d: MfPortfolioHoldingEntity): String = obj {
+        field("id", d.id.toString())
+        field("schemeId", d.schemeId.toString())
+        field("month", d.month)
+        field("holdingIsin", d.holdingIsin)
+        field("holdingName", d.holdingName)
+        field("weight", d.weight.toPlainString())
+        field("assetType", d.assetType)
+        field("sector", d.sector)
+        field("marketCap", d.marketCap)
+        field("isHedged", d.isHedged.toString(), raw = true)
+        field("source", d.source)
+        field("fetchedAt", d.fetchedAt.toString())
+    }
+
+    private fun registryRow(r: IsinRegistryEntity): String = obj {
+        field("isin", r.isin)
+        field("kind", r.kind)
+        field("name", r.name)
+        field("amfiCode", r.amfiCode)
+        field("symbol", r.symbol)
+        field("exchange", r.exchange)
+        field("sector", r.sector)
+        field("marketCap", r.marketCap)
+        field("scripCode", r.scripCode)
+        field("series", r.series)
+        field("source", r.source)
+        field("firstSeen", r.firstSeen?.toString())
+        field("lastSeen", r.lastSeen?.toString())
+        field("updatedAt", r.updatedAt.toString())
     }
 
     private fun taxOverride(o: TaxOverride): String = obj {
@@ -553,18 +757,46 @@ object BackupPayloadCodec {
         archivedAt = m.optInstant("archivedAt"),
     )
 
-    private fun decodeInstrument(m: Map<String, Any?>) = InstrumentEntity(
-        id = m.reqUuid("id"),
+    private fun decodeInstrument(m: Map<String, Any?>): InstrumentEntity {
+        val id = m.reqUuid("id")
+        // The benchmark placeholder is not a holding: older
+        // backups carry the real proxy fund's ISIN/scheme on it,
+        // which then collides (unique ISIN) with a genuine
+        // holding of that fund and merges into it. Heal on
+        // decode: identifiers are stripped, never restored.
+        val isBenchmark = id == NiftyBenchmark.INSTRUMENT_ID
+        return InstrumentEntity(
+        id = id,
         assetClass = m.reqEnum<AssetClass>("assetClass"),
         name = m.reqString("name"),
-        isin = m.optString("isin"),
-        schemeCode = m.optString("schemeCode"),
-        symbol = m.optString("symbol"),
+        isin = if (isBenchmark) null else m.optString("isin"),
+        schemeCode = if (isBenchmark) null else m.optString("schemeCode"),
+        symbol = if (isBenchmark) null else m.optString("symbol"),
+        // Absent in old backups -> null (provenance unknown,
+        // never guessed). A present value must look like an
+        // exchange code; anything else is a corrupt payload.
+        symbolExchange = if (isBenchmark) {
+            null
+        } else {
+            m.optString("symbolExchange")?.let { raw ->
+            val exchange = raw.trim().uppercase()
+            if (!Regex("[A-Z]{2,10}").matches(exchange)) {
+                invalid(
+                    "This backup contains data Homefolio cannot " +
+                        "safely restore.",
+                )
+            }
+                exchange
+            }
+        },
         amfiCategory = m.optString("amfiCategory"),
+        sector = m.optString("sector"),
+        marketCap = m.optString("marketCap"),
         currency = m.optString("currency") ?: "INR",
         createdAt = m.reqInstant("createdAt"),
         updatedAt = m.reqInstant("updatedAt"),
-    )
+        )
+    }
 
     private fun decodeEvent(m: Map<String, Any?>) = LedgerEventEntity(
         id = m.reqUuid("id"),
@@ -578,13 +810,29 @@ object BackupPayloadCodec {
         occurrenceIndex = m.optInt("occurrenceIndex") ?: 0,
         source = m.optEnum<EventSource>("source") ?: EventSource.MANUAL,
         qualityState = m.optEnum<QualityState>("qualityState") ?: QualityState.COMPLETE,
-        qualityReasons = (m["qualityReasons"] as? List<*>)?.map { raw ->
-            val name = raw as? String
-                ?: invalid("This backup contains data Homefolio cannot safely restore.")
-            runCatching { QualityReason.valueOf(name) }.getOrElse {
-                invalid("This backup contains data Homefolio cannot safely restore.")
-            }
-        }?.toSet() ?: emptySet(),
+        // Present-but-wrong-type refuses, like cancelledLegs /
+        // settings: silently decoding as empty would restore an
+        // incomplete entry as complete. Absent (older backup)
+        // is the only legitimate empty case.
+        qualityReasons = when (val rawReasons = m["qualityReasons"]) {
+            null -> emptySet()
+            is List<*> -> rawReasons.map { raw ->
+                val name = raw as? String
+                    ?: invalid(
+                        "This backup contains data Homefolio cannot " +
+                            "safely restore.",
+                    )
+                runCatching { QualityReason.valueOf(name) }.getOrElse {
+                    invalid(
+                        "This backup contains data Homefolio cannot " +
+                            "safely restore.",
+                    )
+                }
+            }.toSet()
+            else -> invalid(
+                "This backup contains data Homefolio cannot safely restore.",
+            )
+        },
         importId = m.optUuid("importId"),
         reversalOf = m.optUuid("reversalOf"),
         reversalReason = m.optString("reversalReason"),
@@ -610,6 +858,7 @@ object BackupPayloadCodec {
         source = m.reqString("source"),
         asOf = m.reqDate("asOf"),
         price = m.reqDecimal("price"),
+        prevClose = m.optDecimal("prevClose"),
         fetchedAt = m.reqInstant("fetchedAt"),
         feedInstrumentKey = m.reqString("feedInstrumentKey"),
         currency = m.optString("currency") ?: "INR",
@@ -620,6 +869,7 @@ object BackupPayloadCodec {
         sourceKind = m.reqString("sourceKind"),
         fileNameSanitised = m.optString("fileNameSanitised"),
         fileHash = m.optString("fileHash"),
+        parserVersion = m.optString("parserVersion"),
         panMasked = m.optString("panMasked"),
         personId = m.optUuid("personId"),
         periodStart = m.optDate("periodStart"),
@@ -645,6 +895,76 @@ object BackupPayloadCodec {
         dedupKey = m.optString("dedupKey"),
         occurrenceIndex = m.optInt("occurrenceIndex"),
     )
+
+    private fun decodeCancelledLeg(m: Map<String, Any?>) =
+        ImportCancelledLegEntity(
+            id = m.reqUuid("id"),
+            importId = m.reqUuid("importId"),
+            accountKey = m.reqString("accountKey"),
+            instrumentKey = m.reqString("instrumentKey"),
+            eventType = m.reqString("eventType"),
+            tradeDate = m.optDate("tradeDate"),
+            quantity = m.reqDecimal("quantity"),
+            amount = m.reqDecimal("amount"),
+            folioMasked = m.optString("folioMasked"),
+            panMasked = m.optString("panMasked"),
+            mfIdentityHash = m.optString("mfIdentityHash"),
+            holderIdentityHash = m.optString("holderIdentityHash"),
+        )
+
+    private fun decodeDisclosure(m: Map<String, Any?>) =
+        MfPortfolioHoldingEntity(
+            id = m.reqUuid("id"),
+            schemeId = m.reqUuid("schemeId"),
+            month = m.reqString("month"),
+            holdingIsin = m.optString("holdingIsin") ?: "",
+            holdingName = m.reqString("holdingName"),
+            weight = m.reqDecimal("weight"),
+            assetType = m.optString("assetType") ?: "",
+            sector = m.optString("sector"),
+            marketCap = m.optString("marketCap"),
+            isHedged = m.optBoolean("isHedged") ?: false,
+            source = m.reqString("source"),
+            fetchedAt = m.reqInstant("fetchedAt"),
+        )
+
+    private fun decodeRegistry(m: Map<String, Any?>) =
+        IsinRegistryEntity(
+            isin = m.reqString("isin").trim().uppercase(),
+            kind = m.reqString("kind"),
+            name = m.optString("name"),
+            amfiCode = m.optString("amfiCode"),
+            symbol = m.optString("symbol"),
+            exchange = m.optString("exchange"),
+            sector = m.optString("sector"),
+            marketCap = m.optString("marketCap"),
+            scripCode = m.optString("scripCode"),
+            series = m.optString("series"),
+            source = m.reqString("source"),
+            firstSeen = m.optDate("firstSeen"),
+            lastSeen = m.optDate("lastSeen"),
+            updatedAt = m.reqInstant("updatedAt"),
+        )
+
+    /** Absent (older backup) = empty; present-but-wrong-type refuses. */
+    private fun <T> decodeOptionalArray(
+        map: Map<String, Any?>,
+        field: String,
+        max: Int,
+        decodeRow: (Any?) -> T,
+    ): List<T> = when (val raw = map[field]) {
+        null -> emptyList()
+        is List<*> -> {
+            if (raw.size > max) {
+                invalid(
+                    "This backup is larger than Homefolio " +
+                        "can safely restore.",
+                )
+            }
+            raw.map(decodeRow)
+        }
+        else -> invalid("This backup's contents are not readable.")
+    }
 
     private fun decodeTaxOverride(m: Map<String, Any?>): TaxOverride = TaxOverride(
         key = m.reqString("key"),

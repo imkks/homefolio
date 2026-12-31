@@ -170,7 +170,9 @@ fun ScheduledBackupSection(state: HomefolioStateHolder) {
                                     "Restore undone. This phone again " +
                                         "holds ${result.backupCounts.describe()}. " +
                                         "Price feeds are off until you " +
-                                        "allow them again in Privacy."
+                                        "allow them again in Privacy." +
+                                        (result.postCommitWarning
+                                            ?.let { " $it" } ?: "")
                                 }
                             } catch (e: Exception) {
                                 status = "Undo failed, so nothing was " +

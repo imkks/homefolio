@@ -4,11 +4,14 @@ import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.IngestLedgerMapper
 import com.homefolio.app.data.mapper.MappingResult
 import com.homefolio.ingest.Classification
+import com.homefolio.ledger.ProjectionContext
 import com.homefolio.ingest.ImportPreview
 import com.homefolio.ingest.ParsedTransaction
 import com.homefolio.ingest.TxType
 import com.homefolio.model.Bonus
+import com.homefolio.model.BusinessDates
 import com.homefolio.model.Buy
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.LedgerEvent
 import com.homefolio.model.OpeningLot
 import com.homefolio.model.Reversal
@@ -71,6 +74,12 @@ data class ImportRowPlan(
     val conflictsSkipped: Int,
     val conflictsKeptBoth: Int,
     val conflictsReplaced: Int,
+    /**
+     * Stored ledger rows the statement cancels, to reverse in
+     * the commit transaction (undo restores them). Never
+     * overlaps [replaceExistingIds] values.
+     */
+    val cancelledExistingIds: Set<UUID> = emptySet(),
     /** Settled rows released because their broker row will not insert:
      * index -> quantity to insert (remainder + released settlement). */
     val quantityOverrides: Map<Int, BigDecimal> = emptyMap(),
@@ -112,6 +121,21 @@ fun planImportRows(
     currentExistingIds: Set<UUID>? = null,
     settledRemainderIndexes: Set<Int> = emptySet(),
 ): ImportRowPlan {
+    if (preview.alreadyImported) {
+        // Chavanni commit.py:724-732: an already-committed file
+        // inserts nothing and re-applies no cancelled-leg
+        // removals, whatever review answers were supplied.
+        return ImportRowPlan(
+            insertIndexes = emptySet(),
+            replaceExistingIds = emptyMap(),
+            supersededIndexes = emptySet(),
+            conflictsSkipped = preview.conflictCount,
+            conflictsKeptBoth = 0,
+            conflictsReplaced = 0,
+            cancelledExistingIds = emptySet(),
+            blockers = emptyList(),
+        )
+    }
     val insert = linkedSetOf<Int>()
     val replaceIds = linkedMapOf<Int, UUID>()
     val superseded = linkedSetOf<Int>()
@@ -310,6 +334,33 @@ fun planImportRows(
             skipped++
         }
     }
+    // Cancelled-leg removals (preview.cancelledMatches): the
+    // stored copy is reversed in the same commit. A target a
+    // REPLACE decision already reverses is not reversed twice;
+    // a target that left the ledger since preview, or a claim
+    // that is not a ledger id, blocks instead of silently
+    // keeping a cancelled trade.
+    val cancelledIds = linkedSetOf<UUID>()
+    for (match in preview.cancelledMatches) {
+        val ledgerId = runCatching {
+            UUID.fromString(match.existingId)
+        }.getOrNull()
+        when {
+            ledgerId == null -> blockers +=
+                "A transaction this statement cancels names " +
+                    "\"${match.existingId}\", which is not a ledger " +
+                    "row. Preview the file again."
+            ledgerId in replaceIds.values -> Unit
+            ledgerId in cancelledIds -> blockers +=
+                "This statement would remove the same ledger row " +
+                    "twice. Preview the file again."
+            currentExistingIds != null &&
+                ledgerId !in currentExistingIds -> blockers +=
+                "A transaction this statement cancels is no " +
+                    "longer in the ledger. Preview the file again."
+            else -> cancelledIds += ledgerId
+        }
+    }
     return ImportRowPlan(
         insertIndexes = insert,
         quantityOverrides = quantityOverrides,
@@ -318,6 +369,7 @@ fun planImportRows(
         conflictsSkipped = skipped,
         conflictsKeptBoth = keptBoth,
         conflictsReplaced = replaced,
+        cancelledExistingIds = cancelledIds,
         blockers = blockers,
     )
 }
@@ -398,6 +450,23 @@ data class NeedsReviewEdit(
     }
 }
 
+/**
+ * Staged review answers for [rows]. A row editing cannot fix
+ * (unknown type, ISIN-less/unmatched instrument, non-INR,
+ * negative price/charges) starts excluded: it can never be
+ * added from this statement, so it must never block Add for
+ * the rows that can — the committed message counts it as
+ * needs-review skipped, and it can be added manually later.
+ * Fixable rows start included; an invalid edit blocks Add
+ * until the user fixes or excludes it (a user-fixable exit).
+ */
+fun defaultReviewEdits(
+    rows: List<NeedsReviewRow>,
+): Map<Int, NeedsReviewEdit> = rows.associate { row ->
+    row.index to NeedsReviewEdit.from(row.transaction)
+        .copy(included = row.fixableByEdit)
+}
+
 data class EditValidation(
     /** The edited transaction, present only when [errors] is empty. */
     val transaction: ParsedTransaction?,
@@ -435,7 +504,7 @@ private fun decimalPlaces(value: BigDecimal): Int =
 fun validateNeedsReviewEdit(
     original: ParsedTransaction,
     edit: NeedsReviewEdit,
-    today: LocalDate = LocalDate.now(),
+    today: LocalDate = BusinessDates.today(),
 ): EditValidation {
     val errors = mutableListOf<String>()
     val warnings = mutableListOf<String>()
@@ -484,7 +553,8 @@ fun validateNeedsReviewEdit(
 
     val type = original.type
     val needsQuantity = type != null && type in setOf(
-        TxType.BUY, TxType.PURCHASE, TxType.SWITCH_IN,
+        TxType.BUY, TxType.PURCHASE, TxType.DIVIDEND_REINVEST,
+        TxType.SWITCH_IN,
         TxType.SELL, TxType.REDEMPTION, TxType.SWITCH_OUT,
         TxType.TRANSFER_IN, TxType.TRANSFER_OUT,
     )
@@ -579,13 +649,23 @@ data class ReconciliationSummary(
 private val QUANTITY_TOLERANCE = BigDecimal("0.001")
 private val MONEY_TOLERANCE = BigDecimal("1.00")
 
-/** Statement holdings as closing lines, resolved to ledger instruments. */
+/**
+ * Statement holdings as closing lines, resolved to ledger
+ * instruments. Opening lots and snapshot-reconcile holdings
+ * are not closing lines (the snapshot-reconcile quantity is
+ * the opening balance; counting it beside the closing
+ * snapshot would double the statement total); summary
+ * holdings are closing lines.
+ */
 fun statementClosingLines(
     preview: ImportPreview,
     resolver: StatementIdentityResolver?,
 ): List<StatementClosingLine> = preview.holdings
-    // Opening lots are not closing lines; summary holdings are.
-    .filter { it.rawFields["holdingKind"] != "opening" }
+    .filter {
+        it.rawFields["holdingKind"] != "opening" &&
+            it.rawFields["holdingKind"] != "snapshot-reconcile" &&
+            it.rawFields["snapshotReconcile"] != "true"
+    }
     .map { holding ->
     val unitPrice = holding.price?.takeIf { it.signum() > 0 }
         ?: holding.currentValue?.takeIf { it.signum() > 0 }?.let { value ->
@@ -613,12 +693,56 @@ fun statementClosingLines(
  * precede dated corporate actions, splits/bonuses apply per account).
  * Instruments with no open quantity are absent, not zero.
  */
-fun ledgerQuantities(events: List<LedgerEvent>): Map<UUID, BigDecimal> =
-    com.homefolio.ledger.HoldingsProjector.project(events).holdings
+fun ledgerQuantities(
+    events: List<LedgerEvent>,
+    context: ProjectionContext = ProjectionContext(),
+): Map<UUID, BigDecimal> =
+    com.homefolio.ledger.HoldingsProjector.project(events, context = context).holdings
         .groupBy { it.key.instrumentId }
         .mapValues { (_, holdings) ->
             holdings.fold(BigDecimal.ZERO) { acc, holding -> acc.add(holding.quantity) }
         }
+
+/**
+ * Net quantity per (account, instrument) — folio-scoped, so
+ * the same ISIN in two folios never explains each other.
+ */
+fun ledgerQuantitiesByAccount(
+    events: List<LedgerEvent>,
+    context: ProjectionContext = ProjectionContext(),
+): Map<Pair<UUID, UUID>, BigDecimal> =
+    com.homefolio.ledger.HoldingsProjector.project(events, context = context).holdings
+        .groupBy { it.key.accountId to it.key.instrumentId }
+        .mapValues { (_, holdings) ->
+            holdings.fold(BigDecimal.ZERO) { acc, holding ->
+                acc.add(holding.quantity)
+            }
+        }
+
+/**
+ * Unexplained opening remainder for one folio/scheme: the
+ * opening units that must enter the ledger exactly once so
+ * existing + inserted transactions + remainder reach the
+ * statement closing quantity, capped at the opening balance
+ * (excluded transactions are never recreated as opening
+ * units) and floored at zero (re-import: existing already
+ * reaches closing, remainder is zero — no closing+opening
+ * double). Chavanni semantics: detailed CAS is snapshot
+ * only; the ledger is transactions plus this remainder.
+ */
+fun unexplainedOpeningRemainder(
+    openingQuantity: BigDecimal,
+    closingQuantity: BigDecimal?,
+    existingQuantity: BigDecimal,
+    insertedNetQuantity: BigDecimal,
+): BigDecimal {
+    if (openingQuantity.signum() <= 0) return BigDecimal.ZERO
+    val target = closingQuantity ?: openingQuantity
+    val shortfall = target.subtract(existingQuantity)
+        .subtract(insertedNetQuantity)
+    if (shortfall.signum() <= 0) return BigDecimal.ZERO
+    return minOf(openingQuantity, shortfall)
+}
 
 /**
  * Compare the statement's closing holdings with the ledger after the
@@ -801,6 +925,7 @@ fun reconcileStatement(
 fun LedgerEvent.withMeta(newMeta: com.homefolio.model.EventMeta): LedgerEvent =
     when (this) {
         is Buy -> copy(meta = newMeta)
+        is DividendReinvest -> copy(meta = newMeta)
         is Sell -> copy(meta = newMeta)
         is com.homefolio.model.Dividend -> copy(meta = newMeta)
         is com.homefolio.model.Interest -> copy(meta = newMeta)

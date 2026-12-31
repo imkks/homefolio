@@ -37,6 +37,13 @@ data class AppPrefs(
     /** Alert dedupKey -> snooze-until ISO date. */
     val snoozedAlerts: Map<String, String> = emptyMap(),
     val concentrationLimitPct: Int = 25,
+    /**
+     * Encoded alert-rule settings (enabled rules, per-rule severity,
+     * headroom/age/window/scope config; see AlertRuleSettings in
+     * HomefolioState). Rule names and thresholds only — no amounts
+     * from the ledger, no names.
+     */
+    val alertRuleSettings: String = "",
     /** Column-mapping signature -> ColumnMapper.encode() string (headings/rules only, no PANs/amounts). */
     val savedColumnMappings: Map<String, String> = emptyMap(),
     /** Signature -> saved-at epoch millis (cap eviction order). */
@@ -52,6 +59,20 @@ data class AppPrefs(
      * (and for more than the most recent commit).
      */
     val columnMappingSavedByBatch: Map<String, String> = emptyMap(),
+    /**
+     * Encoded freshness-threshold overrides (category=days,
+     * see FreshnessThresholds). Category names and day counts
+     * only — no ledger data.
+     */
+    val freshnessThresholds: String = "",
+    /**
+     * Last "Sync MF Holdings" pipeline check: ISO instant +
+     * outcome code (sample/consent/no_source). Timestamps and
+     * a code only — the check itself reads consent state and
+     * the (currently empty) disclosure-source registry.
+     */
+    val mfDisclosureCheckedAt: String? = null,
+    val mfDisclosureCheckOutcome: String? = null,
 )
 
 class AppPreferences(
@@ -76,6 +97,7 @@ class AppPreferences(
                         entry.substring(idx + 1)
                 }.toMap(),
             concentrationLimitPct = p[CONCENTRATION_PCT]?.toIntOrNull() ?: 25,
+            alertRuleSettings = p[ALERT_RULE_SETTINGS] ?: "",
             savedColumnMappings = decodeMappingEntries(
                 p[SAVED_COLUMN_MAPPINGS] ?: emptySet(),
             ).mapValues { it.value.first },
@@ -92,6 +114,9 @@ class AppPreferences(
                         if (idx <= 0) null else entry.substring(0, idx) to
                             entry.substring(idx + 1)
                     }.toMap(),
+            freshnessThresholds = p[FRESHNESS_THRESHOLDS] ?: "",
+            mfDisclosureCheckedAt = p[MF_DISCLOSURE_CHECKED_AT],
+            mfDisclosureCheckOutcome = p[MF_DISCLOSURE_CHECK_OUTCOME],
         )
     }
 
@@ -127,6 +152,21 @@ class AppPreferences(
 
     suspend fun setConcentrationLimitPct(pct: Int) {
         store.edit { it[CONCENTRATION_PCT] = pct.toString() }
+    }
+
+    suspend fun setAlertRuleSettings(encoded: String) {
+        store.edit { it[ALERT_RULE_SETTINGS] = encoded }
+    }
+
+    suspend fun setFreshnessThresholds(encoded: String) {
+        store.edit { it[FRESHNESS_THRESHOLDS] = encoded }
+    }
+
+    suspend fun setMfDisclosureCheck(atIso: String, outcome: String) {
+        store.edit {
+            it[MF_DISCLOSURE_CHECKED_AT] = atIso
+            it[MF_DISCLOSURE_CHECK_OUTCOME] = outcome
+        }
     }
 
     /**
@@ -233,6 +273,10 @@ class AppPreferences(
     /**
      * Backup-restore display prefs in ONE edit, so a crash cannot
      * leave onboarded=true with a stale scope/hide-amounts mix.
+     * Saved column mappings belong to the replaced ledger's
+     * imports (and their batch links now dangle), so they clear
+     * in the same edit; the restored phone learns mappings
+     * afresh from its own imports.
      */
     suspend fun applyRestored(
         amountsHidden: Boolean,
@@ -245,6 +289,9 @@ class AppPreferences(
             it[AMOUNTS_HIDDEN] = amountsHidden
             it[HIDE_ON_OPEN] = hideAmountsOnOpen
             it[SCOPE_ID] = scopeId
+            it.remove(SAVED_COLUMN_MAPPINGS)
+            it.remove(QUARANTINED_COLUMN_MAPPINGS)
+            it.remove(MAPPING_SAVED_BY_BATCH)
         }
     }
 
@@ -262,6 +309,12 @@ class AppPreferences(
         val DISMISSED_ALERTS = stringSetPreferencesKey("dismissed_alert_keys")
         val SNOOZED_ALERTS = stringSetPreferencesKey("snoozed_alerts")
         val CONCENTRATION_PCT = stringPreferencesKey("concentration_limit_pct")
+        val ALERT_RULE_SETTINGS = stringPreferencesKey("alert_rule_settings")
+        val FRESHNESS_THRESHOLDS = stringPreferencesKey("freshness_thresholds")
+        val MF_DISCLOSURE_CHECKED_AT =
+            stringPreferencesKey("mf_disclosure_checked_at")
+        val MF_DISCLOSURE_CHECK_OUTCOME =
+            stringPreferencesKey("mf_disclosure_check_outcome")
         val SAVED_COLUMN_MAPPINGS = stringSetPreferencesKey("saved_column_mappings")
         val QUARANTINED_COLUMN_MAPPINGS =
             stringSetPreferencesKey("quarantined_column_mappings")

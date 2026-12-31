@@ -4,10 +4,12 @@ import com.homefolio.ingest.ParsedHolding
 import com.homefolio.ingest.ParsedTransaction
 import com.homefolio.ingest.SourceKind
 import com.homefolio.ingest.TxType
+import com.homefolio.ingest.canonicalAmcKey
 import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.DataQuality
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.EventMeta
 import com.homefolio.model.EventSource
 import com.homefolio.model.Fee
@@ -38,6 +40,11 @@ import java.util.UUID
  *  - Anything that would require inventing a number (missing quantity,
  *    missing dividend amount, unmapped type, non-INR currency) is
  *    [MappingResult.NeedsReview], never a fabricated event.
+ *  - MF CAS bonus credits (mfRawType=BONUS, cas_pdf.py TXN_MAP
+ *    BONUS->BUY) map to a nil-cost [Buy] of the credited quantity,
+ *    never a ratio [Bonus] needing review; segregation credits
+ *    (SEGREGATION) map to [TransferIn] with acquired/cost quality
+ *    flags from the statement (cas_pdf.py:1116-1144).
  *  - Bonus/split rows are applied as [Bonus]/[Split] ledger events when
  *    the ratio is stated in the row wording ("Bonus 1:1", "2 for 1
  *    split", face value "Rs 10 to Rs 5") or, for a bonus credit, can be
@@ -161,10 +168,16 @@ object IngestLedgerMapper {
         val charges = transaction.charges
         val quantity = transaction.quantity
 
-        fun meta(costKnown: Boolean): EventMeta {
+        fun meta(
+            costKnown: Boolean,
+            acquiredKnown: Boolean = true,
+        ): EventMeta {
             var quality = DataQuality.of(
                 cost = if (costKnown) BigDecimal.ONE else null,
-                date = transaction.tradeDate,
+                // Acquired date unknown (gift/transmission/
+                // segregation/merger-in) is UNKNOWN_DATE quality
+                // even though the statement date is known.
+                date = if (acquiredKnown) transaction.tradeDate else null,
             )
             if (transaction.confidence < 0.8) {
                 quality = quality.with(QualityReason.UNRECONCILED)
@@ -187,6 +200,57 @@ object IngestLedgerMapper {
         fun requireQuantity(): BigDecimal? =
             quantity?.takeIf { it.signum() > 0 }
 
+        // cas_pdf.py:56-73 TXN_MAP BONUS->BUY with bonus_credit
+        // detail: a nil-cost lot of the credited quantity (stamp
+        // duty allocated to it is its only cost). Never a ratio
+        // CORPORATE_ACTION NeedsReview.
+        if (transaction.rawFields["mfRawType"] == "BONUS" ||
+            transaction.rawFields["bonusCredit"] == "true"
+        ) {
+            val qty = requireQuantity()
+                ?: return needsQuantity(transaction, type)
+            warnings += "Bonus units credited as a nil-cost lot"
+            return MappingResult.Mapped(
+                Buy(
+                    meta = meta(costKnown = true),
+                    quantity = qty,
+                    pricePerUnit = BigDecimal.ZERO,
+                    totalCost = Money(charges ?: BigDecimal.ZERO),
+                    fees = charges?.let { Money(it) },
+                ),
+                warnings,
+            )
+        }
+        // cas_pdf.py SEGREGATION: segregated units arrive with
+        // acquired_known=false and cost_known=false when no amount
+        // is printed (cost split by NAV is not done); a printed
+        // amount is the cost carried over.
+        if (transaction.rawFields["mfRawType"] == "SEGREGATION") {
+            val qty = requireQuantity()
+                ?: return needsQuantity(transaction, type)
+            val costKnown = amount != null &&
+                transaction.rawFields["costKnown"] != "false"
+            warnings += "Segregated portfolio units; original " +
+                "acquisition date carries over from the main fund"
+            return MappingResult.Mapped(
+                TransferIn(
+                    meta = meta(
+                        costKnown = costKnown,
+                        acquiredKnown = false,
+                    ),
+                    quantity = qty,
+                    costPerUnit = null,
+                    totalCost = if (costKnown) {
+                        amount?.let { Money(it) }
+                    } else {
+                        null
+                    },
+                    acquiredDate = null,
+                ),
+                warnings,
+            )
+        }
+
         val event: LedgerEvent = when (type) {
             TxType.BUY, TxType.PURCHASE, TxType.SWITCH_IN -> {
                 val qty = requireQuantity() ?: return needsQuantity(transaction, type)
@@ -198,6 +262,26 @@ object IngestLedgerMapper {
                     else -> null // resolved from qty x price (+fees) if price known
                 }
                 Buy(
+                    meta = meta(costKnown = totalCost != null || price != null),
+                    quantity = qty,
+                    pricePerUnit = price,
+                    totalCost = totalCost,
+                    fees = charges?.let { Money(it) },
+                )
+            }
+
+            TxType.DIVIDEND_REINVEST -> {
+                val qty = requireQuantity() ?: return needsQuantity(transaction, type)
+                // Same cost shape as a purchase (lot cost incl.
+                // charges; gross dividend = cost less charges),
+                // but the marker keeps it out of external cash
+                // flows and in dividend income.
+                val totalCost = when {
+                    amount != null && charges != null -> Money(amount + charges)
+                    amount != null -> Money(amount)
+                    else -> null // resolved from qty x price (+fees) if price known
+                }
+                DividendReinvest(
                     meta = meta(costKnown = totalCost != null || price != null),
                     quantity = qty,
                     pricePerUnit = price,
@@ -231,11 +315,26 @@ object IngestLedgerMapper {
 
             TxType.TRANSFER_IN -> {
                 val qty = requireQuantity() ?: return needsQuantity(transaction, type)
+                // cas_pdf.py detail flags: gift/transmission/
+                // merger-in cost and acquisition belong to the
+                // previous owner/scheme (costKnown/acquiredKnown
+                // false) — the statement amount/NAV is not cost.
+                val costKnown = transaction.rawFields["costKnown"] !=
+                    "false" && (amount != null || price != null)
+                val acquiredKnown =
+                    transaction.rawFields["acquiredKnown"] != "false"
                 TransferIn(
-                    meta = meta(costKnown = amount != null || price != null),
+                    meta = meta(
+                        costKnown = costKnown,
+                        acquiredKnown = acquiredKnown,
+                    ),
                     quantity = qty,
-                    costPerUnit = price,
-                    totalCost = amount?.let { Money(it) },
+                    costPerUnit = if (costKnown) price else null,
+                    totalCost = if (costKnown) {
+                        amount?.let { Money(it) }
+                    } else {
+                        null
+                    },
                     // Original acquisition date is not in the parsed row;
                     // tradeDate is the transfer date, not acquisition.
                     acquiredDate = null,
@@ -535,6 +634,32 @@ object IngestLedgerMapper {
         // that need the row kept should check quantity/context beforehand.
         // We still return NeedsReview with a synthetic carrier only when the
         // row itself is unusable, preserving source identity in reasons.
+        // Snapshot-reconcile holdings are non-committable as
+        // printed: the repository consumes them into an
+        // unexplained-remainder opening lot first. Mapping one
+        // directly would import the full opening balance on
+        // top of the transactions that already explain it.
+        if (holding.rawFields["snapshotReconcile"] == "true" ||
+            holding.rawFields["holdingKind"] == "snapshot-reconcile" ||
+            holding.rawFields["committable"] == "false"
+        ) {
+            return MappingResult.NeedsReview(
+                transaction = ParsedTransaction(
+                    source = holding.source,
+                    sourceRow = holding.sourceRow,
+                    instrument = holding.instrument,
+                    quantity = holding.quantity,
+                    accountMasked = holding.accountMasked,
+                    panMasked = holding.panMasked,
+                    warnings = holding.warnings,
+                ),
+                reasons = listOf(
+                    "Snapshot-reconcile opening balance is not " +
+                        "committable directly; only the unexplained " +
+                        "remainder becomes an opening lot",
+                ),
+            )
+        }
         val quantity = holding.quantity?.takeIf { it.signum() > 0 }
         if (context == null || quantity == null) {
             return MappingResult.NeedsReview(
@@ -558,7 +683,31 @@ object IngestLedgerMapper {
         }
         val averageCost = holding.averageCost?.takeIf { it.signum() > 0 }
         val identity = holding.instrument.identityKey() ?: "unknown"
-        val quality = DataQuality.of(cost = averageCost, date = null)
+        val costKnown = holding.rawFields["costKnown"] != "false" &&
+            averageCost != null
+        val quality = DataQuality.of(
+            cost = if (costKnown) averageCost else null,
+            date = null,
+        )
+        // Dedup identity includes account/folio identity and
+        // amounts: the same scheme/quantity/date in another AMC,
+        // folio or holder, or at a different cost/value, is a
+        // different holding — identity+date+quantity alone lost
+        // all but the first.
+        fun norm(value: BigDecimal?): String =
+            value?.stripTrailingZeros()?.toPlainString().orEmpty()
+        val dedupKey = listOf(
+            "holding", holding.source.name, identity,
+            context.accountId.toString(),
+            canonicalAmcKey(holding.rawFields["amc"]),
+            holding.rawFields["mfIdentityHash"].orEmpty(),
+            holding.instrument.folioMasked.orEmpty(),
+            holding.rawFields["holderIdentityHash"].orEmpty(),
+            holding.rawFields["holdingKind"].orEmpty(),
+            holding.asOfDate?.toString() ?: "undated",
+            norm(quantity), norm(averageCost),
+            norm(holding.currentValue), norm(holding.price),
+        ).joinToString(":")
         val event = OpeningLot(
             meta = EventMeta(
                 id = eventId,
@@ -567,14 +716,14 @@ object IngestLedgerMapper {
                 personId = context.personId,
                 businessDate = holding.asOfDate,
                 recordedAt = recordedAt,
-                dedupKey = "holding:${holding.source.name}:$identity:" +
-                    "${holding.asOfDate ?: "undated"}:$quantity",
+                dedupKey = dedupKey,
                 occurrenceIndex = occurrenceIndex,
                 source = eventSourceFor(holding.source),
                 quality = quality,
             ),
             quantity = quantity,
-            costPerUnit = averageCost, // null = unknown cost, never 0
+            // costKnown=false: average cost is not a real cost.
+            costPerUnit = if (costKnown) averageCost else null,
             totalCost = null,
             acquiredDate = null, // unknown; snapshot date is not acquisition
         )

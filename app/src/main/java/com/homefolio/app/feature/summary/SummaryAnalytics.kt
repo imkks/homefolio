@@ -45,7 +45,8 @@ data class SummaryAnalytics(
 
 object SummaryAnalyticsBuilder {
 
-    val RANGES: List<String> = listOf("1M", "6M", "1Y", "3Y", "All")
+    /** Web periods (map §3.4): 1M 6M 1Y 5Y FY CY ALL. */
+    val RANGES: List<String> = listOf("1M", "6M", "1Y", "5Y", "FY", "CY", "ALL")
 
     fun build(
         data: PortfolioData,
@@ -53,13 +54,17 @@ object SummaryAnalyticsBuilder {
         range: String,
         asOf: LocalDate,
     ): SummaryAnalytics {
-        val from = windowStart(data, scope, range, asOf)
+        val from = windowStart(data, scope, range, asOf).let {
+            if (!it.isBefore(asOf)) asOf.minusDays(1) else it
+        }
+        val context = data.projectionContext()
         val valuePoints = PortfolioAnalytics.valueSeries(
             events = data.events,
             prices = data.priceHistory,
             scope = scope,
             from = from,
             to = asOf,
+            context = context,
         )
         val twr = PortfolioAnalytics.twr(
             events = data.events,
@@ -67,6 +72,7 @@ object SummaryAnalyticsBuilder {
             scope = scope,
             from = from,
             to = asOf,
+            context = context,
         )
         // Align the benchmark to the window TWR actually measured (its
         // start moves to the first contribution when the portfolio was
@@ -106,7 +112,14 @@ object SummaryAnalyticsBuilder {
         "1M" -> asOf.minusMonths(1)
         "6M" -> asOf.minusMonths(6)
         "1Y" -> asOf.minusYears(1)
-        "3Y" -> asOf.minusYears(3)
+        "5Y" -> asOf.minusYears(5)
+        // Indian financial year starts 1 April.
+        "FY" -> if (asOf.monthValue >= 4) {
+            LocalDate.of(asOf.year, 4, 1)
+        } else {
+            LocalDate.of(asOf.year - 1, 4, 1)
+        }
+        "CY" -> LocalDate.of(asOf.year, 1, 1)
         else -> {
             // All: from the first dated event in scope. Undated opening
             // lots are pre-existing; with no dated events at all, fall
@@ -115,11 +128,12 @@ object SummaryAnalyticsBuilder {
                 .filterIsInstance<com.homefolio.model.Reversal>()
                 .map { it.reversesEventId }
                 .toSet()
+            val context = data.projectionContext()
             val first = data.events
                 .filter {
                     it !is com.homefolio.model.Reversal &&
                         it.id !in reversedIds &&
-                        scope.includes(it.meta.personId)
+                        scope.includes(context.effectivePersonId(it))
                 }
                 .mapNotNull { it.meta.businessDate }
                 .minOrNull()

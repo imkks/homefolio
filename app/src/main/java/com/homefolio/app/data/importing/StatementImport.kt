@@ -3,7 +3,10 @@ package com.homefolio.app.data.importing
 import com.homefolio.app.data.mapper.ImportIdentityResolver
 import com.homefolio.app.data.mapper.MappingContext
 import com.homefolio.app.data.model.PortfolioData
+import com.homefolio.ingest.CasRefusalException
 import com.homefolio.ingest.CasTextParsers
+import com.homefolio.ingest.MutualFundCasParser
+import com.homefolio.ingest.parseCamsCasAtoms
 import com.homefolio.ingest.ColumnMapper
 import com.homefolio.ingest.CsvException
 import com.homefolio.ingest.CsvParser
@@ -27,7 +30,9 @@ import com.homefolio.ingest.WrongPdfPasswordException
 import com.homefolio.ingest.XlsxException
 import com.homefolio.ingest.XlsxImport
 import com.homefolio.ingest.ZipXmlXlsxReader
+import com.homefolio.ingest.canonicalAmcKey
 import com.homefolio.ingest.canonicalDepositoryMask
+import com.homefolio.ingest.firstHolderPanRaw
 import com.homefolio.ingest.maskPansInText
 import com.homefolio.ingest.isPasswordProtectedPdf
 import com.homefolio.model.Account
@@ -35,6 +40,7 @@ import com.homefolio.model.AccountType
 import com.homefolio.model.AssetClass
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.Fee
 import com.homefolio.model.Instrument
 import com.homefolio.model.Interest
@@ -533,6 +539,199 @@ internal fun splitGluedDecimalRun(run: String): String? {
     return winners.singleOrNull()?.joinToString(" ")
 }
 
+/**
+ * MF CAS parser-kind seam: which extraction path a source takes.
+ * CAMS/KFintech go through the casparser port first (positioned
+ * atoms), MFCentral through its heuristic, everything else through
+ * the generic CAS routing. NOTE for the Zerodha fixer: if the
+ * MF-kind change lands, this is the single place to flip it —
+ * parseExtracted and the resolver both key off SourceKind, not
+ * off ad-hoc registrar string checks.
+ */
+internal enum class MfCasParserKind {
+    CAMS_KFIN_CASPARSER_PORT,
+    MFCENTRAL_HEURISTIC,
+    OTHER,
+}
+
+internal fun mfCasParserKind(source: SourceKind): MfCasParserKind =
+    when (source) {
+        SourceKind.CAMS_CAS, SourceKind.KFINTECH_CAS ->
+            MfCasParserKind.CAMS_KFIN_CASPARSER_PORT
+        SourceKind.MFCENTRAL_CAS -> MfCasParserKind.MFCENTRAL_HEURISTIC
+        else -> MfCasParserKind.OTHER
+    }
+
+/**
+ * Alternate-layout score: identity-bearing rows, complete holding
+ * fields, and low skipped/mismatch counts beat raw row count (a
+ * garbled layout can invent rows). MF balance/arithmetic warnings
+ * penalise wherever they sit (result, transaction and holding
+ * warnings — the heuristic puts balance checks on holdings and
+ * amount-vs-NAV on transactions, so counting only result warnings
+ * let a garbled layout with broken arithmetic win). Casparser-port
+ * rows score above heuristic-fallback rows at equal yield.
+ */
+internal fun casParseScore(
+    result: ParseResult,
+    includeParserBonus: Boolean = true,
+): Int {
+    val identified = result.transactions.count {
+        it.instrument.identityKey() != null
+    } + result.holdings.count { it.instrument.identityKey() != null }
+    val withQty = result.holdings.count { it.quantity != null }
+    val withPrice = result.holdings.count { it.price != null }
+    val withValue = result.holdings.count { it.currentValue != null }
+    val withCost = result.holdings.count { it.averageCost != null }
+    val withFolio = result.holdings.count {
+        it.instrument.folioMasked != null
+    }
+    val allWarnings = result.warnings +
+        result.transactions.flatMap { it.warnings } +
+        result.holdings.flatMap { it.warnings }
+    val mismatchPhrases = listOf(
+        "does not match statement balance",
+        "does not match closing unit balance",
+        "does not match the last transaction balance",
+        "balance check failed",
+        "unit-balance discontinuity",
+        "closing unit balance mismatch",
+        "amount does not match units x nav",
+        "valuation does not match closing units x nav",
+        "balance/valuation lines found without a scheme",
+    )
+    val balanceMismatchPenalty = allWarnings.count { warning ->
+        val lower = warning.lowercase()
+        mismatchPhrases.any { it in lower } ||
+            ("add up to" in lower && "statement total is" in lower)
+    } * 4
+    val casparserRows = result.transactions.count {
+        it.rawFields["parserPath"] == "casparser-port"
+    } + result.holdings.count {
+        it.rawFields["parserPath"] == "casparser-port"
+    }
+    val casparserBonus = if (includeParserBonus) {
+        minOf(casparserRows, 10) * 2
+    } else {
+        0
+    }
+    val emitDropped = result.transactions.count {
+        it.rawFields["emitDropped"] == "true"
+    }
+    return identified * 2 + withQty + withPrice + withValue +
+        withCost + withFolio - result.skippedRows * 2 -
+        balanceMismatchPenalty + casparserBonus - emitDropped +
+        result.transactions.size + result.holdings.size
+}
+
+
+/**
+ * Depository markers veto the CAMS/KFintech port gate: a
+ * CDSL/NSDL statement that mentions CAMS (MF folios serviced
+ * by CAMS) is a depository CAS, never a casparser-port MF
+ * CAS. Full issuer names / depository layout in the head or
+ * preserved evidence decide.
+ */
+internal fun depositoryVetoForPort(
+    text: String,
+    sourceEvidence: String = "",
+): Boolean {
+    val head = text.lines().take(30).joinToString("\n").uppercase()
+    val evidence = sourceEvidence.uppercase()
+    val upper = text.uppercase()
+    if ("CENTRAL DEPOSITORY SERVICES" in head ||
+        "CENTRAL DEPOSITORY SERVICES" in evidence ||
+        "NATIONAL SECURITIES DEPOSITORY" in head ||
+        "NATIONAL SECURITIES DEPOSITORY" in evidence ||
+        "NSDL CONSOLIDATED ACCOUNT STATEMENT" in head ||
+        "NSDLCASWS" in upper || "CDSLCASWS" in upper
+    ) {
+        return true
+    }
+    val depositoryLayout =
+        "HOLDING STATEMENT AS ON" in upper ||
+            "MUTUAL FUND UNITS HELD AS ON" in upper ||
+            Regex(
+                """(?m)^\s*(CDSL|NSDL)\s+DEMAT\s+ACCOUNT\b[^\n]*DP\s*ID\s*:""",
+            ).containsMatchIn(upper) ||
+            Regex("""DP\s*NAME\s*:[^\n]*(BO\s*ID|DP\s*ID)\s*:""")
+                .containsMatchIn(upper)
+    return depositoryLayout &&
+        ("CDSL" in head || "NSDL" in head)
+}
+
+/** Port result suspicion: skipped schemes / discontinuities. */
+internal fun casPortSuspect(result: ParseResult): Boolean {
+    val warnings = result.warnings +
+        result.transactions.flatMap { it.warnings } +
+        result.holdings.flatMap { it.warnings }
+    val suspectPhrases = listOf(
+        "skipped", "discarded", "unparseable scheme",
+        "does not match", "balance check failed",
+        "discontinuity", "mismatch",
+    )
+    if (warnings.any { warning ->
+            val lower = warning.lowercase()
+            suspectPhrases.any { it in lower }
+        }
+    ) {
+        return true
+    }
+    // Balance discontinuity from the port's own figures:
+    // computed balance vs printed closing units.
+    return result.holdings.any { holding ->
+        val computed = holding.rawFields["computedBalance"]
+            ?.toBigDecimalOrNull()
+        val closing = holding.rawFields["closingUnits"]
+            ?.toBigDecimalOrNull()
+        computed != null && closing != null &&
+            computed.subtract(closing).abs() >
+            java.math.BigDecimal("0.005")
+    }
+}
+
+/**
+ * Port vs heuristic: compare yield and warnings before
+ * returning the port result. The heuristic is retried when
+ * the port skipped schemes, shows balance discontinuities,
+ * or yields materially less than the heuristic (partial
+ * yield); it wins only on a better unbonused score, so a
+ * clean port result is never displaced by heuristic noise.
+ */
+internal fun chooseCasParseResult(
+    ported: ParseResult,
+    heuristic: ParseResult,
+): ParseResult {
+    if (heuristic.source != ported.source) return ported
+    val portRows = ported.transactions.size + ported.holdings.size
+    val heuristicRows =
+        heuristic.transactions.size + heuristic.holdings.size
+    val partialYield = heuristic.transactions.size >
+        ported.transactions.size ||
+        heuristic.holdings.count {
+            it.rawFields["holdingKind"] == "closing" ||
+                it.rawFields["holdingKind"] == "summary-opening"
+        } > ported.holdings.count {
+            it.rawFields["holdingKind"] == "closing" ||
+                it.rawFields["holdingKind"] == "summary-opening"
+        }
+    if (!casPortSuspect(ported) && !partialYield) return ported
+    val portScore = casParseScore(ported, includeParserBonus = false)
+    val heuristicScore =
+        casParseScore(heuristic, includeParserBonus = false)
+    return if (heuristicRows > 0 && heuristicScore > portScore) {
+        heuristic.copy(
+            warnings = listOf(
+                "The primary CAS reading skipped or misread part " +
+                    "of this statement; a second reading was used " +
+                    "instead - verify the rows in review.",
+            ) + heuristic.warnings,
+        )
+    } else {
+        ported
+    }
+}
+
 class StatementParser(private val pdfExtractor: PdfTextExtractor) {
 
     fun isEncryptedPdf(bytes: ByteArray): Boolean = looksEncryptedPdf(bytes)
@@ -846,7 +1045,19 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
             )
         }
         val primary = pdfExtractor.extract(bytes, password)
-        var best = parseExtracted(primary)
+        // preview.py refusal (out-of-range / >300-char field) is
+        // terminal: an alternate layout must not discard it and
+        // import around the offending row. Nothing is added.
+        var best = try {
+            parseExtracted(primary)
+        } catch (e: CasRefusalException) {
+            throw StatementImportException(
+                ImportStage.PARSE,
+                e.message
+                    ?: "This CAS could not be imported. Nothing was added.",
+                e,
+            )
+        }
         var alternateFailed = false
         if (pdfExtractor is AlternatePdfTextExtractor &&
             alternateRetryNeeded(primary, best)
@@ -873,6 +1084,16 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
                 } ?: break
                 val candidate = try {
                     parseExtracted(alternate)
+                } catch (e: CasRefusalException) {
+                    // Terminal too: a refusal in any reading
+                    // refuses the file, never a partial import
+                    // from the other layout.
+                    throw StatementImportException(
+                        ImportStage.PARSE,
+                        e.message ?: "This CAS could not be " +
+                            "imported. Nothing was added.",
+                        e,
+                    )
                 } catch (e: Exception) {
                     alternateFailed = true
                     attempt++
@@ -928,26 +1149,8 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
     private fun ParseResult.rowCount(): Int =
         transactions.size + holdings.size
 
-    /** Alternate-layout score: identity-bearing rows, complete holding
-     * fields (price/value/cost/folio/PAN), and low skipped/mismatch
-     * counts beat raw row count (a garbled layout can invent rows). */
-    private fun parseScore(result: ParseResult): Int {
-        val identified = result.transactions.count {
-            it.instrument.identityKey() != null
-        } + result.holdings.count { it.instrument.identityKey() != null }
-        val withQty = result.holdings.count { it.quantity != null }
-        val withPrice = result.holdings.count { it.price != null }
-        val withValue = result.holdings.count { it.currentValue != null }
-        val withCost = result.holdings.count { it.averageCost != null }
-        val withFolio = result.holdings.count { it.instrument.folioMasked != null }
-        val balanceMismatchPenalty = result.warnings.count {
-            "does not match statement balance" in it ||
-                "add up to" in it && "statement total is" in it
-        } * 3
-        return identified * 2 + withQty + withPrice + withValue +
-            withCost + withFolio - result.skippedRows * 2 -
-            balanceMismatchPenalty + result.rowCount()
-    }
+    private fun parseScore(result: ParseResult): Int =
+        casParseScore(result)
 
     private fun parseExtracted(extracted: ExtractedText): ParseResult {
         // Preserve page boundaries with form-feed (\u000C) so
@@ -956,7 +1159,67 @@ class StatementParser(private val pdfExtractor: PdfTextExtractor) {
         val normalized = extracted.pages.joinToString("\u000C") {
             normalizeExtractedCasText(it)
         }
-        val result = CasTextParsers.parseText(normalized)
+        // CAMS/KFintech: casparser port over positioned atoms is
+        // primary; the heuristic text parser is the labelled
+        // fallback only (parserPath=heuristic-fallback, scored
+        // below the port in casParseScore). MFCentral keeps its
+        // heuristic (Chavanni's own positioned parser, not
+        // casparser). See mfCasParserKind seam. Watermark
+        // evidence preserved from the sorted pass decides the
+        // source; depository markers veto the port gate even
+        // when the statement mentions CAMS.
+        if (extracted.positionedPages.any { it.isNotEmpty() } &&
+            !depositoryVetoForPort(normalized, extracted.sourceEvidence)
+        ) {
+            val hint = MutualFundCasParser.detectSource(
+                normalized, extracted.sourceEvidence,
+            )
+            if (mfCasParserKind(hint) ==
+                MfCasParserKind.CAMS_KFIN_CASPARSER_PORT
+            ) {
+                // Holder PAN only: nominee/co-holder/advisor
+                // PANs are skipped; else unknown.
+                val fallbackPan = firstHolderPanRaw(normalized)
+                val ported = parseCamsCasAtoms(
+                    extracted.positionedPages,
+                    hint,
+                    fallbackPan,
+                )
+                if (ported != null &&
+                    ported.transactions.size + ported.holdings.size > 0
+                ) {
+                    // Compare yield/warnings with the heuristic
+                    // before returning the port result; a port
+                    // that skipped schemes or broke balance
+                    // continuity must not silently win.
+                    val heuristic = try {
+                        CasTextParsers.parseText(
+                            normalized, extracted.sourceEvidence,
+                        )
+                    } catch (e: CasRefusalException) {
+                        // Refusal is terminal when the port is
+                        // suspect; a clean port result is not
+                        // blocked by heuristic garble.
+                        if (casPortSuspect(ported)) throw e
+                        null
+                    } catch (e: Exception) {
+                        if (casPortSuspect(ported)) throw e
+                        null
+                    }
+                    val chosen = if (heuristic != null) {
+                        chooseCasParseResult(ported, heuristic)
+                    } else {
+                        ported
+                    }
+                    return chosen.copy(
+                        warnings = extracted.warnings + chosen.warnings,
+                    )
+                }
+            }
+        }
+        val result = CasTextParsers.parseText(
+            normalized, extracted.sourceEvidence,
+        )
         return result.copy(warnings = extracted.warnings + result.warnings)
     }
 
@@ -1764,6 +2027,15 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                     event.quantity, event.pricePerUnit,
                     event.resolvedProceeds?.amount,
                 )
+                is DividendReinvest -> Quad(
+                    TxType.DIVIDEND_REINVEST,
+                    event.quantity, event.pricePerUnit,
+                    // Lot cost incl. charges, mirroring Buy: the
+                    // cancelled-leg gross recovery subtracts the
+                    // separately-stated charges back out to reach
+                    // the printed dividend amount.
+                    event.resolvedTotalCost?.amount,
+                )
                 is Dividend -> Quad(TxType.DIVIDEND, event.quantityHeld, null, event.amount.amount)
                 is Interest -> Quad(TxType.INTEREST, null, null, event.amount.amount)
                 is Fee -> Quad(TxType.CHARGE, null, null, event.amount.amount)
@@ -1780,40 +2052,63 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                 else -> Quad(null, null, null, null)
             }
             val account = data.accountsById[event.meta.accountId]
+            // Owner PAN of the account when the event itself
+            // carries no person: cross-source matching keys on
+            // the account owner's PAN (oracle a.owner_pan), and
+            // an unknown candidate PAN must not pass it.
             val person = data.peopleById[event.meta.personId]
+                ?: account?.let { data.peopleById[it.personId] }
             val provenance = data.importProvenance[event.id]
+            // Exact source from import provenance when known.
+            // Without it (manual entry, reassigned/restored copy)
+            // transfers still carry a marker source: settlement
+            // must tell a depository delivery (CAS import) from a
+            // manual gift or broker transfer.
+            val sourceKind = provenance?.let {
+                runCatching { SourceKind.valueOf(it.sourceKind) }
+                    .getOrNull()
+            } ?: when {
+                event is TransferIn || event is TransferOut ->
+                    if (event.meta.source ==
+                        com.homefolio.model.EventSource.CAS_IMPORT
+                    ) {
+                        SourceKind.CDSL_CAS
+                    } else {
+                        SourceKind.GENERIC_CSV
+                    }
+                else -> SourceKind.UNKNOWN
+            }
+            // The label suffix is one identity slot: an MF folio
+            // identity hash (CAS) or a broker account hash
+            // (Zerodha/Upstox/Kotak/Kuvera, persisted by
+            // resolveAccount). Provenance decides which; without
+            // it, MF-folio accounts carry the folio hash and
+            // demat/other accounts the account hash.
+            val identitySuffix = account?.label
+                ?.let { ACCOUNT_HASH_SUFFIX.find(it) }
+                ?.groupValues?.get(1)
+            val suffixIsAccountHash = when (sourceKind) {
+                SourceKind.ZERODHA_TRADEBOOK, SourceKind.UPSTOX,
+                SourceKind.KOTAK_NEO, SourceKind.KUVERA -> true
+                SourceKind.CAMS_CAS, SourceKind.KFINTECH_CAS,
+                SourceKind.MFCENTRAL_CAS -> false
+                else -> account?.type != AccountType.MF_FOLIO
+            }
             ExistingTransaction(
                 id = event.id.toString(),
-                // Exact source from import provenance when known.
-                // Without it (manual entry, reassigned/restored copy)
-                // transfers still carry a marker source: settlement
-                // must tell a depository delivery (CAS import) from a
-                // manual gift or broker transfer.
-                source = provenance?.let {
-                    runCatching { SourceKind.valueOf(it.sourceKind) }
-                        .getOrNull()
-                } ?: when {
-                    event is TransferIn || event is TransferOut ->
-                        if (event.meta.source ==
-                            com.homefolio.model.EventSource.CAS_IMPORT
-                        ) {
-                            SourceKind.CDSL_CAS
-                        } else {
-                            SourceKind.GENERIC_CSV
-                        }
-                    else -> SourceKind.UNKNOWN
-                },
+                source = sourceKind,
                 externalId = provenance?.externalId
                     ?.trim()?.ifEmpty { null },
-                instrument = InstrumentRef(
-                    isin = instrument?.isin,
-                    symbol = instrument?.symbol,
-                    name = instrument?.name,
-                    folioMasked = if (account?.type == AccountType.MF_FOLIO) {
+                instrument = restoredInstrumentRef(
+                    instrument = instrument,
+                    folioMasked = if (
+                        account?.type == AccountType.MF_FOLIO
+                    ) {
                         account.identifierMasked
                     } else {
                         null
                     },
+                    sourceKind = sourceKind,
                 ),
                 accountMasked = account?.identifierMasked,
                 panMasked = person?.panMasked,
@@ -1823,6 +2118,27 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
                 price = price,
                 amount = amount,
                 currency = "INR",
+                // Charges inside the resolved amount, so
+                // cancelled-leg matching can recover the gross
+                // amount the statement printed.
+                charges = when (event) {
+                    is Buy -> event.fees?.amount
+                    is DividendReinvest -> event.fees?.amount
+                    is Sell -> event.fees?.amount
+                    else -> null
+                },
+                // Identity hash suffix from the stored account
+                // label: folio hash for cancelled-leg scoping, or
+                // broker account hash so masked-collision
+                // accounts (ABC1234 vs XYZ1234, both XXX1234)
+                // stay distinct in dedup. Prefix agreement with
+                // the parser's full hash is Pipeline's
+                // identityHashesAgree.
+                openingOnly = event is OpeningLot,
+                mfIdentityHash = identitySuffix
+                    .takeUnless { suffixIsAccountHash },
+                accountHash = identitySuffix
+                    .takeIf { suffixIsAccountHash },
                 fingerprint = event.meta.dedupKey
                     ?.removePrefix("ingest:")
                     // A reassigned copy keeps the original fingerprint
@@ -1834,12 +2150,94 @@ fun existingTransactions(data: PortfolioData): List<ExistingTransaction> {
         }
 }
 
+/**
+ * Stored instrument -> dedup [InstrumentRef], restoring the
+ * parser identity the ledger row itself does not carry.
+ *
+ * Legacy Zerodha Coin rows keyed AMFI:SYMBOL (exchange AMFI, no
+ * explicit inst_key); the parity parser keys the same scheme
+ * NSE:SYMBOL with exchange AMFI and kind mutual_fund/etf. The
+ * deterministic instrument id still records which identity
+ * created the row, so reconstruction restores
+ * instrumentKey/exchange/kind from it: a legacy AMFI:SYMBOL row
+ * and its new NSE:SYMBOL twin then dedup as one instrument
+ * instead of a bare symbol that matches anything. BSE/NSE
+ * equity ids restore their own exchange; an MF-asset Zerodha
+ * row without a deterministic id (manual/restored) restores
+ * the Coin form. Anything else stays bare — never guessed.
+ */
+private fun restoredInstrumentRef(
+    instrument: Instrument?,
+    folioMasked: String?,
+    sourceKind: SourceKind,
+): InstrumentRef {
+    val symbol = instrument?.symbol?.trim()?.uppercase()
+        ?.ifEmpty { null }
+    val base = InstrumentRef(
+        isin = instrument?.isin,
+        symbol = instrument?.symbol,
+        name = instrument?.name,
+        folioMasked = folioMasked,
+    )
+    if (instrument == null || symbol == null) return base
+    fun deterministic(identity: String) =
+        StatementIdentityResolver.deterministicId(
+            "instrument:$identity",
+        )
+    val isMutualFund =
+        instrument.assetClass == AssetClass.MUTUAL_FUND
+    val mfKind = if (isMutualFund) "mutual_fund" else "etf"
+    return when {
+        instrument.id == deterministic("AMFI:$symbol") ->
+            base.copy(
+                kind = mfKind,
+                exchange = "AMFI",
+                instrumentKey = instrument.isin
+                    ?.trim()?.uppercase()?.ifEmpty { null }
+                    ?: "NSE:$symbol",
+            )
+        instrument.id == deterministic("NSE:$symbol") ->
+            if (isMutualFund) {
+                base.copy(
+                    kind = "mutual_fund",
+                    exchange = "AMFI",
+                    instrumentKey = "NSE:$symbol",
+                )
+            } else {
+                base.copy(
+                    kind = "equity",
+                    exchange = "NSE",
+                    instrumentKey = "NSE:$symbol",
+                )
+            }
+        instrument.id == deterministic("BSE:$symbol") ->
+            base.copy(
+                kind = "equity",
+                exchange = "BSE",
+                instrumentKey = "BSE:$symbol",
+            )
+        sourceKind == SourceKind.ZERODHA_TRADEBOOK &&
+            isMutualFund ->
+            base.copy(
+                kind = "mutual_fund",
+                exchange = "AMFI",
+                instrumentKey = instrument.isin
+                    ?.trim()?.uppercase()?.ifEmpty { null }
+                    ?: "NSE:$symbol",
+            )
+        else -> base
+    }
+}
+
 private data class Quad(
     val type: TxType?,
     val quantity: java.math.BigDecimal?,
     val price: java.math.BigDecimal?,
     val amount: java.math.BigDecimal?,
 )
+
+private val ACCOUNT_HASH_SUFFIX =
+    Regex("·([0-9a-f]{8})$")
 
 /** Last four PAN digits from any masked form (XXXXX1234F, ••••••4821). */
 internal fun maskedPanSuffix(masked: String?): String? =
@@ -1883,13 +2281,25 @@ internal fun canonicalMaskedRefKey(ref: String?): String? {
     }
 }
 
-/** Display form of a masked reference: `XXXX` + visible part. */
+/**
+ * Display form of a masked reference: `XXXX` + visible part.
+ * A full (unmasked) reference — e.g. a CAMS folio printed in
+ * full — is masked to its last 4 here: raw account numbers are
+ * never stored (AccountEntity init rejects them, so returning
+ * the raw ref made Room commit throw) and never shown in a label.
+ */
 internal fun canonicalMaskedRefDisplay(ref: String?): String? {
     val key = canonicalMaskedRefKey(ref) ?: return null
-    return if (key.startsWith("masked:")) {
-        "XXXX" + key.removePrefix("masked:")
-    } else {
-        ref?.trim()
+    val full = key.removePrefix("full:")
+    return when {
+        key.startsWith("masked:") ->
+            "XXXX" + key.removePrefix("masked:")
+        // Digit-bearing full ref = a real folio/client number.
+        full.any { it.isDigit() } -> "XXXX" + full.takeLast(4)
+        // No digits = an unidentified-account placeholder label
+        // (ZERODHA-PRIMARY), not a number; it must round-trip
+        // verbatim or dedup/conflict matching loses the account.
+        else -> ref?.trim()
     }
 }
 
@@ -1912,12 +2322,27 @@ class StatementIdentityResolver(
         resolve(
             transaction.panMasked, transaction.accountMasked,
             transaction.instrument, transaction.rawFields["kind"],
+            transaction.rawFields["amc"],
+            transaction.rawFields["mfIdentityHash"],
+            transaction.rawFields["holderIdentityHash"],
+            transaction.rawFields["mfIdentityHashLegacy"],
+            // Full-reference account hash (ABC1234 vs XYZ1234
+            // mask identically); rawFields mirror is the
+            // fallback for rows rebuilt from raw fields.
+            transaction.accountHash
+                ?: transaction.rawFields["account_hash"],
         )
 
     fun resolve(holding: ParsedHolding): MappingContext? =
         resolve(
             holding.panMasked, holding.accountMasked,
             holding.instrument, holding.rawFields["kind"],
+            holding.rawFields["amc"],
+            holding.rawFields["mfIdentityHash"],
+            holding.rawFields["holderIdentityHash"],
+            holding.rawFields["mfIdentityHashLegacy"],
+            holding.rawFields["account_hash"]
+                ?: holding.rawFields["accountHash"],
         )
 
     private fun resolve(
@@ -1925,9 +2350,14 @@ class StatementIdentityResolver(
         accountMasked: String?,
         ref: InstrumentRef,
         kindHint: String? = null,
+        amc: String? = null,
+        mfIdentityHash: String? = null,
+        holderIdentityHash: String? = null,
+        mfIdentityHashLegacy: String? = null,
+        accountHash: String? = null,
     ): MappingContext? {
         if (ref.identityKey() == null) return null
-        val person = resolvePerson(panMasked)
+        val person = resolvePerson(panMasked, holderIdentityHash)
         if (person == null) {
             // Ambiguous holder: review question, not a silent merge.
             val instrument = resolveInstrument(ref, kindHint)
@@ -1939,7 +2369,11 @@ class StatementIdentityResolver(
             )
         }
         val instrument = resolveInstrument(ref, kindHint)
-        val account = resolveAccount(person, accountMasked ?: ref.folioMasked, instrument.assetClass)
+        val account = resolveAccount(
+            person, accountMasked ?: ref.folioMasked,
+            instrument.assetClass, amc, mfIdentityHash,
+            mfIdentityHashLegacy, accountHash,
+        )
         return MappingContext(
             accountId = account.id,
             instrumentId = instrument.id,
@@ -1947,16 +2381,52 @@ class StatementIdentityResolver(
         )
     }
 
+    // Legacy generic accounts (institution = registrar label, no
+    // AMC/folio-hash identity) claimed by one AMC in this session
+    // must not be re-claimed by a second AMC sharing the folio mask.
+    private val legacyAccountClaims = mutableMapOf<UUID, String>()
+
     private var ambiguousHolderReason: String =
         "Holder could not be identified uniquely; assign the person in review"
 
-    private fun resolvePerson(panMasked: String?): Person? {
+    private fun resolvePerson(
+        panMasked: String?,
+        holderIdentityHash: String? = null,
+    ): Person? {
         val suffix = maskedPanSuffix(panMasked)
         val known = data.people + plannedPeople.values
+        // Holder identity hash distinguishes holders who share
+        // masked PAN digits: a planned hash-person wins before
+        // suffix ambiguity is declared, and new holders are
+        // planned under the hash id, never merged by suffix.
+        val hashId = holderIdentityHash?.trim()?.lowercase()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { deterministicId("person:pan-hash:$it") }
+        if (hashId != null) {
+            known.firstOrNull { it.id == hashId }?.let { return it }
+        }
         if (suffix != null) {
             val suffixMatches = known.filter {
                 maskedPanSuffix(it.panMasked) == suffix
             }.distinctBy { it.id }
+            if (hashId != null && suffixMatches.any {
+                    it.id in plannedPeople && it.id != hashId &&
+                        it.id != deterministicId("person:pan:$suffix")
+                }
+            ) {
+                // Another holder with the same PAN digits was
+                // already planned under a different identity
+                // hash: this is a distinct person, not a merge
+                // and not an ambiguity.
+                val person = Person(
+                    id = hashId,
+                    displayName = "Holder ••$suffix",
+                    panMasked = displayMaskedPan(panMasked),
+                    relationship = "Statement holder",
+                )
+                plannedPeople[person.id] = person
+                return person
+            }
             if (suffixMatches.size > 1) {
                 ambiguousHolderReason = "PAN ending $suffix matches " +
                     "${suffixMatches.size} people; assign the holder in review " +
@@ -1976,7 +2446,7 @@ class StatementIdentityResolver(
             known.firstOrNull { it.id == accountPersonIds.firstOrNull() }
                 ?.let { return it }
             val person = Person(
-                id = deterministicId("person:pan:$suffix"),
+                id = hashId ?: deterministicId("person:pan:$suffix"),
                 displayName = "Holder ••$suffix",
                 panMasked = displayMaskedPan(panMasked),
                 relationship = "Statement holder",
@@ -2006,7 +2476,31 @@ class StatementIdentityResolver(
         person: Person,
         maskedRef: String?,
         assetClass: AssetClass,
+        amc: String? = null,
+        mfIdentityHash: String? = null,
+        mfIdentityHashLegacy: String? = null,
+        accountHash: String? = null,
     ): Account {
+        // Account identity is AMC + folio identity hash
+        // (cas_pdf.py:976 account_key("mf_folio", amc, folio_no));
+        // the display identifier stays masked. The same folio
+        // number/mask under two AMCs is two accounts. Broker
+        // rows carry the same idea as accountHash (hash of the
+        // full client id): ABC1234 and XYZ1234 both mask to
+        // XXX1234 but are two accounts. Either hash persists
+        // as the label's ·<8hex> suffix (the mfIdentityHash
+        // pattern) and reads back in existingTransactions;
+        // the folio hash wins the slot when both are present,
+        // as no parser emits both for one row.
+        val amcName = amc?.replace(Regex("\\s+"), " ")?.trim()
+            ?.takeIf { it.isNotEmpty() && it.uppercase() != "UNKNOWN" }
+        val cleanAccountHash = accountHash?.trim()?.lowercase()
+            ?.ifEmpty { null }
+        val identitySuffix = mfIdentityHash?.trim()?.lowercase()
+            ?.ifEmpty { null }?.take(8)
+            ?: cleanAccountHash?.take(8)
+        val legacySuffix = mfIdentityHashLegacy?.take(8)
+        val amcKey = amcName?.let(::canonicalAmcKey)
         val known = data.accounts + plannedAccounts.values
         // X-mask canonicalisation for every source: depository rows
         // emit ••••••<last4>, MF folios XXXXXX<last4>, manual
@@ -2023,10 +2517,88 @@ class StatementIdentityResolver(
             canonicalMaskedRefDisplay(maskedRef)
         }
         if (canonicalKey != null) {
-            known.firstOrNull {
+            // Stored display is always masked (see
+            // canonicalMaskedRefDisplay), so a full incoming ref
+            // also matches its stored masked tail; the hash/AMC
+            // guards below still decide between collisions.
+            val maskedTailKey = canonicalKey
+                .takeIf {
+                    it.startsWith("full:") &&
+                        it.removePrefix("full:").any { c -> c.isDigit() }
+                }
+                ?.let { "masked:" + it.removePrefix("full:").takeLast(4) }
+            val candidates = known.filter {
+                val storedKey = canonicalMaskedRefKey(it.identifierMasked)
                 it.personId == person.id &&
-                    canonicalMaskedRefKey(it.identifierMasked) == canonicalKey
-            }?.let { return it }
+                    (storedKey == canonicalKey || storedKey == maskedTailKey)
+            }
+            if (amcName != null || identitySuffix != null) {
+                // Candidate match requires hash-suffix agreement
+                // when a hash is present: institution (AMC) alone
+                // must never merge a different folio that shares
+                // the mask. Legacy-hash suffix agreement also
+                // matches accounts created before canonical AMC.
+                // AMC spelling variants compare by canonical key.
+                fun hashAgrees(account: Account): Boolean {
+                    if (identitySuffix == null) return true
+                    val labelSuffix = ACCOUNT_HASH_SUFFIX
+                        .find(account.label)?.groupValues?.get(1)
+                    return labelSuffix == identitySuffix ||
+                        (legacySuffix != null &&
+                            labelSuffix == legacySuffix)
+                }
+                candidates.firstOrNull {
+                    hashAgrees(it) &&
+                        ACCOUNT_HASH_SUFFIX.containsMatchIn(it.label)
+                }?.let { return it }
+                // No hash suffix on the candidate: canonical AMC
+                // match only when it is the sole candidate, so
+                // two same-mask folios never merge by AMC alone.
+                if (candidates.size == 1 && amcKey != null &&
+                    canonicalAmcKey(candidates[0].institution) == amcKey &&
+                    !ACCOUNT_HASH_SUFFIX.containsMatchIn(
+                        candidates[0].label,
+                    )
+                ) {
+                    return candidates[0]
+                }
+                // Legacy generic account (registrar-label
+                // institution, no AMC identity): reuse only when
+                // it is the sole candidate and no other AMC has
+                // claimed it in this session. Same for a legacy
+                // broker account created before accountHash was
+                // persisted (source-label institution, no label
+                // suffix): the first identified import claims
+                // it, a second masked-collision account in the
+                // same session plans distinct instead of merging.
+                val genericLabels = setOf(
+                    "CAMS", "KFintech", "MFCentral", "NSDL", "CDSL",
+                )
+                val legacy = candidates.filter {
+                    it.institution == null ||
+                        it.institution in genericLabels ||
+                        (cleanAccountHash != null &&
+                            it.institution == sourceLabel(source) &&
+                            !ACCOUNT_HASH_SUFFIX
+                                .containsMatchIn(it.label))
+                }
+                if (legacy.size == 1 && candidates.size == 1) {
+                    // Claim by identity, not AMC alone: a second
+                    // folio/account under the same AMC sharing
+                    // the mask must not re-claim the legacy row.
+                    val claimKey = identitySuffix
+                        ?: amcKey.orEmpty()
+                    val claimedBy = legacyAccountClaims[legacy[0].id]
+                    if (claimedBy == null || claimedBy == claimKey) {
+                        legacyAccountClaims[legacy[0].id] = claimKey
+                        return legacy[0]
+                    }
+                }
+                // Otherwise fall through and plan a distinct
+                // AMC-scoped account instead of merging masks.
+            } else {
+                candidates.firstOrNull()?.let { return it }
+            }
         }
         val type = when (source) {
             SourceKind.CAMS_CAS, SourceKind.KFINTECH_CAS,
@@ -2050,18 +2622,29 @@ class StatementIdentityResolver(
             }
         }
         val label = buildString {
-            append(sourceLabel(source))
+            append(amcName ?: sourceLabel(source))
             if (canonicalRef != null) append(" ").append(canonicalRef)
+            if (identitySuffix != null) {
+                append(" ·").append(identitySuffix)
+            }
         }
-        known.firstOrNull { it.personId == person.id && it.label == label }?.let { return it }
+        known.firstOrNull {
+            it.personId == person.id && it.label == label
+        }?.let { return it }
         val account = Account(
             id = deterministicId(
-                "account:${person.id}:$type:${canonicalKey ?: label}",
+                "account:${person.id}:$type:" +
+                    (mfIdentityHash?.let { "mf:$it" }
+                        ?: cleanAccountHash?.let { "acct:$it" }
+                        ?: amcKey?.let {
+                            "amc:$it:${canonicalKey ?: label}"
+                        }
+                        ?: (canonicalKey ?: label)),
             ),
             personId = person.id,
             type = type,
             label = label,
-            institution = sourceLabel(source),
+            institution = amcName ?: sourceLabel(source),
             identifierMasked = canonicalRef,
         )
         plannedAccounts[account.id] = account
@@ -2080,6 +2663,29 @@ class StatementIdentityResolver(
         fun isinCompatible(knownIsin: String?): Boolean =
             refIsin == null || knownIsin.isNullOrBlank() ||
                 knownIsin.trim().uppercase() == refIsin
+        // Legacy AMFI:SYMBOL alias: Coin MF rows once keyed
+        // AMFI:SYMBOL, the parity parser keys NSE:SYMBOL with
+        // exchange AMFI. A mutual-fund/etf ref matches the
+        // stored instrument under either deterministic
+        // identity before the generic symbol match, so an
+        // equity twin sharing the symbol cannot win and the
+        // scheme never splits into two instruments. Equity
+        // refs do not cross-match the AMFI identity.
+        val aliasSymbol = ref.symbol?.trim()?.uppercase()
+            ?.ifEmpty { null }
+        val isMfRef = kindHint == "mutual_fund" ||
+            kindHint == "etf" ||
+            ref.exchange?.trim()?.uppercase() == "AMFI" ||
+            ref.identityKey()?.startsWith("AMFI:") == true
+        if (aliasSymbol != null && isMfRef) {
+            known.firstOrNull {
+                (it.id == deterministicId(
+                    "instrument:AMFI:$aliasSymbol",
+                ) || it.id == deterministicId(
+                    "instrument:NSE:$aliasSymbol",
+                )) && isinCompatible(it.isin)
+            }?.let { return it }
+        }
         ref.symbol?.trim()?.uppercase()?.let { symbol ->
             known.firstOrNull {
                 it.symbol?.uppercase() == symbol && isinCompatible(it.isin)
@@ -2117,8 +2723,19 @@ class StatementIdentityResolver(
             source in EQUITY_SOURCES -> AssetClass.EQUITY
             else -> AssetClass.OTHER
         }
+        // A legacy-form AMFI:SYMBOL ref plans under the new
+        // NSE:SYMBOL identity, so the next parity-parser row
+        // resolves to this same instrument.
+        val plannedIdentity = if (
+            aliasSymbol != null && isMfRef &&
+            ref.identityKey() == "AMFI:$aliasSymbol"
+        ) {
+            "NSE:$aliasSymbol"
+        } else {
+            ref.identityKey()
+        }
         val instrument = Instrument(
-            id = deterministicId("instrument:${ref.identityKey()}"),
+            id = deterministicId("instrument:$plannedIdentity"),
             assetClass = assetClass,
             name = displayName,
             isin = isinUpper,

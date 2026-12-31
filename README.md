@@ -2,8 +2,8 @@
 
 Private family portfolio ledger for India. Native Kotlin + Jetpack Compose, offline-first,
 no account, no server, no analytics. Public price feeds only (AMFI/NSE/mfapi), with consent
-and a "what left this phone" request log. Backup is coming later; until then data lives
-only on the phone (`allowBackup=false`).
+and a "what left this phone" request log. Data lives only on the phone (`allowBackup=false`);
+the way out is the app's own encrypted backup export/restore (replace or merge).
 
 Design: Midnight Champagne (ink-navy #0B1020, champagne gold #C9A86A, ivory #F4EFE6, no green).
 

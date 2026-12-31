@@ -10,8 +10,8 @@ android {
         applicationId = "com.homefolio.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.4.6"
+        versionCode = 30
+        versionName = "0.7.0"
     }
     // Stable debug signing: the VM's default /root/.android/debug.keystore is
     // regenerated on restart, which changes the APK signature and blocks
@@ -55,6 +55,10 @@ dependencies {
     // crashes in FragmentActivity.checkForValidRequestCode.
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.room.runtime); implementation(libs.androidx.room.ktx)
+    // Pure-Java zstd streaming for bulk archives (no native .so; see
+    // gradle/libs.versions.toml for the zstd-jni evaluation).
+    implementation(libs.aircompressor)
     testImplementation(libs.junit.jupiter); testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation(libs.sqlite.jdbc)
 }
 tasks.withType<Test> { useJUnitPlatform() }
