@@ -51,14 +51,22 @@ class LiveFormatTest {
     }
 
     @Test
-    fun `amfi grouped nav and amc name with parentheses`() {
+    fun `amfi grouped nav dropped per oracle and amc name with parentheses`() {
+        // Chavanni parse_nav_all routes NAV through parse_event_decimal,
+        // which rejects commas: a grouped NAV row is dropped, not
+        // ungrouped (differential amfi_8field pins this). The AMC name
+        // with parentheses is still a fund house, not a heading.
         val text = """
             Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date
             Open Ended Schemes(Debt Scheme - Liquid Fund)
             Synthetic (India) Mutual Fund
             119551;INF200K01RQ2;-;Synthetic Liquid Fund;Direct Plan;Growth;1,376.4321;24-Dec-2026
+            119552;INF200K01RR0;-;Synthetic Liquid Fund;Direct Plan;Growth;1376.4321;24-Dec-2026
         """.trimIndent()
-        val row = AmfiNavParser.parse(text).items.single()
+        val result = AmfiNavParser.parse(text)
+        assertEquals(1, result.skippedLines)
+        val row = result.items.single()
+        assertEquals("119552", row.schemeCode)
         assertEquals(BigDecimal("1376.4321"), row.nav)
         assertEquals("Synthetic (India) Mutual Fund", row.fundHouse)
         assertTrue(row.category!!.contains("Liquid"))

@@ -86,14 +86,41 @@ class ParsersTest {
     }
 
     @Test
-    fun `nse full bhavdata layout`() {
+    fun `nse full bhavdata layout yields no rows per oracle`() {
+        // The bhavdata layout has no ISIN column; Chavanni
+        // parse_bhavcopy_csv drops every such row (missing ISIN reads
+        // as empty), it does not price by symbol. No app caller
+        // fetches this file.
         val csv = """
             SYMBOL,SERIES,DATE1,PREV_CLOSE,OPEN_PRICE,HIGH_PRICE,LOW_PRICE,LAST_PRICE,CLOSE_PRICE,AVG_PRICE,TTL_TRD_QNTY,TURNOVER_LACS,NO_OF_TRADES,DELIV_QTY,DELIV_PER
             RELIANCE, EQ, 24-Dec-2026, 2895.00, 2900.00, 2950.50, 2880.00, 2941.00, 2940.25, 2920.00, 1234567, 362000.00, 45678, 500000, 40.50
         """.trimIndent()
-        val row = NseBhavcopyParser.parseCsv(csv).items.single()
-        assertEquals("EQ", row.series)
-        assertEquals(BigDecimal("2940.25"), row.close)
+        val result = NseBhavcopyParser.parseCsv(csv)
+        assertEquals(0, result.items.size)
+        assertEquals(1, result.skippedLines)
+    }
+
+    @Test
+    fun `nse negative prev close drops row and short row keeps null prev`() {
+        // parse_event_decimal rejects negatives, so a negative
+        // prev_close drops the whole row (only blank/zero prev_close
+        // is nulled). A row short of the prev_close column reads it
+        // as empty (DictReader), so it is kept with null prev_close.
+        val csv = """
+            TradDt,TckrSymb,SctySrs,ClsPric,PrvsClsgPric,ISIN
+            2026-12-24,NEGP,EQ,200.00,-5.00,INENEGP01011
+            2026-12-24,SHRT,EQ,200.00
+        """.trimIndent()
+        // SHRT has no ISIN either (short row), so use a header where
+        // prev_close is the trailing column for the kept row.
+        val csv2 = """
+            TradDt,TckrSymb,SctySrs,ClsPric,ISIN,PrvsClsgPric
+            2026-12-24,SHRT,EQ,200.00,INESHRT01011
+        """.trimIndent()
+        assertEquals(0, NseBhavcopyParser.parseCsv(csv).items.size)
+        val row = NseBhavcopyParser.parseCsv(csv2).items.single()
+        assertEquals("SHRT", row.symbol)
+        assertNull(row.prevClose)
     }
 
     @Test

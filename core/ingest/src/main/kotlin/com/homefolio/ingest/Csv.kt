@@ -89,49 +89,170 @@ internal fun decodeMarkedUtf8(bytes: ByteArray): String? {
 }
 
 /**
- * Chavanni csv_guard.py `decode_statement_text`: a UTF-8-marked
- * file is only ever read as UTF-8 (damaged bytes refused by
- * [decodeMarkedUtf8]); UTF-16 BOMs decode strictly; anything else
- * is strict UTF-8 with a Windows-1252 fallback, never replacement
- * characters garbling names. (UTF-16 without a BOM is not sniffed
- * here: the DPC9/CDSL-CSV routing that calls this already matched
- * ASCII record markers, which NUL-interleaved text cannot.)
+ * Chavanni csv_guard.py `_utf16_without_bom_encoding`: UTF-16LE/BE
+ * when the probe has a meaningful NUL-byte share in one parity lane
+ * (dominant lane at least 2 and at least a quarter of the probe),
+ * so a single stray NUL in a UTF-8 file is not misread as UTF-16.
  */
-internal fun decodeStatementText(bytes: ByteArray, label: String): String {
-    decodeMarkedUtf8(bytes)?.let { return it }
-    val utf16 = when {
-        bytes.size >= 2 &&
-            (bytes[0].toInt() and 0xFF) == 0xFF &&
-            (bytes[1].toInt() and 0xFF) == 0xFE -> StandardCharsets.UTF_16LE
-        bytes.size >= 2 &&
-            (bytes[0].toInt() and 0xFF) == 0xFE &&
-            (bytes[1].toInt() and 0xFF) == 0xFF -> StandardCharsets.UTF_16BE
-        else -> null
-    }
-    if (utf16 != null) {
-        val decoder = utf16.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        return try {
-            decoder.decode(
-                ByteBuffer.wrap(bytes, 2, bytes.size - 2),
-            ).toString()
-        } catch (e: java.nio.charset.CharacterCodingException) {
-            throw CsvException(
-                "$label is not valid UTF-16 text. Save the file " +
-                    "as UTF-8 and try again.",
-            )
+private fun utf16WithoutBomEncoding(probe: ByteArray): Charset? {
+    if (probe.isEmpty() || probe.none { it.toInt() == 0 }) return null
+    var even = 0
+    var odd = 0
+    for ((index, byte) in probe.withIndex()) {
+        if (byte.toInt() == 0) {
+            if (index % 2 == 0) even++ else odd++
         }
     }
-    val strictUtf8 = StandardCharsets.UTF_8.newDecoder()
+    val dominant = maxOf(even, odd)
+    if (dominant < 2 || dominant * 4 < probe.size) return null
+    return if (odd >= even) {
+        StandardCharsets.UTF_16LE
+    } else {
+        StandardCharsets.UTF_16BE
+    }
+}
+
+private fun decodeStrictOrNull(
+    bytes: ByteArray,
+    charset: Charset,
+): String? {
+    val decoder = charset.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
         .onUnmappableCharacter(CodingErrorAction.REPORT)
     return try {
-        strictUtf8.decode(ByteBuffer.wrap(bytes)).toString()
-            .removePrefix("\uFEFF")
+        decoder.decode(ByteBuffer.wrap(bytes)).toString()
     } catch (e: java.nio.charset.CharacterCodingException) {
-        String(bytes, Charset.forName("windows-1252"))
+        null
     }
+}
+
+/**
+ * Chavanni csv_guard.py `decode_statement_text`: a UTF-8-marked
+ * file is only ever read as UTF-8 (damaged bytes refused by
+ * [decodeMarkedUtf8]); UTF-16 (BOM, or NUL-byte parity without one
+ * - checked before UTF-8 because ASCII UTF-16 without a BOM is
+ * legal NUL-interleaved UTF-8) decodes strictly; anything else is
+ * strict UTF-8 with a Windows-1252 fallback, never replacement
+ * characters garbling names.
+ */
+internal fun decodeStatementText(bytes: ByteArray, label: String): String {
+    val text = decodeMarkedUtf8(bytes) ?: run {
+        val bomCharset = when {
+            bytes.size >= 2 &&
+                (bytes[0].toInt() and 0xFF) == 0xFF &&
+                (bytes[1].toInt() and 0xFF) == 0xFE ->
+                StandardCharsets.UTF_16LE
+            bytes.size >= 2 &&
+                (bytes[0].toInt() and 0xFF) == 0xFE &&
+                (bytes[1].toInt() and 0xFF) == 0xFF ->
+                StandardCharsets.UTF_16BE
+            else -> null
+        }
+        if (bomCharset != null) {
+            decodeStrictOrNull(
+                bytes.copyOfRange(2, bytes.size), bomCharset,
+            ) ?: throw CsvException(
+                "$label is not valid UTF-16 text. Save the file " +
+                    "as UTF-8 and try again.",
+            )
+        } else {
+            val utf16 = utf16WithoutBomEncoding(
+                bytes.copyOfRange(0, minOf(bytes.size, 400)),
+            )
+            if (utf16 != null) {
+                if (bytes.size % 2 != 0) {
+                    throw CsvException(
+                        "$label looks like truncated UTF-16 text. " +
+                            "Save the file as UTF-8 and try again.",
+                    )
+                }
+                decodeStrictOrNull(bytes, utf16) ?: throw CsvException(
+                    "$label is not valid UTF-16 text. Save the file " +
+                        "as UTF-8 and try again.",
+                )
+            } else {
+                decodeStrictOrNull(bytes, StandardCharsets.UTF_8)
+                    ?.removePrefix("\uFEFF")
+                    ?: decodeStrictOrNull(
+                        bytes, Charset.forName("windows-1252"),
+                    )
+                    ?: throw CsvException(
+                        "$label is not valid UTF-8, UTF-16, or " +
+                            "Windows-1252 text. Save the file as " +
+                            "UTF-8 and try again.",
+                    )
+            }
+        }
+    }
+    // csv_guard.py: a CR-only file's breaks become LF.
+    return if ("\n" in text) text else text.replace('\r', '\n')
+}
+
+/**
+ * Chavanni csv_guard.py `decode_head_text`: best-effort prefix
+ * decode for format detection across UTF-16 (BOM or NUL parity),
+ * UTF-8 and Windows-1252. Detection only, so a corrupt byte near
+ * the top falls back to replacement characters: the file is still
+ * claimed by its parser and refused clearly by the strict decode.
+ */
+internal fun decodeHeadText(
+    bytes: ByteArray,
+    maxBytes: Int = 32768,
+): String {
+    val chunk = bytes.copyOfRange(0, minOf(bytes.size, maxBytes))
+    val text = when {
+        chunk.size >= 3 &&
+            (chunk[0].toInt() and 0xFF) == 0xEF &&
+            (chunk[1].toInt() and 0xFF) == 0xBB &&
+            (chunk[2].toInt() and 0xFF) == 0xBF ->
+            // Windows-1252 would turn the mark into letters in
+            // front of the first heading.
+            String(chunk, StandardCharsets.UTF_8).removePrefix("\uFEFF")
+        chunk.size >= 2 &&
+            ((chunk[0].toInt() and 0xFF) == 0xFF &&
+                (chunk[1].toInt() and 0xFF) == 0xFE ||
+                (chunk[0].toInt() and 0xFF) == 0xFE &&
+                (chunk[1].toInt() and 0xFF) == 0xFF) ->
+            String(
+                chunk.copyOfRange(0, chunk.size - chunk.size % 2),
+                StandardCharsets.UTF_16,
+            )
+        else -> {
+            val utf16 = utf16WithoutBomEncoding(
+                chunk.copyOfRange(0, minOf(chunk.size, 400)),
+            )
+            if (utf16 != null) {
+                String(
+                    chunk.copyOfRange(0, chunk.size - chunk.size % 2),
+                    utf16,
+                )
+            } else {
+                // A multi-byte UTF-8 character cut by the head
+                // limit is trimmed (up to 3 bytes), not misread
+                // as Windows-1252.
+                val maxTrim = if (bytes.size > maxBytes) {
+                    minOf(3, maxOf(0, chunk.size - 1))
+                } else {
+                    0
+                }
+                var decoded: String? = null
+                for (trim in 0..maxTrim) {
+                    decoded = decodeStrictOrNull(
+                        chunk.copyOfRange(0, chunk.size - trim),
+                        StandardCharsets.UTF_8,
+                    )?.removePrefix("\uFEFF")
+                    if (decoded != null) break
+                }
+                decoded
+                    ?: decodeStrictOrNull(
+                        chunk, Charset.forName("windows-1252"),
+                    )
+                    ?: String(chunk, StandardCharsets.UTF_8)
+                        .removePrefix("\uFEFF")
+            }
+        }
+    }
+    return if ("\n" in text) text else text.replace('\r', '\n')
 }
 
 /** Offset of the first byte that is not valid UTF-8, or -1. */
@@ -172,6 +293,13 @@ data class CsvRow(
     /** 1-based physical line where the record starts. */
     val lineNumber: Int,
     val fields: List<String>,
+    /**
+     * Cells the record actually carried, before [CsvParser] padded a
+     * short row to the modal width. Width validation (Chavanni
+     * csv_guard `validate_csv_rows`) must see the original count:
+     * padding first would hide a short merged row entirely.
+     */
+    val rawFieldCount: Int = fields.size,
 )
 
 data class CsvDocument(
@@ -228,10 +356,24 @@ object CsvParser {
         val expected = rows.filter { row -> row.fields.any { it.isNotBlank() } }
             .groupingBy { it.fields.size }.eachCount()
             .entries.maxWithOrNull(compareBy({ it.value }, { it.key }))?.key
+        // Rows above the first modal-width row are preamble/title
+        // lines (e.g. Zerodha "Tradebook for AB1234" above the
+        // header): the tabular layer already warns "Skipped
+        // preamble line", so a width warning here would double-
+        // report a line that is not a data row at all. Pad them
+        // silently; ragged rows at/after the header still warn.
+        val firstModalIndex = if (expected == null) {
+            -1
+        } else {
+            rows.indexOfFirst { row ->
+                row.fields.size == expected &&
+                    row.fields.any { it.isNotBlank() }
+            }
+        }
         val normalised = if (expected == null) {
             rows
         } else {
-            rows.map { row ->
+            rows.mapIndexed { index, row ->
                 when {
                     row.fields.size == expected -> row
                     row.fields.all { it.isBlank() } -> row
@@ -239,15 +381,19 @@ object CsvParser {
                         "Line ${row.lineNumber}: expected $expected columns, found ${row.fields.size}",
                     )
                     row.fields.size < expected -> {
-                        warnings += "Line ${row.lineNumber}: ${row.fields.size} columns, " +
-                            "expected $expected; missing cells treated as unknown"
+                        if (index > firstModalIndex) {
+                            warnings += "Line ${row.lineNumber}: ${row.fields.size} columns, " +
+                                "expected $expected; missing cells treated as unknown"
+                        }
                         row.copy(fields = row.fields + List(expected - row.fields.size) { "" })
                     }
                     else -> {
                         // Extra cells usually mean an unquoted comma in a name.
                         // Keep them (parsers read by header index) but warn.
-                        warnings += "Line ${row.lineNumber}: ${row.fields.size} columns, " +
-                            "expected $expected; extra cells kept"
+                        if (index > firstModalIndex) {
+                            warnings += "Line ${row.lineNumber}: ${row.fields.size} columns, " +
+                                "expected $expected; extra cells kept"
+                        }
                         row
                     }
                 }
@@ -503,5 +649,128 @@ object CsvParser {
         if (inQuotes) throw CsvException("Line $recordStartLine: unterminated quoted field")
         if (field.isNotEmpty() || fields.isNotEmpty() || quotedField) endRecord()
         return rows
+    }
+}
+
+/** csv_guard.py:17-19 `CSV_FIX_HELP`. */
+internal const val CSV_FIX_HELP: String =
+    "Open the file in Excel or LibreOffice, check that line, and save it as CSV or XLSX."
+
+private val CSV_GUARD_DATE_TOKENS = setOf("date", "time", "timestamp", "datetime", "day")
+private val CSV_GUARD_NUMBER_TOKENS = setOf(
+    "qty", "quantity", "units", "unit", "shares", "share", "price", "rate", "nav",
+    "amount", "value", "total", "fees", "fee", "brokerage", "commission", "charges",
+    "charge", "stt", "gst", "stamp", "sebi", "dp", "cgst", "sgst", "igst", "cess",
+    "id", "no", "number", "ref", "reference", "code",
+)
+private val CSV_GUARD_DATE_RE = Regex(
+    """^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:$|[T ])|""" +
+        """\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$|""" +
+        """\d{1,2}[- /][A-Za-z]{3,9}[- /]\d{2,4}$|""" +
+        """[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}$)""",
+)
+private val CSV_GUARD_PAN_RE = Regex("""^[A-Z]{5}[0-9]{4}[A-Z]$""")
+private val CSV_GUARD_ISIN_RE = Regex("""^[A-Z]{2}[A-Z0-9]{9}[0-9]$""")
+
+/** csv_guard.py:336-343 `_heading_kind`: "date", "number" or null. */
+private fun csvGuardHeadingKind(heading: String): String? {
+    val tokens = unicodeWords(heading).toSet()
+    return when {
+        tokens.any { it in CSV_GUARD_DATE_TOKENS } -> "date"
+        tokens.any { it in CSV_GUARD_NUMBER_TOKENS } -> "number"
+        else -> null
+    }
+}
+
+private fun csvGuardLooksLikeNumber(text: String): Boolean {
+    val cleaned = text.replace(",", "").trim()
+    if (cleaned.isEmpty()) return false
+    return try {
+        java.math.BigDecimal(cleaned.replace("_", ""))
+        true
+    } catch (e: NumberFormatException) {
+        false
+    }
+}
+
+/**
+ * csv_guard.py:384-419 `_short_row_looks_like_merged_data`: a short
+ * row is damaged only if a cell holds a whole row or several data
+ * fields (a quoted cell swallowing the delimiters). A short footer
+ * note is not.
+ */
+private fun csvGuardShortRowLooksMerged(
+    texts: List<String>,
+    headingCells: List<String>,
+    delimiter: Char,
+): Boolean {
+    if (texts.none { delimiter in it || '\n' in it || '\r' in it }) return false
+    val parts = mutableListOf<String>()
+    for (cell in texts) {
+        val normalized = cell.replace("\r\n", "\n").replace('\r', '\n')
+        for (line in normalized.split('\n')) {
+            parts += line.split(delimiter)
+        }
+    }
+    val stripped = parts.map { it.trim() }
+    if (stripped.any {
+            it.isNotEmpty() &&
+                (CSV_GUARD_ISIN_RE.matches(it) || CSV_GUARD_PAN_RE.matches(it))
+        }
+    ) {
+        return true
+    }
+    if (stripped.size != headingCells.size) return false
+    val kinds = headingCells.map(::csvGuardHeadingKind)
+    val hasDate = stripped.indices.any { idx ->
+        stripped[idx].isNotEmpty() && kinds[idx] == "date" &&
+            CSV_GUARD_DATE_RE.containsMatchIn(stripped[idx])
+    }
+    val hasNumber = stripped.indices.any { idx ->
+        stripped[idx].isNotEmpty() && kinds[idx] == "number" &&
+            csvGuardLooksLikeNumber(stripped[idx])
+    }
+    if (hasDate && hasNumber) return true
+    return stripped.any {
+        it.isNotEmpty() && CSV_GUARD_DATE_RE.containsMatchIn(it)
+    } && hasNumber
+}
+
+/**
+ * csv_guard.py:531-626 `validate_csv_rows`, the row-width subset:
+ * a data row with filled cells beyond the heading width (an
+ * unquoted grouping comma shifting every later column is the
+ * classic cause) refuses the file, and so does a short row whose
+ * cells hold a merged whole row. Extra *blank* cells and short
+ * footer notes pass, as in Chavanni. Heading-quote / multiline
+ * heading checks are not ported here (Homefolio's tokenizer
+ * already refuses stray quotes outright).
+ */
+internal fun validateCsvRowWidths(
+    headingCells: List<String>,
+    rows: List<CsvRow>,
+    label: String,
+    delimiter: Char = ',',
+) {
+    val width = headingCells.size
+    if (width == 0) return
+    for (row in rows) {
+        val texts = row.fields
+        if (texts.drop(width).any { it.isNotBlank() }) {
+            throw CsvException(
+                "$label line ${row.lineNumber}: this row has more filled " +
+                    "cells than the heading row. $CSV_FIX_HELP",
+            )
+        }
+        if (row.rawFieldCount < width &&
+            csvGuardShortRowLooksMerged(
+                texts.take(row.rawFieldCount), headingCells, delimiter,
+            )
+        ) {
+            throw CsvException(
+                "$label line ${row.lineNumber}: this row has fewer cells " +
+                    "than the heading row. $CSV_FIX_HELP",
+            )
+        }
     }
 }

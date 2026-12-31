@@ -88,6 +88,39 @@ unknown-scheme behaviour; NSE holiday behaviour and redistribution terms;
 Yahoo ToS suitability and 429 behaviour (keep fallback-only, off by
 default, identifying UA, 429 = hard stop). See `docs/feeds-verification.md`.
 
+## Known divergences from the Chavanni oracle (@82c60bf)
+
+Deliberate, pinned by tests (`PricesCritiqueFixTest`) — not silent
+drift, and not to be "fixed" towards the oracle without a decision:
+
+- **BSE empty ISIN: row dropped, oracle crashes.** A BSE row whose
+  ISIN is empty, whitespace-only or missing (short row) is skipped
+  and counted. The oracle crashes the whole parse on it
+  (`clean_isin("")` → `None`, `valid_isin_format(None)` raises
+  `TypeError`); replicating that would lose every other row's price
+  to one blank ISIN. Fixture:
+  `src/test/resources/differential/prices/bse_empty_isin_known_divergence.input.csv`
+  (deliberately not a manifest case — the oracle produces no rows).
+- **NSE zip cap 32 MiB, oracle 150 MiB.** `MAX_UNCOMPRESSED_BYTES`
+  stays 32 MiB for phone memory: the decompressed CSV is held as
+  bytes + decoded `String` + record lists, so the oracle's 150 MiB
+  (`MAX_ZIP_UNCOMPRESSED`) is an OOM/zip-bomb risk on device; the
+  live CSV is well under 1 MB. The cap applies to the entry actually
+  opened (first `.csv` name, last duplicate with that name — that
+  part matches the oracle). The oracle's extra pre-check of the
+  first entry's declared `file_size` against 150 MiB is not
+  replicated, so a crafted zip whose first duplicate exceeds
+  150 MiB while its last duplicate is small parses here and raises
+  there.
+
+Everything else in the price parsers aims at exact oracle match,
+including the unglamorous edges: BSE basic ISO week dates
+(`2026W524`), AMFI Python `splitlines()` boundaries (`\f`, `\v`,
+U+2028, U+0085, …), the Python `strip()` whitespace set (incl.
+U+0085/U+00A0) in NSE/BSE fields and the BSE HTML sniff, duplicate
+`.csv` zip entries (last wins), and the Python csv field-size limit
+(a parsed field over 131072 chars fails the whole parse).
+
 ## Layout
 
 - `FeedSource.kt` — source enum + consent/toggle model
@@ -95,5 +128,6 @@ default, identifying UA, 429 = hard stop). See `docs/feeds-verification.md`.
 - `PriceCache.kt` — `PricePoint`, staleness policy, no-regress cache
 - `MiniJson.kt` — dependency-light JSON → `BigDecimal`
 - `Parsers.kt` — AMFI / mfapi / NSE (CSV+zip) / Yahoo parsers
+- `BseBhavcopy.kt` — BSE UDiFF bhavcopy parser + HTML soft-404 sniff
 - `Clients.kt` — `Fetcher`, endpoint builders, consent-gating `FeedGateway`
 - `RateLimit.kt` — spacing + backoff policy model

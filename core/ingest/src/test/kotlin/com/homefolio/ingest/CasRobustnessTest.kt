@@ -239,9 +239,11 @@ class CasRobustnessTest {
             listOf(
                 TxType.PURCHASE, TxType.SWITCH_IN, TxType.SWITCH_OUT,
                 TxType.SWITCH_IN, TxType.REDEMPTION, TxType.DIVIDEND,
-                TxType.PURCHASE, TxType.PURCHASE, TxType.CORPORATE_ACTION,
+                TxType.DIVIDEND_REINVEST, TxType.DIVIDEND_REINVEST,
+                TxType.CORPORATE_ACTION,
                 TxType.TRANSFER_IN, TxType.TRANSFER_OUT, TxType.TRANSFER_OUT,
-                TxType.CHARGE, TxType.TRANSFER_OUT, TxType.TRANSFER_OUT, null,
+                // TDS: type=null review copy, never a CHARGE.
+                null, TxType.TRANSFER_OUT, TxType.TRANSFER_OUT, null,
             ),
             result.transactions.map { it.type },
         )
@@ -406,8 +408,19 @@ class CasRobustnessTest {
             nameOnly.transactions.single().instrument.name,
         )
         assertNull(nameOnly.transactions.single().instrument.isin)
+        // cas_pdf.py:1022-1025: ISIN-less scheme kept by name at
+        // full standing — no low-confidence penalty, no
+        // ISIN-not-found review warning.
+        val nameOnlyClosing = nameOnly.holdings.single {
+            it.rawFields["holdingKind"] == "closing"
+        }
+        assertEquals(0.9, nameOnlyClosing.confidence, 0.001)
         assertTrue(
-            nameOnly.holdings.single { it.rawFields["holdingKind"] == "closing" }.warnings.any { "ISIN not found" in it },
+            nameOnlyClosing.warnings.none { "ISIN not found" in it },
+            nameOnlyClosing.warnings.toString(),
+        )
+        assertEquals(
+            0.9, nameOnly.transactions.single().confidence, 0.001,
         )
 
         val openingFirst = CasTextParsers.parseText(

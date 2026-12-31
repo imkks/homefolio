@@ -1,0 +1,495 @@
+{
+ "cases": {
+  "bc_dividends": {
+   "note": null,
+   "rows": [
+    {
+     "ex_date": "2026-01-15",
+     "purpose": "INTDIV - RS 3 PER SH",
+     "record_date": "2026-01-15",
+     "symbol": "GAMMA"
+    },
+    {
+     "ex_date": "2026-01-24",
+     "purpose": "DIV/SPDV - RS 2 & 1",
+     "record_date": "2026-01-24",
+     "symbol": "IOTA"
+    }
+   ]
+  },
+  "bc_structural": [
+   {
+    "category": "bonus",
+    "ex_date": "2026-01-10",
+    "from_record": false,
+    "purpose": "BONUS 1:1",
+    "record_date": "2026-01-10",
+    "series": "EQ",
+    "symbol": "ACME"
+   },
+   {
+    "category": "bonus",
+    "ex_date": "2026-01-10",
+    "from_record": false,
+    "purpose": "BONUS 1:1",
+    "record_date": "2026-01-10",
+    "series": "BE",
+    "symbol": "ACME"
+   },
+   {
+    "category": "split",
+    "ex_date": "2026-01-12",
+    "from_record": false,
+    "purpose": "FV SPLT FRM RS 10 TO RE 1",
+    "record_date": null,
+    "series": "EQ",
+    "symbol": "BETA"
+   },
+   {
+    "category": "demerger",
+    "ex_date": "2026-01-20",
+    "from_record": true,
+    "purpose": "DEMERGER",
+    "record_date": "2026-01-20",
+    "series": "EQ",
+    "symbol": "DELTA"
+   },
+   {
+    "category": "rights",
+    "ex_date": "2026-01-22",
+    "from_record": false,
+    "purpose": "RIGHTS 1:4/AGM",
+    "record_date": "2026-01-22",
+    "series": "EQ",
+    "symbol": "EPS"
+   },
+   {
+    "category": "split",
+    "ex_date": "2026-01-23",
+    "from_record": false,
+    "purpose": "CNSLDATNRE1 TO RS10",
+    "record_date": "2026-01-23",
+    "series": "EQ",
+    "symbol": "ETA"
+   }
+  ],
+  "benchmark_mfapi": [
+   [
+    [
+     "2026-12-24",
+     "212.1983"
+    ],
+    [
+     "2026-12-22",
+     "210.0000"
+    ]
+   ],
+   "mfapi_nifty50_tri"
+  ],
+  "benchmark_yahoo": [
+   [
+    [
+     "2025-12-24",
+     "25000.13"
+    ],
+    [
+     "2025-12-26",
+     "25100.0"
+    ]
+   ],
+   "yahoo_nse"
+  ],
+  "classify": {
+   "BONUS": "bonus",
+   "BONUS 1:1": "bonus",
+   "BONUS 2:2": "bonus",
+   "CNSLDATNRE1 TO RS10": "split",
+   "CONSOLIDATION FROM RS 1 TO RS 10": "split",
+   "DEMERGER": "demerger",
+   "FACE VALUE SPLIT (SUB-DIVISION) FROM RS 5 TO RS 1/BONUS 3:2": "split_and_bonus",
+   "FV SPLT FRM RS 10 TO RE 1": "split",
+   "SPLIT": "split"
+  },
+  "dividend_amounts": {
+   "BONUS 1:1/INTDIV RS 2": {
+    "all_interim": true,
+    "is_dividend": true,
+    "per_share": null
+   },
+   "DIV 50%": {
+    "all_interim": false,
+    "is_dividend": false,
+    "per_share": null
+   },
+   "DIV/SPDV RS 8.35/RS 3.35": {
+    "all_interim": false,
+    "is_dividend": true,
+    "per_share": "11.70"
+   },
+   "FINAL DIVIDEND RS 2.50/-": {
+    "all_interim": false,
+    "is_dividend": true,
+    "per_share": "2.50"
+   },
+   "INTDIV - RS 3 PER SH": {
+    "all_interim": true,
+    "is_dividend": true,
+    "per_share": "3"
+   },
+   "INTDIV- RS 9 SPLDV RS 18": {
+    "all_interim": false,
+    "is_dividend": true,
+    "per_share": "27"
+   },
+   "INTDV RS 0": {
+    "all_interim": true,
+    "is_dividend": true,
+    "per_share": null
+   },
+   "SPDV-1.50": {
+    "all_interim": false,
+    "is_dividend": true,
+    "per_share": null
+   }
+  },
+  "equity_metadata": [
+   {
+    "company_name": "Acme, Ltd",
+    "industry": "Financial Services",
+    "isin": "INE000A01001",
+    "series": "EQ",
+    "symbol": "ACME"
+   },
+   {
+    "company_name": "Beta Ltd",
+    "industry": "",
+    "isin": "",
+    "series": "EQ",
+    "symbol": "BETA"
+   }
+  ],
+  "etf_classify": {
+   "Gold ETF": [
+    "Broad Market Index (ETF)",
+    "Large Cap"
+   ],
+   "Midcap 150 ETF": [
+    "Broad Market Index (ETF)",
+    "Mid Cap"
+   ],
+   "Nasdaq 100 ETF": [
+    "Global / International Equity",
+    "Large Cap"
+   ],
+   "Nifty Bank ETF": [
+    "Financial Services",
+    "Large Cap"
+   ]
+  },
+  "fund_costs": [
+   [
+    "100001",
+    "INF000A01001",
+    null,
+    "1.50",
+    "0.50",
+    "2026-12-01",
+    1,
+    "1% if redeemed within 1 year",
+    0,
+    "2026-09-01"
+   ],
+   [
+    "100002",
+    "INF000A01002",
+    "INF000A01003",
+    null,
+    null,
+    null,
+    0,
+    null,
+    1,
+    "2026-09-01"
+   ],
+   [
+    "100004",
+    "INF000A01004",
+    null,
+    "0.1",
+    "0.25",
+    "2026-12-01",
+    1,
+    null,
+    0,
+    null
+   ]
+  ],
+  "fx_lookup": {
+   "carry": {
+    "as_of": "2026-12-26",
+    "carried": 3,
+    "rate": "89.40",
+    "source": "sbi_tt_buy"
+   },
+   "exact": {
+    "as_of": "2026-12-26",
+    "carried": 0,
+    "rate": "89.40",
+    "source": "sbi_tt_buy"
+   },
+   "identity": {
+    "as_of": "2026-12-26",
+    "carried": 0,
+    "rate": "1",
+    "source": "identity"
+   },
+   "manual_older_vs_sbi_newer": {
+    "as_of": "2026-12-24",
+    "carried": 0,
+    "rate": "89.25",
+    "source": "sbi_tt_buy"
+   },
+   "tax_outside_span": {
+    "as_of": "2026-12-20",
+    "carried": 1,
+    "rate": "88.00",
+    "source": "manual"
+   },
+   "too_far": null
+  },
+  "fx_parse": {
+   "2026-12-24": [
+    "89.25",
+    null
+   ],
+   "2026-12-26": [
+    "89.40",
+    null
+   ]
+  },
+  "mfapi_rows": [
+   [
+    "2026-12-24",
+    "212.19830"
+   ],
+   [
+    "2026-12-22",
+    "210"
+   ]
+  ],
+  "normalize_month": {
+   "2026-09": "2026-09",
+   "2026-09-30": "2026-09",
+   "202609": "2026-09",
+   "202613": null,
+   "x": null
+  },
+  "nps_mixed": [
+   {
+    "code": "SM001001",
+    "date": "2026-12-24",
+    "nav": "45.1234",
+    "pfm": "PFM001"
+   },
+   {
+    "code": "SM002001",
+    "date": "2026-12-22",
+    "nav": "30.5000",
+    "pfm": "PFM002"
+   }
+  ],
+  "parse_purpose": {
+   "BONUS": {
+    "bonus": null,
+    "category": "bonus",
+    "split": null,
+    "unparseable": true
+   },
+   "BONUS 1:1": {
+    "bonus": [
+     "1",
+     "1"
+    ],
+    "category": "bonus",
+    "split": null,
+    "unparseable": false
+   },
+   "BONUS 2:2": {
+    "bonus": [
+     "1",
+     "1"
+    ],
+    "category": "bonus",
+    "split": null,
+    "unparseable": false
+   },
+   "CNSLDATNRE1 TO RS10": {
+    "bonus": null,
+    "category": "split",
+    "split": [
+     "1",
+     "10"
+    ],
+    "unparseable": false
+   },
+   "CONSOLIDATION FROM RS 1 TO RS 10": {
+    "bonus": null,
+    "category": "split",
+    "split": [
+     "1",
+     "10"
+    ],
+    "unparseable": false
+   },
+   "DEMERGER": {
+    "bonus": null,
+    "category": "demerger",
+    "split": null,
+    "unparseable": true
+   },
+   "FACE VALUE SPLIT (SUB-DIVISION) FROM RS 5 TO RS 1/BONUS 3:2": {
+    "bonus": [
+     "3",
+     "2"
+    ],
+    "category": "split_and_bonus",
+    "split": [
+     "5",
+     "1"
+    ],
+    "unparseable": false
+   },
+   "FV SPLT FRM RS 10 TO RE 1": {
+    "bonus": null,
+    "category": "split",
+    "split": [
+     "10",
+     "1"
+    ],
+    "unparseable": false
+   },
+   "SPLIT": {
+    "bonus": null,
+    "category": "split",
+    "split": null,
+    "unparseable": true
+   }
+  },
+  "routine": {
+   "": true,
+   "AGM": true,
+   "BONUS": false,
+   "BONUS 1:1": false,
+   "BONUS 2:2": false,
+   "BUYBACK/INTDIV RS 1": true,
+   "CNSLDATNRE1 TO RS10": false,
+   "CONSOLIDATION FROM RS 1 TO RS 10": false,
+   "DEMERGER": false,
+   "DIV 50%": true,
+   "FACE VALUE SPLIT (SUB-DIVISION) FROM RS 5 TO RS 1/BONUS 3:2": false,
+   "FV SPLT FRM RS 10 TO RE 1": false,
+   "INTDIV - RS 3 PER SH": true,
+   "INTDIV RS 1/BONUS 1:1": false,
+   "SPLIT": false
+  },
+  "scheme_norm": {
+   "Acme Bluechip Fund - Direct Plan - Growth": [
+    "acme bluechip",
+    [
+     "acme",
+     "bluechip"
+    ]
+   ],
+   "Acme Flexi Cap Fund - Regular Plan - IDCW Payout": [
+    "acme flexicap",
+    [
+     "acme",
+     "flexicap"
+    ]
+   ],
+   "IB01-Acme Large Cap Fund (erstwhile Bluechip Fund)": [
+    "acme largecap",
+    [
+     "acme",
+     "largecap"
+    ]
+   ],
+   "PPFAS Long Term Value Fund": [
+    "parag parikh long term value",
+    [
+     "parag",
+     "parikh",
+     "long",
+     "term",
+     "value"
+    ]
+   ]
+  },
+  "scheme_words": {
+   "Acme Bluechip Fund - Direct Plan - Growth": [
+    "acme",
+    "bluechip",
+    "fund",
+    "direct",
+    "plan",
+    "growth"
+   ],
+   "Acme Flexi Cap Fund - Regular Plan - IDCW Payout": [
+    "acme",
+    "flexicap",
+    "fund",
+    "regular",
+    "plan",
+    "idcw",
+    "payout"
+   ],
+   "IB01-Acme Large Cap Fund (erstwhile Bluechip Fund)": [
+    "acme",
+    "largecap",
+    "fund"
+   ],
+   "PPFAS Long Term Value Fund": [
+    "parag",
+    "parikh",
+    "long",
+    "term",
+    "value",
+    "fund"
+   ]
+  },
+  "us_chart": {
+   "closes": [
+    [
+     "2025-12-22",
+     "200.00",
+     null
+    ],
+    [
+     "2025-12-24",
+     "202.4691",
+     null
+    ],
+    [
+     "2025-12-25",
+     "102.00",
+     "202.4691"
+    ]
+   ],
+   "error": null,
+   "splits": {
+    "2025-12-25": 2.0
+   }
+  },
+  "us_symbol": {
+   "": null,
+   "..A": null,
+   "/A": null,
+   "AAPL": "AAPL",
+   "BRK B": "BRK-B",
+   "BRK..B": null,
+   "BRK.B": "BRK-B",
+   "BRK/B": "BRK-B"
+  }
+ },
+ "oracle_commit": "82c60bf"
+}

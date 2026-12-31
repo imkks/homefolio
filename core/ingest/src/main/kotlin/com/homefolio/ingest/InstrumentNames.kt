@@ -60,11 +60,11 @@ private val SGB_NAME_RE = Regex(
 )
 
 fun looksLikeSgb(isin: String?, name: String?, ticker: String?): Boolean {
+    // instrument_kind.py sgb_instrument: tranche table first (the
+    // IN0020 prefix alone is any G-Sec, not an SGB).
+    if (isin?.trim()?.uppercase() in SGB_TRANCHE_ISINS) return true
     if (ticker?.trim()?.uppercase()?.startsWith("SGB") == true) return true
-    if (SGB_NAME_RE.containsMatchIn(name.orEmpty())) return true
-    // SGB ISINs are government-securities ISINs; the tranche table in
-    // core:tax is authoritative, this is only the name/ticker signal.
-    return false
+    return SGB_NAME_RE.containsMatchIn(name.orEmpty())
 }
 
 fun looksLikeEtf(name: String?, ticker: String?): Boolean {

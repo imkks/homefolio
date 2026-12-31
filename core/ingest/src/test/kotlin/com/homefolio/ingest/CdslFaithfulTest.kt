@@ -274,7 +274,8 @@ class CdslFaithfulTest {
         assertEquals("Annual", bond.rawFields["coupon_frequency"])
         assertEquals("15-Mar-2030", bond.rawFields["maturity_date"])
         bd("100000.00", bond.currentValue)
-        assertNull(bond.price) // summary template prints no market price; never value/qty
+        // cas_pdf.py _parse_demat_cas: px = market price or value/qty.
+        bd("1000", bond.price)
         val mf = result.holdings.first { it.instrument.isin == "INF204K01UN5" }
         bd("1000.000", mf.quantity)
         bd("50.00", mf.price)

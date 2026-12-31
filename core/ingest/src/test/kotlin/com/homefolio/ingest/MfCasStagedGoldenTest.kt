@@ -58,7 +58,9 @@ class MfCasStagedGoldenTest {
         bd("0.50", BigDecimal(result.transactions[0].rawFields["stampDuty"]))
         bd("1.00", result.transactions[1].charges)
         assertEquals(TxType.REDEMPTION, result.transactions[2].type)
-        bd("0.15", result.transactions[2].charges)
+        // cas_pdf.py fees = stamp duty only; STT is detail/rawFields,
+        // never charges (not a deductible transfer expense).
+        bd("0", result.transactions[2].charges)
         bd("0.15", BigDecimal(result.transactions[2].rawFields["stt"]))
     }
 
@@ -158,7 +160,8 @@ class MfCasStagedGoldenTest {
         )
         assertEquals(
             listOf(
-                TxType.REDEMPTION, TxType.PURCHASE, TxType.PURCHASE,
+                TxType.REDEMPTION, TxType.PURCHASE,
+                TxType.DIVIDEND_REINVEST,
                 TxType.DIVIDEND, TxType.REDEMPTION, TxType.PURCHASE,
                 TxType.TRANSFER_IN, null,
             ),
@@ -225,7 +228,8 @@ class MfCasStagedGoldenTest {
         )
         assertEquals(2, result.transactions.size, result.warnings.toString())
         bd("0.50", result.transactions[0].charges)
-        assertNull(result.transactions[1].charges)
+        // Oracle fees default to 0 (cas_pdf.py:1201), never null.
+        bd("0", result.transactions[1].charges)
     }
 
     // cas_pdf.py:1018-1068 unmatched reversal = non-taxable transfer;
@@ -368,5 +372,94 @@ class MfCasStagedGoldenTest {
         assertEquals(
             "gift", result.transactions[0].rawFields["transferReason"],
         )
+    }
+
+    // cas_pdf.py:1083-1084: TDS/MISC/UNKNOWN never stage, so they
+    // are not in the reversal pool — a reversal whose exact opposite
+    // is such a row stays unmatched (transfer), the row is neither
+    // cancelled nor emitted as a cancelled leg, and a review row
+    // flagged as a reversal cannot cancel a real purchase. At emit
+    // MISC is auto-excluded counted-skipped (never NeedsReview);
+    // TDS/figured UNKNOWN stay type=null review copies.
+    @Test
+    fun `review rows never enter reversal pool or cancelled legs`() {
+        fun staged(
+            raw: String,
+            type: TxType?,
+            units: String,
+            amount: String,
+            reversal: Boolean = false,
+        ) = ParsedTransaction(
+            source = SourceKind.CAMS_CAS,
+            instrument = InstrumentRef(
+                isin = "INF123A45679", name = "Synthetic Fund",
+                folioMasked = "XXXX5678",
+            ),
+            type = type,
+            rawType = raw,
+            tradeDate = LocalDate.of(2023, 4, 1),
+            quantity = BigDecimal(units).abs(),
+            amount = BigDecimal(amount).abs(),
+            rawFields = buildMap {
+                put("mfRawType", raw)
+                put("signedUnits", units)
+                put("signedAmount", amount)
+                if (reversal) put("mfReversal", "true")
+            },
+        )
+        for (reviewRaw in listOf("TDS_TAX", "MISC", "UNKNOWN")) {
+            // Legacy-typed review row (old TDS CHARGE shape) as the
+            // only exact-opposite candidate for the reversal.
+            val emitted = MfCasStaged.emit(
+                listOf(
+                    staged(reviewRaw, TxType.CHARGE, "10.000", "1000.00"),
+                    staged(
+                        "REVERSAL", TxType.TRANSFER_OUT,
+                        "-10.000", "-1000.00", reversal = true,
+                    ),
+                ),
+            )
+            assertTrue(
+                emitted.cancelledLegs.isEmpty(),
+                "$reviewRaw must not emit cancelled legs: " +
+                    emitted.cancelledLegs,
+            )
+            if (reviewRaw == "MISC") {
+                // Auto-excluded: only the unmatched reversal emits.
+                assertEquals(1, emitted.transactions.size)
+                assertEquals(1, emitted.skippedRows)
+                assertEquals(
+                    TxType.TRANSFER_OUT, emitted.transactions[0].type,
+                )
+                bd("0", emitted.transactions[0].charges)
+            } else {
+                assertEquals(2, emitted.transactions.size)
+                val review = emitted.transactions[0]
+                assertEquals(reviewRaw, review.rawFields["mfRawType"])
+                assertNull(review.type)
+                assertNull(review.charges)
+                // Reversal unmatched: non-taxable transfer, fees 0.
+                assertEquals(
+                    TxType.TRANSFER_OUT, emitted.transactions[1].type,
+                )
+                bd("0", emitted.transactions[1].charges)
+            }
+        }
+        // A review row itself flagged reversal cancels nothing.
+        val flagged = MfCasStaged.emit(
+            listOf(
+                staged("PURCHASE", TxType.PURCHASE, "10.000", "1000.00"),
+                staged(
+                    "TDS_TAX", null, "-10.000", "-1000.00",
+                    reversal = true,
+                ),
+            ),
+        )
+        assertTrue(flagged.cancelledLegs.isEmpty())
+        assertEquals(
+            listOf(TxType.PURCHASE, null),
+            flagged.transactions.map { it.type },
+        )
+        bd("0", flagged.transactions[0].charges)
     }
 }

@@ -1,0 +1,1310 @@
+{
+  "area": "prices (differential harness area 4)",
+  "cases": [
+    {
+      "id": "amfi_8field",
+      "input_file": "amfi_8field.input.txt",
+      "kind": "amfi",
+      "notes": "8-field layout; growth+IDCW same scheme family (100001/100002); missing NAV '-', 'N.A.', zero NAV, both-ISIN '-', grouped NAV, exponent NAV, >8dp NAV, future NAV date, stale 2020 row with empty Plan/Option, second fund house/category, damaged fund-house line 'OpAlpha Mutual Fund'.",
+      "oracle_future_dated_rows_skipped": 1,
+      "oracle_rows": [
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": "INFALPA01011",
+          "isin_reinvest": null,
+          "nav": "123.4567",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": "direct",
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+          "reference_option_raw": "Growth Option",
+          "reference_plan_raw": "Direct Plan",
+          "reference_scheme_name_raw": "Alpha Large Cap Fund",
+          "scheme_code": "100001",
+          "scheme_name_oracle": "Alpha Large Cap Fund - Direct Plan - Growth Option",
+          "sub_category_oracle": "Large Cap Fund"
+        },
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": null,
+          "isin_reinvest": "INFALPA01029",
+          "nav": "45.6789",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "idcw",
+          "plan_type_oracle": "direct",
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+          "reference_option_raw": "IDCW Option",
+          "reference_plan_raw": "Direct Plan",
+          "reference_scheme_name_raw": "Alpha Large Cap Fund",
+          "scheme_code": "100002",
+          "scheme_name_oracle": "Alpha Large Cap Fund - Direct Plan - IDCW Option",
+          "sub_category_oracle": "Large Cap Fund"
+        },
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": "INFALPA01037",
+          "isin_reinvest": null,
+          "nav": "120.0000",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": "regular",
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+          "reference_option_raw": "Growth Option",
+          "reference_plan_raw": "Regular Plan",
+          "reference_scheme_name_raw": "Alpha Large Cap Fund",
+          "scheme_code": "100003",
+          "scheme_name_oracle": "Alpha Large Cap Fund - Regular Plan - Growth Option",
+          "sub_category_oracle": "Large Cap Fund"
+        },
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Debt Scheme",
+          "isin_growth": "INFALPA01110",
+          "isin_reinvest": null,
+          "nav": "14.9782",
+          "nav_date": "2020-04-24",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": null,
+          "reference_category_heading": "Open Ended Schemes(Debt Scheme - Money Market Fund)",
+          "reference_option_raw": null,
+          "reference_plan_raw": null,
+          "reference_scheme_name_raw": "Alpha Stale Fund",
+          "scheme_code": "100012",
+          "scheme_name_oracle": "Alpha Stale Fund",
+          "sub_category_oracle": "Money Market Fund"
+        },
+        {
+          "amc": "Beta Mutual Fund",
+          "category_oracle": "Debt Scheme",
+          "isin_growth": "INFBETA01011",
+          "isin_reinvest": null,
+          "nav": "376.4321",
+          "nav_date": "2026-12-23",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": "direct",
+          "reference_category_heading": "Open Ended Schemes(Debt Scheme - Liquid Fund)",
+          "reference_option_raw": "Growth Option",
+          "reference_plan_raw": "Direct Plan",
+          "reference_scheme_name_raw": "Beta Liquid Fund",
+          "scheme_code": "200001",
+          "scheme_name_oracle": "Beta Liquid Fund - Direct Plan - Growth Option",
+          "sub_category_oracle": "Liquid Fund"
+        },
+        {
+          "amc": "Beta Mutual Fund",
+          "category_oracle": null,
+          "isin_growth": "INFALPA01128",
+          "isin_reinvest": null,
+          "nav": "55.5500",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": "direct",
+          "reference_category_heading": "Open Ended Schemes(Debt Scheme - Liquid Fund)",
+          "reference_option_raw": "Growth Option",
+          "reference_plan_raw": "Direct Plan",
+          "reference_scheme_name_raw": "Alpha After Damaged House Fund",
+          "scheme_code": "100013",
+          "scheme_name_oracle": "Alpha After Damaged House Fund - Direct Plan - Growth Option",
+          "sub_category_oracle": null
+        }
+      ],
+      "source": "oracle: chavanni.core.feeds.amfi.parse_nav_all"
+    },
+    {
+      "id": "amfi_6field",
+      "input_file": "amfi_6field.input.txt",
+      "kind": "amfi",
+      "notes": "Legacy 6-field layout; growth/IDCW/dividend plan+option inferred from scheme name by the oracle; missing NAV '-', both-ISIN '-', stale row, future row.",
+      "oracle_future_dated_rows_skipped": 1,
+      "oracle_rows": [
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": "INFALPA02011",
+          "isin_reinvest": null,
+          "nav": "210.1234",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": "direct",
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)",
+          "reference_option_raw": null,
+          "reference_plan_raw": null,
+          "reference_scheme_name_raw": "Alpha Flexi Cap Fund - Direct Plan - Growth",
+          "scheme_code": "100101",
+          "scheme_name_oracle": "Alpha Flexi Cap Fund - Direct Plan - Growth",
+          "sub_category_oracle": "Flexi Cap Fund"
+        },
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": null,
+          "isin_reinvest": "INFALPA02029",
+          "nav": "98.7654",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "idcw",
+          "plan_type_oracle": "direct",
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)",
+          "reference_option_raw": null,
+          "reference_plan_raw": null,
+          "reference_scheme_name_raw": "Alpha Flexi Cap Fund - Direct Plan - IDCW",
+          "scheme_code": "100102",
+          "scheme_name_oracle": "Alpha Flexi Cap Fund - Direct Plan - IDCW",
+          "sub_category_oracle": "Flexi Cap Fund"
+        },
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": "INFALPA02037",
+          "isin_reinvest": null,
+          "nav": "90.0000",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "idcw",
+          "plan_type_oracle": "regular",
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)",
+          "reference_option_raw": null,
+          "reference_plan_raw": null,
+          "reference_scheme_name_raw": "Alpha Flexi Cap Fund - Regular Plan - Dividend",
+          "scheme_code": "100103",
+          "scheme_name_oracle": "Alpha Flexi Cap Fund - Regular Plan - Dividend",
+          "sub_category_oracle": "Flexi Cap Fund"
+        },
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": "INFALPA02052",
+          "isin_reinvest": null,
+          "nav": "11.1111",
+          "nav_date": "2017-06-14",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": null,
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)",
+          "reference_option_raw": null,
+          "reference_plan_raw": null,
+          "reference_scheme_name_raw": "Alpha Stale Fund - Growth",
+          "scheme_code": "100106",
+          "scheme_name_oracle": "Alpha Stale Fund - Growth",
+          "sub_category_oracle": "Flexi Cap Fund"
+        }
+      ],
+      "source": "oracle: chavanni.core.feeds.amfi.parse_nav_all"
+    },
+    {
+      "id": "amfi_mixed_layout",
+      "input_file": "amfi_mixed_layout.input.txt",
+      "kind": "amfi",
+      "notes": "8-field header with one 8-field and one 6-field row; oracle decides per row.",
+      "oracle_future_dated_rows_skipped": 0,
+      "oracle_rows": [
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": "INFALPA03011",
+          "isin_reinvest": null,
+          "nav": "10.1000",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": "direct",
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+          "reference_option_raw": "Growth Option",
+          "reference_plan_raw": "Direct Plan",
+          "reference_scheme_name_raw": "Alpha Mixed Eight Fund",
+          "scheme_code": "100201",
+          "scheme_name_oracle": "Alpha Mixed Eight Fund - Direct Plan - Growth Option",
+          "sub_category_oracle": "Large Cap Fund"
+        },
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": "INFALPA03029",
+          "isin_reinvest": null,
+          "nav": "20.2000",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": null,
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+          "reference_option_raw": null,
+          "reference_plan_raw": null,
+          "reference_scheme_name_raw": "Alpha Mixed Six Fund - Growth",
+          "scheme_code": "100202",
+          "scheme_name_oracle": "Alpha Mixed Six Fund - Growth",
+          "sub_category_oracle": "Large Cap Fund"
+        }
+      ],
+      "source": "oracle: chavanni.core.feeds.amfi.parse_nav_all"
+    },
+    {
+      "id": "amfi_no_header_6field",
+      "input_file": "amfi_no_header_6field.input.txt",
+      "kind": "amfi",
+      "notes": "Headerless legacy 6-field rows; oracle needs no header.",
+      "oracle_future_dated_rows_skipped": 0,
+      "oracle_rows": [
+        {
+          "amc": "Alpha Mutual Fund",
+          "category_oracle": "Equity Scheme",
+          "isin_growth": "INFALPA04011",
+          "isin_reinvest": null,
+          "nav": "30.3000",
+          "nav_date": "2026-12-24",
+          "option_type_oracle": "growth",
+          "plan_type_oracle": null,
+          "reference_category_heading": "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+          "reference_option_raw": null,
+          "reference_plan_raw": null,
+          "reference_scheme_name_raw": "Alpha Headerless Fund - Growth",
+          "scheme_code": "100301",
+          "scheme_name_oracle": "Alpha Headerless Fund - Growth",
+          "sub_category_oracle": "Large Cap Fund"
+        }
+      ],
+      "source": "oracle: chavanni.core.feeds.amfi.parse_nav_all"
+    },
+    {
+      "id": "amfi_html_maintenance",
+      "input_file": "amfi_html_maintenance.input.txt",
+      "kind": "amfi",
+      "notes": "HTML maintenance page: oracle parse yields no rows (sync layer then fails on zero usable rows).",
+      "oracle_future_dated_rows_skipped": 0,
+      "oracle_rows": [],
+      "source": "oracle: chavanni.core.feeds.amfi.parse_nav_all"
+    },
+    {
+      "id": "nse_udiff",
+      "input_file": "nse_udiff.input.csv",
+      "kind": "nse_csv",
+      "notes": "UDiFF layout; EQ/BE/SM/ST/BZ/GS/SG/TB held series, BL filtered, GB reference extension, zero/blank/garbage close, blank/zero/garbage/comma prev_close, comma close, missing ISIN, lowercase symbol+series, future trade date, quoted company name with comma, same ISIN in EQ and BL with different closes.",
+      "oracle_future_dated_rows_skipped": 1,
+      "oracle_held_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "Alpha Industries",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "Beta Systems",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "150.50",
+          "company_oracle": "Gama Smallcap",
+          "isin": "INEGAMA01011",
+          "prev_close": "148.00",
+          "series": "SM",
+          "symbol": "GAMA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "75.25",
+          "company_oracle": "Delta Trade",
+          "isin": "INEDELT01011",
+          "prev_close": "74.00",
+          "series": "ST",
+          "symbol": "DELT",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "60.00",
+          "company_oracle": "Epsilon Z",
+          "isin": "INEEPSI01011",
+          "prev_close": "61.00",
+          "series": "BZ",
+          "symbol": "EPSI",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "101.25",
+          "company_oracle": "Synthetic GSec",
+          "isin": "IN0020260101",
+          "prev_close": "101.00",
+          "series": "GS",
+          "symbol": "GSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "100.50",
+          "company_oracle": "Synthetic State Loan",
+          "isin": "IN1020260101",
+          "prev_close": "100.25",
+          "series": "SG",
+          "symbol": "SSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "99.75",
+          "company_oracle": "Synthetic TBill",
+          "isin": "IN2020260101",
+          "prev_close": "99.50",
+          "series": "TB",
+          "symbol": "TSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "No Prev Co",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "Zero Prev Co",
+          "isin": "INEZPRV01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "ZPRV",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "Lowercase Co",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "300.00",
+          "company_oracle": "Quoted, Name Ltd",
+          "isin": "INEQUOT01011",
+          "prev_close": "295.00",
+          "series": "EQ",
+          "symbol": "QUOT",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "oracle_held_series": [
+        "BE",
+        "BZ",
+        "EQ",
+        "GS",
+        "SG",
+        "SM",
+        "ST",
+        "TB"
+      ],
+      "oracle_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "Alpha Industries",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "2900.00",
+          "company_oracle": "Alpha Industries",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "BL",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "Beta Systems",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "150.50",
+          "company_oracle": "Gama Smallcap",
+          "isin": "INEGAMA01011",
+          "prev_close": "148.00",
+          "series": "SM",
+          "symbol": "GAMA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "75.25",
+          "company_oracle": "Delta Trade",
+          "isin": "INEDELT01011",
+          "prev_close": "74.00",
+          "series": "ST",
+          "symbol": "DELT",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "60.00",
+          "company_oracle": "Epsilon Z",
+          "isin": "INEEPSI01011",
+          "prev_close": "61.00",
+          "series": "BZ",
+          "symbol": "EPSI",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "101.25",
+          "company_oracle": "Synthetic GSec",
+          "isin": "IN0020260101",
+          "prev_close": "101.00",
+          "series": "GS",
+          "symbol": "GSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "100.50",
+          "company_oracle": "Synthetic State Loan",
+          "isin": "IN1020260101",
+          "prev_close": "100.25",
+          "series": "SG",
+          "symbol": "SSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "99.75",
+          "company_oracle": "Synthetic TBill",
+          "isin": "IN2020260101",
+          "prev_close": "99.50",
+          "series": "TB",
+          "symbol": "TSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "7500.00",
+          "company_oracle": "Synthetic SGB",
+          "isin": "INEGOLD01011",
+          "prev_close": "7450.00",
+          "series": "GB",
+          "symbol": "SGBSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "No Prev Co",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "Zero Prev Co",
+          "isin": "INEZPRV01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "ZPRV",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "Lowercase Co",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "300.00",
+          "company_oracle": "Quoted, Name Ltd",
+          "isin": "INEQUOT01011",
+          "prev_close": "295.00",
+          "series": "EQ",
+          "symbol": "QUOT",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "reference_homefolio_held_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "Alpha Industries",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "Beta Systems",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "150.50",
+          "company_oracle": "Gama Smallcap",
+          "isin": "INEGAMA01011",
+          "prev_close": "148.00",
+          "series": "SM",
+          "symbol": "GAMA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "75.25",
+          "company_oracle": "Delta Trade",
+          "isin": "INEDELT01011",
+          "prev_close": "74.00",
+          "series": "ST",
+          "symbol": "DELT",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "60.00",
+          "company_oracle": "Epsilon Z",
+          "isin": "INEEPSI01011",
+          "prev_close": "61.00",
+          "series": "BZ",
+          "symbol": "EPSI",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "101.25",
+          "company_oracle": "Synthetic GSec",
+          "isin": "IN0020260101",
+          "prev_close": "101.00",
+          "series": "GS",
+          "symbol": "GSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "100.50",
+          "company_oracle": "Synthetic State Loan",
+          "isin": "IN1020260101",
+          "prev_close": "100.25",
+          "series": "SG",
+          "symbol": "SSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "99.75",
+          "company_oracle": "Synthetic TBill",
+          "isin": "IN2020260101",
+          "prev_close": "99.50",
+          "series": "TB",
+          "symbol": "TSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "7500.00",
+          "company_oracle": "Synthetic SGB",
+          "isin": "INEGOLD01011",
+          "prev_close": "7450.00",
+          "series": "GB",
+          "symbol": "SGBSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "No Prev Co",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "Zero Prev Co",
+          "isin": "INEZPRV01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "ZPRV",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "Lowercase Co",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "300.00",
+          "company_oracle": "Quoted, Name Ltd",
+          "isin": "INEQUOT01011",
+          "prev_close": "295.00",
+          "series": "EQ",
+          "symbol": "QUOT",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "source": "oracle: chavanni.core.feeds.nse_bhavcopy.parse_bhavcopy_csv + HELD_PRICE_SERIES (parse keeps every series; the held-series filter is the sync-layer rule)"
+    },
+    {
+      "id": "nse_legacy",
+      "input_file": "nse_legacy.input.csv",
+      "kind": "nse_csv",
+      "notes": "Pre-2024 legacy cm bhavcopy layout (SYMBOL/SERIES/CLOSE/PREVCLOSE/TIMESTAMP dd-MMM-yyyy); EQ/BE kept, BL filtered, zero close, blank prev_close, missing ISIN, lowercase symbol+series.",
+      "oracle_future_dated_rows_skipped": 0,
+      "oracle_held_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "oracle_held_series": [
+        "BE",
+        "BZ",
+        "EQ",
+        "GS",
+        "SG",
+        "SM",
+        "ST",
+        "TB"
+      ],
+      "oracle_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "2900.00",
+          "company_oracle": "",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "BL",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "reference_homefolio_held_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "source": "oracle: chavanni.core.feeds.nse_bhavcopy.parse_bhavcopy_csv + HELD_PRICE_SERIES (parse keeps every series; the held-series filter is the sync-layer rule)"
+    },
+    {
+      "id": "nse_html_soft404",
+      "input_file": "nse_html_soft404.input.csv",
+      "kind": "nse_csv",
+      "notes": "HTML page instead of CSV: oracle parse yields no rows.",
+      "oracle_future_dated_rows_skipped": 0,
+      "oracle_held_rows": [],
+      "oracle_held_series": [
+        "BE",
+        "BZ",
+        "EQ",
+        "GS",
+        "SG",
+        "SM",
+        "ST",
+        "TB"
+      ],
+      "oracle_rows": [],
+      "reference_homefolio_held_rows": [],
+      "source": "oracle: chavanni.core.feeds.nse_bhavcopy.parse_bhavcopy_csv + HELD_PRICE_SERIES (parse keeps every series; the held-series filter is the sync-layer rule)"
+    },
+    {
+      "id": "nse_udiff_zip",
+      "input_file": "nse_udiff_zip.input.zip",
+      "kind": "nse_zip",
+      "notes": "Zip-wrapped UDiFF CSV with a leading non-CSV entry; expected rows are the oracle parse of the oracle-extracted CSV text.",
+      "oracle_future_dated_rows_skipped": 1,
+      "oracle_held_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "Alpha Industries",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "Beta Systems",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "150.50",
+          "company_oracle": "Gama Smallcap",
+          "isin": "INEGAMA01011",
+          "prev_close": "148.00",
+          "series": "SM",
+          "symbol": "GAMA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "75.25",
+          "company_oracle": "Delta Trade",
+          "isin": "INEDELT01011",
+          "prev_close": "74.00",
+          "series": "ST",
+          "symbol": "DELT",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "60.00",
+          "company_oracle": "Epsilon Z",
+          "isin": "INEEPSI01011",
+          "prev_close": "61.00",
+          "series": "BZ",
+          "symbol": "EPSI",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "101.25",
+          "company_oracle": "Synthetic GSec",
+          "isin": "IN0020260101",
+          "prev_close": "101.00",
+          "series": "GS",
+          "symbol": "GSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "100.50",
+          "company_oracle": "Synthetic State Loan",
+          "isin": "IN1020260101",
+          "prev_close": "100.25",
+          "series": "SG",
+          "symbol": "SSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "99.75",
+          "company_oracle": "Synthetic TBill",
+          "isin": "IN2020260101",
+          "prev_close": "99.50",
+          "series": "TB",
+          "symbol": "TSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "No Prev Co",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "Zero Prev Co",
+          "isin": "INEZPRV01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "ZPRV",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "Lowercase Co",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "300.00",
+          "company_oracle": "Quoted, Name Ltd",
+          "isin": "INEQUOT01011",
+          "prev_close": "295.00",
+          "series": "EQ",
+          "symbol": "QUOT",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "oracle_held_series": [
+        "BE",
+        "BZ",
+        "EQ",
+        "GS",
+        "SG",
+        "SM",
+        "ST",
+        "TB"
+      ],
+      "oracle_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "Alpha Industries",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "2900.00",
+          "company_oracle": "Alpha Industries",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "BL",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "Beta Systems",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "150.50",
+          "company_oracle": "Gama Smallcap",
+          "isin": "INEGAMA01011",
+          "prev_close": "148.00",
+          "series": "SM",
+          "symbol": "GAMA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "75.25",
+          "company_oracle": "Delta Trade",
+          "isin": "INEDELT01011",
+          "prev_close": "74.00",
+          "series": "ST",
+          "symbol": "DELT",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "60.00",
+          "company_oracle": "Epsilon Z",
+          "isin": "INEEPSI01011",
+          "prev_close": "61.00",
+          "series": "BZ",
+          "symbol": "EPSI",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "101.25",
+          "company_oracle": "Synthetic GSec",
+          "isin": "IN0020260101",
+          "prev_close": "101.00",
+          "series": "GS",
+          "symbol": "GSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "100.50",
+          "company_oracle": "Synthetic State Loan",
+          "isin": "IN1020260101",
+          "prev_close": "100.25",
+          "series": "SG",
+          "symbol": "SSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "99.75",
+          "company_oracle": "Synthetic TBill",
+          "isin": "IN2020260101",
+          "prev_close": "99.50",
+          "series": "TB",
+          "symbol": "TSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "7500.00",
+          "company_oracle": "Synthetic SGB",
+          "isin": "INEGOLD01011",
+          "prev_close": "7450.00",
+          "series": "GB",
+          "symbol": "SGBSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "No Prev Co",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "Zero Prev Co",
+          "isin": "INEZPRV01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "ZPRV",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "Lowercase Co",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "300.00",
+          "company_oracle": "Quoted, Name Ltd",
+          "isin": "INEQUOT01011",
+          "prev_close": "295.00",
+          "series": "EQ",
+          "symbol": "QUOT",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "reference_homefolio_held_rows": [
+        {
+          "close": "2940.25",
+          "company_oracle": "Alpha Industries",
+          "isin": "INEALPA01011",
+          "prev_close": "2895.00",
+          "series": "EQ",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "company_oracle": "Beta Systems",
+          "isin": "INEBETA01011",
+          "prev_close": "4090.00",
+          "series": "BE",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "150.50",
+          "company_oracle": "Gama Smallcap",
+          "isin": "INEGAMA01011",
+          "prev_close": "148.00",
+          "series": "SM",
+          "symbol": "GAMA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "75.25",
+          "company_oracle": "Delta Trade",
+          "isin": "INEDELT01011",
+          "prev_close": "74.00",
+          "series": "ST",
+          "symbol": "DELT",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "60.00",
+          "company_oracle": "Epsilon Z",
+          "isin": "INEEPSI01011",
+          "prev_close": "61.00",
+          "series": "BZ",
+          "symbol": "EPSI",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "101.25",
+          "company_oracle": "Synthetic GSec",
+          "isin": "IN0020260101",
+          "prev_close": "101.00",
+          "series": "GS",
+          "symbol": "GSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "100.50",
+          "company_oracle": "Synthetic State Loan",
+          "isin": "IN1020260101",
+          "prev_close": "100.25",
+          "series": "SG",
+          "symbol": "SSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "99.75",
+          "company_oracle": "Synthetic TBill",
+          "isin": "IN2020260101",
+          "prev_close": "99.50",
+          "series": "TB",
+          "symbol": "TSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "7500.00",
+          "company_oracle": "Synthetic SGB",
+          "isin": "INEGOLD01011",
+          "prev_close": "7450.00",
+          "series": "GB",
+          "symbol": "SGBSYNTH",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "No Prev Co",
+          "isin": "INENOPR01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "company_oracle": "Zero Prev Co",
+          "isin": "INEZPRV01011",
+          "prev_close": null,
+          "series": "EQ",
+          "symbol": "ZPRV",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "company_oracle": "Lowercase Co",
+          "isin": "INELOWR01011",
+          "prev_close": "120.00",
+          "series": "EQ",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "300.00",
+          "company_oracle": "Quoted, Name Ltd",
+          "isin": "INEQUOT01011",
+          "prev_close": "295.00",
+          "series": "EQ",
+          "symbol": "QUOT",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "source": "oracle: chavanni.core.feeds.nse_bhavcopy._extract_csv_from_zip + parse_bhavcopy_csv"
+    },
+    {
+      "id": "nse_zip_no_csv",
+      "input_file": "nse_zip_no_csv.input.zip",
+      "kind": "nse_zip_error",
+      "notes": "Zip without a .csv entry must fail, never yield zero rows silently.",
+      "oracle_error": "ValueError: Bhavcopy zip contains no CSV file.",
+      "source": "oracle: chavanni.core.feeds.nse_bhavcopy._extract_csv_from_zip"
+    },
+    {
+      "id": "bse_csv",
+      "input_file": "bse_csv.input.csv",
+      "kind": "bse_csv",
+      "notes": "BSE UDiFF layout; series A/B/T all parsed (no series filter at parse layer), zero/blank close, blank/zero/garbage prev_close, invalid ISIN shape, lowercase ISIN/symbol/series, future date, blank scrip code, comma close, TradDt with time suffix.",
+      "oracle_rows": [
+        {
+          "close": "2940.25",
+          "isin": "INEALPA01011",
+          "name": "Alpha Industries",
+          "prev_close": "2895.00",
+          "scrip_code": "500101",
+          "series": "A",
+          "symbol": "ALPHA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "4140.00",
+          "isin": "INEBETA01011",
+          "name": "Beta Systems",
+          "prev_close": "4090.00",
+          "scrip_code": "500102",
+          "series": "B",
+          "symbol": "BETA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "150.50",
+          "isin": "INEGAMA01011",
+          "name": "Gama Trade",
+          "prev_close": "148.00",
+          "scrip_code": "500103",
+          "series": "T",
+          "symbol": "GAMA",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "isin": "INENOPR01011",
+          "name": "No Prev Co",
+          "prev_close": null,
+          "scrip_code": "500106",
+          "series": "A",
+          "symbol": "NOPR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "200.00",
+          "isin": "INEZPRV01011",
+          "name": "Zero Prev Co",
+          "prev_close": null,
+          "scrip_code": "500107",
+          "series": "A",
+          "symbol": "ZPRV",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "123.45",
+          "isin": "INELOWR01011",
+          "name": "Lowercase Co",
+          "prev_close": "120.00",
+          "scrip_code": "500110",
+          "series": "A",
+          "symbol": "LOWR",
+          "trade_date": "2026-12-24"
+        },
+        {
+          "close": "300.00",
+          "isin": "INETIME01011",
+          "name": "Datetime Co",
+          "prev_close": "295.00",
+          "scrip_code": "500113",
+          "series": "A",
+          "symbol": "TIME",
+          "trade_date": "2026-12-24"
+        }
+      ],
+      "source": "oracle: chavanni.core.feeds.bse_bhavcopy.parse_bse_bhavcopy_csv",
+      "today": "2026-12-30"
+    },
+    {
+      "id": "bse_html_soft404",
+      "input_file": "bse_html_soft404.input.html",
+      "kind": "bse_html",
+      "notes": "HTTP-200 HTML soft-404/SPA page: detected as HTML (sync treats as no-file/404, never as prices); direct CSV parse fails on missing required columns.",
+      "oracle_html_detected_by_content_type": true,
+      "oracle_html_detected_by_sniff": true,
+      "oracle_html_detected_content_type_only": true,
+      "oracle_parse_error": "ValueError: BSE bhavcopy CSV is missing required column(s): TradDt, FinInstrmId, ISIN, TckrSymb, SctySrs, ClsPric, PrvsClsgPric. BSE may have changed the bhavcopy file layout.",
+      "source": "oracle: chavanni.core.feeds.bse_bhavcopy._is_bse_html_response + parse_bse_bhavcopy_csv",
+      "today": "2026-12-30"
+    },
+    {
+      "id": "bse_missing_columns",
+      "input_file": "bse_missing_columns.input.csv",
+      "kind": "bse_csv_error",
+      "notes": "Layout change / truncated header must fail loudly.",
+      "oracle_error": "ValueError: BSE bhavcopy CSV is missing required column(s): FinInstrmId, SctySrs, PrvsClsgPric. BSE may have changed the bhavcopy file layout.",
+      "source": "oracle: chavanni.core.feeds.bse_bhavcopy.parse_bse_bhavcopy_csv",
+      "today": "2026-12-30"
+    },
+    {
+      "id": "bse_empty",
+      "input_file": "bse_empty.input.csv",
+      "kind": "bse_csv_error",
+      "notes": "Empty body must fail loudly.",
+      "oracle_error": "ValueError: BSE bhavcopy CSV is empty or missing header row.",
+      "source": "oracle: chavanni.core.feeds.bse_bhavcopy.parse_bse_bhavcopy_csv",
+      "today": "2026-12-30"
+    }
+  ],
+  "generator": "tools/differential/gen_prices.py",
+  "labelling": "oracle_* = invoked Chavanni parser output; reference_* = weaker reference calculation for documented Homefolio representation differences",
+  "oracle": "chavanni @ 82c60bf (expected 82c60bf)",
+  "oracle_path": "/home/hatch/workspace/analysis/chavanni",
+  "price_comparison": "exact decimal string, no tolerance"
+}

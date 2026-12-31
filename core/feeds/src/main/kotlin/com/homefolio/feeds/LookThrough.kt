@@ -1,5 +1,7 @@
 package com.homefolio.feeds
 
+import java.util.Locale
+
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -241,7 +243,7 @@ fun effectiveStocks(weightsFraction: List<BigDecimal>): BigDecimal? {
  */
 fun latestMonthRows(rows: List<MfDisclosureRow>, asOf: LocalDate? = null): List<MfDisclosureRow> {
     if (rows.isEmpty()) return emptyList()
-    val limit = asOf?.let { "%04d-%02d".format(it.year, it.monthValue) }
+    val limit = asOf?.let { String.format(Locale.ROOT, "%04d-%02d", it.year, it.monthValue) }
     val valid = rows.mapNotNull { row ->
         val key = normalizeDisclosureMonth(row.month) ?: return@mapNotNull null
         if (limit != null && key > limit) return@mapNotNull null
@@ -267,7 +269,7 @@ private val HYBRID_WORDS = listOf(
 
 /** Fund asset class from its AMFI category heading; UNKNOWN when unsettled. */
 fun fundAssetClassFromCategory(category: String?): FundAssetClass {
-    val heading = category?.lowercase()?.trim().orEmpty()
+    val heading = category?.lowercase(Locale.ROOT)?.trim().orEmpty()
     if (heading.isEmpty()) return FundAssetClass.UNKNOWN
     if ("gold" in heading || "silver" in heading) return FundAssetClass.GOLD
     if (DEBT_WORDS.any { it in heading }) return FundAssetClass.DEBT
@@ -288,10 +290,10 @@ fun fundOpensLookThrough(assetClass: FundAssetClass): Boolean =
 
 /** Direct/Regular from the AMFI plan field, else the scheme name; else UNKNOWN. */
 fun detectPlanType(plan: String?, schemeName: String): PlanType {
-    val planText = plan?.lowercase().orEmpty()
+    val planText = plan?.lowercase(Locale.ROOT).orEmpty()
     if ("regular" in planText) return PlanType.REGULAR
     if ("direct" in planText) return PlanType.DIRECT
-    val name = schemeName.lowercase()
+    val name = schemeName.lowercase(Locale.ROOT)
     if (Regex("\\bregular\\b").containsMatchIn(name)) return PlanType.REGULAR
     if (Regex("\\bdirect\\b").containsMatchIn(name)) return PlanType.DIRECT
     return PlanType.UNKNOWN
@@ -337,7 +339,7 @@ fun planAudit(holdings: List<LookThroughHolding>): List<PlanAuditRow> {
 }
 
 private val REIT_INVIT = Regex(
-    "\\b(?:reits?|real\\s+estate\\s+investment\\s+trust|invits?|" +
+    "\b(?:reits?|real\\s+estate\\s+investment\\s+trust|invits?|" +
         "infrastructure\\s+investment\\s+trust)\\b",
     RegexOption.IGNORE_CASE,
 )
@@ -479,7 +481,7 @@ fun computeLookThrough(
         uncoveredValue += value
         uncovered += UncoveredHolding(
             holdingId = h.id, name = h.name, isin = h.isin, kind = h.kind,
-            assetClass = assetClass.name.lowercase(), value = value,
+            assetClass = assetClass.name.lowercase(Locale.ROOT), value = value,
             reason = reason, reasonDetail = detail, disclosureMonth = month,
         )
     }
@@ -491,7 +493,7 @@ fun computeLookThrough(
             val assetClassLabel: String
             if (h.kind == LookThroughKind.ETF || h.kind == LookThroughKind.MUTUAL_FUND) {
                 val assetClass = h.fundAssetClass ?: fundAssetClassFromCategory(h.amfiCategory)
-                assetClassLabel = assetClass.name.lowercase()
+                assetClassLabel = assetClass.name.lowercase(Locale.ROOT)
                 funds += FundLookThrough(
                     holdingId = h.id, name = h.name, isin = h.isin, kind = h.kind,
                     assetClass = assetClass, marketValue = null,
@@ -525,7 +527,7 @@ fun computeLookThrough(
                 } else {
                     exposure(
                         "noisin:direct:${h.id}",
-                        h.isin?.trim()?.uppercase()?.takeIf { it.isNotEmpty() },
+                        h.isin?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
                         h.name, h.sector, h.marketCap, noIsin = true,
                         note = "No readable ISIN; shown on its own row and not merged by name.",
                     )
@@ -559,7 +561,7 @@ fun computeLookThrough(
                         "The fund's asset class could not be settled from its " +
                             "AMFI category, so it is not opened."
                     else ->
-                        "${assetClass.name.lowercase().replaceFirstChar { it.uppercase() }} " +
+                        "${assetClass.name.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }} " +
                             "by its AMFI category; not counted as equity."
                 },
             )
@@ -628,7 +630,7 @@ fun computeLookThrough(
         var otherNotShareWeight = BigDecimal.ZERO
         var unidentifiedWeight = BigDecimal.ZERO
         val ordered = rows.sortedWith(
-            compareBy<MfDisclosureRow> { it.holdingIsin?.trim()?.uppercase().orEmpty() }
+            compareBy<MfDisclosureRow> { it.holdingIsin?.trim()?.uppercase(Locale.ROOT).orEmpty() }
                 .thenBy { it.holdingName }
                 .thenBy { it.weightPct },
         )
@@ -645,7 +647,7 @@ fun computeLookThrough(
                         key = "isin:$valid"; slotIsin = valid; noIsin = false; note = null
                     } else {
                         key = "noisin:fund:${h.id}:$idx:${row.holdingName}"
-                        slotIsin = row.holdingIsin?.trim()?.uppercase()
+                        slotIsin = row.holdingIsin?.trim()?.uppercase(Locale.ROOT)
                             ?.takeIf { it.isNotEmpty() }
                         noIsin = true
                         note = "No ISIN on the fund/ETF disclosure; shown on " +
@@ -750,7 +752,7 @@ fun computeLookThrough(
             uncoveredValue += uncoveredFundValue
             uncovered += UncoveredHolding(
                 holdingId = h.id, name = h.name, isin = h.isin, kind = h.kind,
-                assetClass = assetClass.name.lowercase(), value = uncoveredFundValue,
+                assetClass = assetClass.name.lowercase(Locale.ROOT), value = uncoveredFundValue,
                 reason = UncoveredReason.PARTIAL_DISCLOSURE,
                 reasonDetail = detail, disclosureMonth = month,
             )

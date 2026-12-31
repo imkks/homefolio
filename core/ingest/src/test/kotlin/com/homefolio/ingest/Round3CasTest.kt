@@ -45,7 +45,7 @@ class Round3CasTest {
             """,
         )
         val tx = result.transactions.single()
-        assertEquals(TxType.PURCHASE, tx.type)
+        assertEquals(TxType.DIVIDEND_REINVEST, tx.type)
         bd("714.00", tx.amount)
         assertNull(tx.quantity)
         assertTrue(tx.warnings.anyContains("no units"))
@@ -53,7 +53,7 @@ class Round3CasTest {
     }
 
     @Test
-    fun `dishonoured purchase without balance is skipped counted`() {
+    fun `dishonoured purchase without balance stages as reversal`() {
         val result = mfCas(
             """
             Folio No: 12345678
@@ -63,9 +63,9 @@ class Round3CasTest {
             Closing Unit Balance: 0.000
             """,
         )
-        assertTrue(result.transactions.isEmpty())
-        assertTrue(result.skippedRows >= 1)
-        assertTrue(result.warnings.anyContains("dishonoured"))
+        val tx = result.transactions.single()
+        assertEquals(TxType.TRANSFER_IN, tx.type)
+        assertTrue(result.warnings.anyContains("Unmatched"))
     }
 
     @Test
@@ -89,7 +89,7 @@ class Round3CasTest {
     }
 
     @Test
-    fun `rejected redemption without balance is skipped not flipped`() {
+    fun `rejected redemption without balance stages as reversal`() {
         val result = mfCas(
             """
             Folio No: 12345678
@@ -99,8 +99,8 @@ class Round3CasTest {
             Closing Unit Balance: 100.000
             """,
         )
-        assertTrue(result.transactions.isEmpty())
-        assertTrue(result.skippedRows >= 1)
+        val tx = result.transactions.single()
+        assertEquals(TxType.TRANSFER_IN, tx.type)
     }
 
     @Test
@@ -136,10 +136,12 @@ class Round3CasTest {
             """,
         )
         val opening = result.holdings.single {
-            it.rawFields["holdingKind"] == "opening"
+            it.rawFields["holdingKind"] == "snapshot-reconcile"
         }
         bd("100.000", opening.quantity)
-        assertEquals("true", opening.rawFields["openingLot"])
+        // CAMS detailed: snapshot reconcile only, not an opening lot.
+        assertEquals("false", opening.rawFields["openingLot"])
+        assertEquals("true", opening.rawFields["snapshotReconcile"])
         val summary = result.holdings.single {
             it.rawFields["holdingKind"] == "summary-opening"
         }

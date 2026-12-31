@@ -37,6 +37,9 @@ class PipelineTest {
         price = tx.price,
         amount = tx.amount,
         currency = tx.currency,
+        accountMasked = tx.accountMasked,
+        accountHash = tx.accountHash,
+        panMasked = tx.panMasked,
         fingerprint = tx.fingerprint(),
     )
 
@@ -89,9 +92,30 @@ class PipelineTest {
     }
 
     @Test
-    fun `duplicate inside the same batch is classified`() {
-        val tx = buy()
-        val preview = previewOf(listOf(tx, tx.copy()))
+    fun `zerodha twins both new duplicate inside batch classified for other sources`() {
+        // Chavanni zerodha.py:838-861: identical twins get
+        // occurrence_index 0/1 and preview.py:1301 duplicates a
+        // copy only while occurrence < ledger copies, so with no
+        // ledger copy both twins import — with distinct trade
+        // ids and with none. A repeated trade_id never reaches
+        // preview: the parser drops it (zerodha.py:767-772).
+        val distinctIds = previewOf(
+            listOf(buy(), buy(externalId = "T1002")),
+        )
+        assertEquals(2, distinctIds.newCount, distinctIds.transactions.toString())
+        assertEquals(0, distinctIds.duplicateCount)
+        val noIds = previewOf(
+            listOf(buy(externalId = null), buy(externalId = null)),
+        )
+        assertEquals(2, noIds.newCount, noIds.transactions.toString())
+        assertEquals(0, noIds.duplicateCount)
+
+        // Batch-internal dedup still applies to other sources:
+        // the same row listed twice is one new + one duplicate.
+        val groww = buy().copy(source = SourceKind.GROWW)
+        val preview = buildPreview(
+            ParseResult(SourceKind.GROWW, listOf(groww, groww.copy())),
+        )
         assertEquals(1, preview.newCount)
         assertEquals(1, preview.duplicateCount)
         val duplicate = preview.transactions[1].classification as Classification.Duplicate
@@ -206,9 +230,8 @@ class PipelineTest {
             runCatching { undoTokenFor(blocked, emptyList()) }.isFailure,
         )
 
-        // Two identical new rows in one file are one new + one
-        // duplicate, so build the twin-entry plan directly: their
-        // reversal legs must not share an external id.
+        // Build the twin-entry plan directly: two identical
+        // entries' reversal legs must not share an external id.
         val tx = buy()
         val twinPlan = CommitPlan(
             commitId = "c-twins",
@@ -337,35 +360,30 @@ class PipelineTest {
 
     @Test
     fun `occurrence counting copies against ledger copies`() {
-        val tx = buy()
-        // Three copies against one ledger copy: one duplicate of
-        // the ledger, one new extra occurrence, one duplicate of
-        // that new row. A duplicate row never explains the next
-        // copy (the ParserSweepTest failure: 2 duplicates, 0 new).
+        // Zerodha occurrence copies (no trade id, so the parser
+        // keeps all three: zerodha.py:838-861 occurrence 0/1/2):
+        // a copy duplicates only while its occurrence is below
+        // the ledger copy count (preview.py:1301). Extra copies
+        // are genuine twin trades, never batch duplicates.
+        val tx = buy(externalId = null)
+        // Three copies against one ledger copy: one duplicate
+        // of the ledger, two new extra occurrences.
         val threeVsOne = previewOf(
             listOf(tx, tx.copy(), tx.copy()),
             existing = listOf(existingFrom(tx)),
         )
-        assertEquals(2, threeVsOne.duplicateCount, threeVsOne.transactions.toString())
-        assertEquals(1, threeVsOne.newCount, threeVsOne.transactions.toString())
+        assertEquals(1, threeVsOne.duplicateCount, threeVsOne.transactions.toString())
+        assertEquals(2, threeVsOne.newCount, threeVsOne.transactions.toString())
         val dupTargets = threeVsOne.transactions
             .mapNotNull {
                 (it.classification as? Classification.Duplicate)?.existingId
             }
-        assertEquals(listOf("ledger-1", "batch:1"), dupTargets)
+        assertEquals(listOf("ledger-1"), dupTargets)
 
-        // Three copies, no ledger copy: one new, both extras
-        // duplicate the one row that will insert.
+        // Three copies, no ledger copy: all three import.
         val threeVsNone = previewOf(listOf(tx, tx.copy(), tx.copy()))
-        assertEquals(1, threeVsNone.newCount)
-        assertEquals(2, threeVsNone.duplicateCount)
-        assertTrue(
-            threeVsNone.transactions.drop(1).all {
-                (it.classification as? Classification.Duplicate)
-                    ?.existingId == "batch:0"
-            },
-            threeVsNone.transactions.toString(),
-        )
+        assertEquals(3, threeVsNone.newCount, threeVsNone.transactions.toString())
+        assertEquals(0, threeVsNone.duplicateCount)
 
         // Three copies against two ledger copies: two duplicates
         // of the ledger, one new.
@@ -378,13 +396,69 @@ class PipelineTest {
         )
         assertEquals(2, threeVsTwo.duplicateCount)
         assertEquals(1, threeVsTwo.newCount)
+
+        // Other sources keep batch occurrence counting: three
+        // copies against one ledger copy are one duplicate of
+        // the ledger, one new extra occurrence, one duplicate
+        // of that new row (a duplicate row never explains the
+        // next copy — the ParserSweepTest failure: 2 duplicates,
+        // 0 new); with no ledger copy both extras duplicate the
+        // one row that will insert.
+        val groww = buy().copy(source = SourceKind.GROWW)
+        fun growwPreview(existing: List<ExistingTransaction>) = buildPreview(
+            ParseResult(
+                SourceKind.GROWW,
+                listOf(groww, groww.copy(), groww.copy()),
+            ),
+            existing = existing,
+        )
+        val growwVsOne = growwPreview(listOf(existingFrom(groww)))
+        assertEquals(2, growwVsOne.duplicateCount, growwVsOne.transactions.toString())
+        assertEquals(1, growwVsOne.newCount, growwVsOne.transactions.toString())
+        assertEquals(
+            listOf("ledger-1", "batch:1"),
+            growwVsOne.transactions.mapNotNull {
+                (it.classification as? Classification.Duplicate)?.existingId
+            },
+        )
+        val growwVsNone = growwPreview(emptyList())
+        assertEquals(1, growwVsNone.newCount)
+        assertEquals(2, growwVsNone.duplicateCount)
+        assertTrue(
+            growwVsNone.transactions.drop(1).all {
+                (it.classification as? Classification.Duplicate)
+                    ?.existingId == "batch:0"
+            },
+            growwVsNone.transactions.toString(),
+        )
     }
 
     @Test
     fun `batch internal corrected copy conflicts with earlier new row`() {
-        val original = buy()
+        // Zerodha: a corrected copy sharing the trade_id is
+        // dropped by the parser (zerodha.py:767-772); with a
+        // distinct trade id it is a second execution, so both
+        // rows import and neither conflicts with the other.
+        val zerodha = previewOf(
+            listOf(
+                buy(),
+                buy(
+                    externalId = "T1002",
+                    price = "2400.00", amount = "24000.00",
+                ),
+            ),
+        )
+        assertEquals(2, zerodha.newCount, zerodha.transactions.toString())
+        assertEquals(0, zerodha.conflictCount)
+
+        // Other sources: the corrected copy conflicts with the
+        // earlier new row in the same file.
+        val original = buy().copy(source = SourceKind.GROWW)
         val corrected = buy(price = "2400.00", amount = "24000.00")
-        val preview = previewOf(listOf(original, corrected))
+            .copy(source = SourceKind.GROWW)
+        val preview = buildPreview(
+            ParseResult(SourceKind.GROWW, listOf(original, corrected)),
+        )
         assertEquals(1, preview.newCount)
         assertEquals(1, preview.conflictCount)
         val conflict = preview.transactions[1].classification
@@ -515,6 +589,122 @@ class PipelineTest {
     }
 
     @Test
+    fun `cross source mf purchase conflicts only when incoming file names pan`() {
+        // Differential case cross_source_zerodha_mf_then_cas
+        // (oracle common.py _cross_source_conflicts): the same MF
+        // purchase in a Zerodha MF tradebook, then in a CAMS CAS
+        // naming the PAN, is a conflict in another account — not
+        // a second import. Reverse order (tradebook naming no
+        // PAN after the CAS) stays New: oracle asymmetry.
+        val zerodhaRow = ParsedTransaction(
+            source = SourceKind.ZERODHA_TRADEBOOK,
+            externalId = "777",
+            instrument = InstrumentRef(
+                isin = "INF879O01027", symbol = "PPFCF",
+            ),
+            type = TxType.BUY,
+            tradeDate = LocalDate.of(2026, 3, 5),
+            quantity = BigDecimal("40"),
+            price = BigDecimal("125.00"),
+            amount = BigDecimal("5000.00"),
+            currency = "INR",
+            accountMasked = "XXX1234",
+        )
+        val casRow = ParsedTransaction(
+            source = SourceKind.CAMS_CAS,
+            instrument = InstrumentRef(
+                isin = "INF879O01027",
+                name = "Parag Parikh Flexi Cap Fund",
+                folioMasked = "XXXXXX3847",
+            ),
+            type = TxType.PURCHASE,
+            tradeDate = LocalDate.of(2026, 3, 5),
+            quantity = BigDecimal("40"),
+            price = BigDecimal("125"),
+            amount = BigDecimal("5000"),
+            currency = "INR",
+            accountMasked = "XXXXXX3847",
+            panMasked = "XXXXX1234F",
+            rawFields = mapOf("balance" to "40.000"),
+        )
+        // Stored Zerodha row carries its account owner's
+        // masked PAN (existingTransactions derives it from the
+        // account), even though the tradebook named none:
+        // oracle cross-source keys on a.owner_pan exactly.
+        val casAfterZerodha = buildPreview(
+            ParseResult(SourceKind.CAMS_CAS, listOf(casRow)),
+            existing = listOf(
+                existingFrom(zerodhaRow)
+                    .copy(panMasked = "••••••1234"),
+            ),
+        )
+        assertEquals(
+            1, casAfterZerodha.conflictCount,
+            casAfterZerodha.transactions.toString(),
+        )
+        assertEquals(0, casAfterZerodha.newCount)
+
+        val zerodhaAfterCas = buildPreview(
+            ParseResult(
+                SourceKind.ZERODHA_TRADEBOOK, listOf(zerodhaRow),
+            ),
+            existing = listOf(existingFrom(casRow)),
+        )
+        assertEquals(
+            1, zerodhaAfterCas.newCount,
+            zerodhaAfterCas.transactions.toString(),
+        )
+        assertEquals(0, zerodhaAfterCas.conflictCount)
+    }
+
+    @Test
+    fun `already imported file short circuits preview and commit`() {
+        // Oracle preview.py:834 / commit.py:724: same hash +
+        // parser version committed => already_imported, rows
+        // duplicate, commit inserts nothing even when a row
+        // would otherwise be new or a conflict answer says
+        // import. A parser-version change re-reads the file.
+        val tx = buy()
+        val hash = "a".repeat(64)
+        val committed = setOf(
+            FileImportKey(hash, INGEST_PARSER_VERSION),
+        )
+        val preview = buildPreview(
+            ParseResult(SourceKind.ZERODHA_TRADEBOOK, listOf(tx)),
+            fileHash = hash,
+            committedFileKeys = committed,
+        )
+        assertTrue(preview.alreadyImported)
+        assertEquals(1, preview.duplicateCount)
+        assertEquals(0, preview.newCount)
+        val plan = buildCommitPlan(
+            preview,
+            options = CommitOptions(includeDuplicates = true),
+        ) { "c-already" }
+        assertTrue(plan.alreadyImported)
+        assertTrue(plan.entries.isEmpty())
+        assertTrue(plan.holdings.isEmpty())
+        assertTrue(plan.blockers.isEmpty())
+
+        val newParser = buildPreview(
+            ParseResult(SourceKind.ZERODHA_TRADEBOOK, listOf(tx)),
+            fileHash = hash,
+            parserVersion = "next",
+            committedFileKeys = committed,
+        )
+        assertFalse(newParser.alreadyImported)
+        assertEquals(1, newParser.newCount)
+
+        val forced = buildPreview(
+            ParseResult(SourceKind.ZERODHA_TRADEBOOK, listOf(tx)),
+            fileHash = hash,
+            committedFileKeys = committed,
+            forceReparse = true,
+        )
+        assertFalse(forced.alreadyImported)
+    }
+
+    @Test
     fun `bullet and x mask pan are same holder for dedup`() {
         val original = buy(externalId = null).copy(panMasked = "XXXXX1234F")
         val incoming = buy(externalId = null).copy(
@@ -544,5 +734,196 @@ class PipelineTest {
             ),
         )
         assertEquals(1, otherPreview.newCount)
+    }
+
+    @Test
+    fun `pan gate scopes legacy fallthroughs to own account`() {
+        // Same-date amount-differs and 1-2 day date-shift in a
+        // proven other folio, with no PAN proof, are New:
+        // oracle cross-source only with effective PAN
+        // (preview.py:1443-1461), own-account otherwise.
+        val storedOtherFolio = existingFrom(
+            buy(externalId = null).copy(
+                accountMasked = "XXXXXX9999",
+            ),
+        ).copy(fingerprint = "4".repeat(64))
+        val incoming = buy(
+            externalId = null, price = "2400", amount = "24000",
+        ).copy(accountMasked = "XXXXXX4821")
+        val amountDiffers = previewOf(
+            listOf(incoming), existing = listOf(storedOtherFolio),
+        )
+        assertEquals(1, amountDiffers.newCount, amountDiffers.transactions.toString())
+        assertEquals(0, amountDiffers.conflictCount)
+
+        val shifted = incoming.copy(
+            tradeDate = LocalDate.of(2024, 4, 2),
+            price = BigDecimal("2500.50"),
+            amount = BigDecimal("25005.00"),
+            source = SourceKind.GROWW,
+        )
+        val dateShift = buildPreview(
+            ParseResult(SourceKind.GROWW, listOf(shifted)),
+            existing = listOf(storedOtherFolio),
+        )
+        assertEquals(1, dateShift.newCount, dateShift.transactions.toString())
+
+        // Own account, different source, date shift: conflict.
+        val ownShift = buildPreview(
+            ParseResult(SourceKind.GROWW, listOf(shifted)),
+            existing = listOf(
+                storedOtherFolio.copy(accountMasked = "XXXXXX4821"),
+            ),
+        )
+        assertEquals(1, ownShift.conflictCount, ownShift.transactions.toString())
+    }
+
+    @Test
+    fun `cross source needs candidate owner pan and other account proof`() {
+        val casRow = ParsedTransaction(
+            source = SourceKind.CAMS_CAS,
+            instrument = InstrumentRef(
+                isin = "INF879O01027", folioMasked = "XXXXXX3847",
+            ),
+            type = TxType.PURCHASE,
+            tradeDate = LocalDate.of(2026, 3, 5),
+            quantity = BigDecimal("40"),
+            price = BigDecimal("125"),
+            amount = BigDecimal("5000"),
+            currency = "INR",
+            accountMasked = "XXXXXX3847",
+            panMasked = "XXXXX1234F",
+        )
+        fun candidate(
+            account: String?,
+            pan: String?,
+            openingOnly: Boolean = false,
+            amount: String? = "5000",
+            type: TxType = TxType.BUY,
+        ) = ExistingTransaction(
+            id = "ledger-1",
+            source = SourceKind.ZERODHA_TRADEBOOK,
+            instrument = InstrumentRef(isin = "INF879O01027"),
+            type = type,
+            tradeDate = LocalDate.of(2026, 3, 5),
+            quantity = BigDecimal("40"),
+            price = BigDecimal("125"),
+            amount = amount?.let { BigDecimal(it) },
+            currency = "INR",
+            accountMasked = account,
+            panMasked = pan,
+            fingerprint = "5".repeat(64),
+            openingOnly = openingOnly,
+        )
+        fun previewAgainst(c: ExistingTransaction) = buildPreview(
+            ParseResult(SourceKind.CAMS_CAS, listOf(casRow)),
+            existing = listOf(c),
+        )
+        // Proven other account + exact owner PAN: conflict.
+        assertEquals(
+            1, previewAgainst(candidate("XXX1234", "••••••1234"))
+                .conflictCount,
+        )
+        // Unknown candidate PAN never passes cross-source.
+        val unknownPan = previewAgainst(candidate("XXX1234", null))
+        assertEquals(1, unknownPan.newCount, unknownPan.transactions.toString())
+        // Null account candidate is not proof of another
+        // account: no cross-source conflict (it may still
+        // near-match as own-or-unknown, here a duplicate).
+        val nullAccount = previewAgainst(
+            candidate(null, "••••••1234"),
+        )
+        assertEquals(0, nullAccount.conflictCount)
+        // Opening-only candidate excluded from cross-source.
+        val opening = previewAgainst(
+            candidate("XXX1234", "••••••1234", openingOnly = true),
+        )
+        assertEquals(1, opening.newCount, opening.transactions.toString())
+        // Null stored amount closes as zero (oracle zero rule).
+        assertEquals(
+            1, previewAgainst(
+                candidate("XXX1234", "••••••1234", amount = null),
+            ).conflictCount,
+        )
+        // Segregation is acquisition-side: a segregation row
+        // in another folio clashes with a stored purchase.
+        val segregation = casRow.copy(
+            type = TxType.CORPORATE_ACTION,
+            amount = BigDecimal.ZERO,
+            rawFields = mapOf("mfRawType" to "SEGREGATION"),
+        )
+        val segregationPreview = buildPreview(
+            ParseResult(SourceKind.CAMS_CAS, listOf(segregation)),
+            existing = listOf(candidate("XXX1234", "••••••1234")),
+        )
+        assertEquals(
+            1, segregationPreview.conflictCount,
+            segregationPreview.transactions.toString(),
+        )
+    }
+
+    @Test
+    fun `effective pan derives from existing account owner`() {
+        // Incoming Zerodha row names no PAN, but its account
+        // is already known and owned; that owner PAN is the
+        // effective PAN, so the CAS folio copy clashes
+        // cross-source (accounts.py effective_pan).
+        val incoming = ParsedTransaction(
+            source = SourceKind.ZERODHA_TRADEBOOK,
+            instrument = InstrumentRef(isin = "INF879O01027"),
+            type = TxType.BUY,
+            tradeDate = LocalDate.of(2026, 3, 5),
+            quantity = BigDecimal("40"),
+            price = BigDecimal("125"),
+            amount = BigDecimal("5000"),
+            currency = "INR",
+            accountMasked = "XXX1234",
+        )
+        val ownAccountRow = ExistingTransaction(
+            id = "ledger-own",
+            source = SourceKind.ZERODHA_TRADEBOOK,
+            instrument = InstrumentRef(isin = "INE002A01018"),
+            type = TxType.BUY,
+            tradeDate = LocalDate.of(2026, 2, 5),
+            quantity = BigDecimal("10"),
+            amount = BigDecimal("25000"),
+            currency = "INR",
+            accountMasked = "XXX1234",
+            panMasked = "••••••1234",
+            fingerprint = "6".repeat(64),
+        )
+        val folioCopy = ExistingTransaction(
+            id = "ledger-folio",
+            source = SourceKind.CAMS_CAS,
+            instrument = InstrumentRef(
+                isin = "INF879O01027", folioMasked = "XXXXXX3847",
+            ),
+            type = TxType.PURCHASE,
+            tradeDate = LocalDate.of(2026, 3, 5),
+            quantity = BigDecimal("40"),
+            price = BigDecimal("125"),
+            amount = BigDecimal("5000"),
+            currency = "INR",
+            accountMasked = "XXXXXX3847",
+            panMasked = "••••••1234",
+            fingerprint = "7".repeat(64),
+        )
+        val preview = buildPreview(
+            ParseResult(SourceKind.ZERODHA_TRADEBOOK, listOf(incoming)),
+            existing = listOf(ownAccountRow, folioCopy),
+        )
+        assertEquals(1, preview.conflictCount, preview.transactions.toString())
+        assertEquals(
+            "ledger-folio",
+            (preview.transactions.single().classification
+                as Classification.Conflict).existingId,
+        )
+        // Without the known own-account row there is no
+        // effective PAN and no clash.
+        val unknown = buildPreview(
+            ParseResult(SourceKind.ZERODHA_TRADEBOOK, listOf(incoming)),
+            existing = listOf(folioCopy),
+        )
+        assertEquals(1, unknown.newCount, unknown.transactions.toString())
     }
 }

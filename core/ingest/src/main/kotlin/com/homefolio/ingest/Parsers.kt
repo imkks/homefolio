@@ -31,6 +31,12 @@ data class TabularData(
      *  when they carry no identity of their own. */
     val preamblePanMasked: String? = null,
     val preambleAccountMasked: String? = null,
+    /**
+     * Hash of the FULL preamble account reference, taken before
+     * masking (Zerodha client id). The masked form collides
+     * across accounts (ABC1234 vs XYZ1234); the hash does not.
+     */
+    val preambleAccountHash: String? = null,
 ) {
     companion object {
         fun fromCsv(document: CsvDocument): TabularData {
@@ -149,23 +155,37 @@ internal fun extractPreambleIdentity(
  * Only ever applied to a file already detected as a Zerodha
  * tradebook with no preamble/column identity.
  */
-internal fun zerodhaClientMaskedFromFileName(fileName: String?): String? {
+internal fun zerodhaClientMaskedFromFileName(fileName: String?): String? =
+    zerodhaClientIdFromFileName(fileName)?.let(::maskAccountRef)
+
+/** Raw Zerodha client id from the file name, for hashing before masking. */
+internal fun zerodhaClientIdFromFileName(fileName: String?): String? {
     val name = fileName?.substringAfterLast('/')?.substringAfterLast('\\')
         ?: return null
-    val id = Regex(
+    return Regex(
         """(?i)tradebook[-_]((?=[A-Z0-9]*\d)[A-Z]{2,3}[A-Z0-9]{3,5})\b""",
-    ).find(name)?.groupValues?.get(1) ?: return null
-    return maskAccountRef(id.uppercase())
+    ).find(name)?.groupValues?.get(1)?.uppercase()
 }
 
-/** Fill a missing preamble account from the Zerodha file name. */
+/**
+ * Fill a missing preamble account from the Zerodha file name,
+ * hashing the full client id before masking. Identity only:
+ * a tradebook-*.csv name never routes a file to Zerodha by
+ * itself (detection is the literal heading signature), so a
+ * non-canonical file with that name reaches the column mapper
+ * instead of a hard Zerodha refusal.
+ */
 internal fun TabularData.withZerodhaFileNameIdentity(
     parser: TabularParser,
     fileName: String?,
 ): TabularData =
     if (parser is ZerodhaTradebookParser && preambleAccountMasked == null) {
-        zerodhaClientMaskedFromFileName(fileName)
-            ?.let { copy(preambleAccountMasked = it) } ?: this
+        zerodhaClientIdFromFileName(fileName)?.let { id ->
+            copy(
+                preambleAccountMasked = maskAccountRef(id),
+                preambleAccountHash = zerodhaAccountHash(id),
+            )
+        } ?: this
     } else {
         this
     }
@@ -177,6 +197,68 @@ interface TabularParser {
     fun headerConfidence(headers: List<String>): Double
 
     fun parse(data: TabularData): ParseResult
+}
+
+/**
+ * Zerodha CSV section (zerodha.py:240-292 `_rows_from_csv`): scan
+ * every row, with no 15/50-row limit, for the first canonical
+ * tradebook header; rows above it are preamble (client id per
+ * zerodha.py:206-223), rows below are data. A folio heading makes
+ * it an MF folio statement, not a tradebook. Null when no
+ * canonical header exists.
+ */
+private fun zerodhaCsvHeaderIndex(nonBlank: List<CsvRow>): Int =
+    nonBlank.indexOfFirst { row ->
+        row.fields.none {
+            zerodhaNormHeader(it) in setOf("folio", "folio_number", "folio_no")
+        } && zerodhaIsTradebookHeader(zerodhaCanonicalHeaders(row.fields))
+    }
+
+/**
+ * Row-width validation for a file actually routed to Zerodha
+ * (csv_guard `validate_csv_rows` subset, see [validateCsvRowWidths]):
+ * extra filled cells / unquoted grouping shifting columns and
+ * short merged rows refuse the file. Run only after routing, so
+ * a generic/Groww/Kuvera file whose headings merely alias onto
+ * the tradebook shape is never refused by Zerodha's guard.
+ */
+internal fun validateZerodhaCsvWidths(document: CsvDocument) {
+    val nonBlank = document.rows.filter { row -> row.fields.any { it.isNotBlank() } }
+    val headerIndex = zerodhaCsvHeaderIndex(nonBlank)
+    if (headerIndex < 0) return
+    val header = nonBlank[headerIndex]
+    validateCsvRowWidths(
+        headingCells = header.fields.take(header.rawFieldCount),
+        rows = nonBlank.drop(headerIndex + 1),
+        label = "Zerodha tradebook",
+        delimiter = document.delimiter,
+    )
+}
+
+internal fun zerodhaTabularData(document: CsvDocument): TabularData? {
+    val nonBlank = document.rows.filter { row -> row.fields.any { it.isNotBlank() } }
+    val headerIndex = zerodhaCsvHeaderIndex(nonBlank)
+    if (headerIndex < 0) return null
+    val preamble = nonBlank.take(headerIndex)
+    val header = nonBlank[headerIndex]
+    val clientId = preamble.firstNotNullOfOrNull {
+        zerodhaDetectClientIdInCells(it.fields)
+    }
+    val preamblePan = extractPreambleIdentity(preamble.map { it.fields }).first
+    return TabularData(
+        headers = header.fields.map { it.trim() }.dropLastWhile { it.isEmpty() },
+        rows = nonBlank.drop(headerIndex + 1)
+            .map { TabularRow(it.lineNumber, it.fields) },
+        warnings = document.warnings + preamble.map {
+            "Skipped preamble line ${it.lineNumber}: " +
+                maskPreambleText(it.fields.joinToString(" ").trim()).take(120)
+        },
+        preamblePanMasked = preamblePan,
+        preambleAccountMasked = clientId?.let(::maskAccountRef),
+        // Hash the full client id before masking: ABC1234 and
+        // XYZ1234 mask identically but are different accounts.
+        preambleAccountHash = zerodhaAccountHash(clientId),
+    )
 }
 
 /** All tabular parsers, best-header-match first. Generic is the fallback. */
@@ -215,21 +297,72 @@ object TabularParsers {
         }
         val document = CsvParser.parse(bytes)
         val known = all.flatMap { (it as? KnownHeaders)?.knownHeaders ?: emptySet() }.toSet()
-        val data = TabularData.withDetectedHeader(document, known)
+        var data = TabularData.withDetectedHeader(document, known)
         // Chavanni universal CSV is recognised by its headings, not
         // squeezed through the generic alias parser.
         if (forced == null && ChavanniCsvParser.looksLikeChavanniCsv(data.headers)) {
             return ChavanniCsvParser.parse(data)
         }
-        // Zerodha Console title/filename names the format even when
-        // the header signature alone is thin (zerodha.py:62-72).
-        val zerodhaNamed = zerodhaClientMaskedFromFileName(fileName) != null ||
-            (data.preambleAccountMasked != null &&
-                data.headers.map(::normalizeHeader).any { it in setOf("tradetype", "tradeid") })
-        val parser = forced ?: if (zerodhaNamed) ZerodhaTradebookParser else detect(data.headers)
+        // Zerodha detection is Chavanni's literal signature only
+        // (zerodha.py:929-966 `_is_tradebook_csv_head` + detect):
+        // symbol/scrip + trade_date/order_execution_time +
+        // trade_type/buy/sell + quantity/qty + price substrings
+        // in a row among the first 40, at least 4 cells. The
+        // canonical HEADER_ALIASES are parse-time only; routing
+        // on them misrouted generic/Groww/Kuvera/Upstox/Kotak
+        // files. Coin MF (Scheme Name,ISIN,Date,Type,Units,NAV,
+        // Segment) does not satisfy the signature and Chavanni
+        // does not detect it as Zerodha. A folio heading is an
+        // MF folio statement, never a tradebook. An exact broker
+        // recipe / depository header still wins. Neither the
+        // Console title line nor a tradebook-*.csv file name
+        // routes by itself: they only name the account once the
+        // signature has routed the file, so a non-canonical
+        // tradebook-*.csv reaches the column mapper below
+        // instead of a hard Zerodha refusal.
+        val zerodhaData = if (forced == null || forced is ZerodhaTradebookParser) {
+            zerodhaTabularData(document)
+        } else {
+            null
+        }
+        val folioHeaded = data.headers.any {
+            zerodhaNormHeader(it) in setOf("folio", "folio_number", "folio_no")
+        }
+        val csvHeadSignature = document.rows.take(40).any { row ->
+            row.fields.size >= 4 &&
+                row.fields.none {
+                    zerodhaNormHeader(it) in
+                        setOf("folio", "folio_number", "folio_no")
+                } &&
+                zerodhaIsTradebookCsvHead(
+                    row.fields.joinToString(",").lowercase(),
+                )
+        }
+        val exactOther = all.any { parser ->
+            parser !is ZerodhaTradebookParser &&
+                (parser.headerConfidence(data.headers) >= 0.97 ||
+                    (zerodhaData != null &&
+                        parser.headerConfidence(zerodhaData.headers) >= 0.97))
+        }
+        val zerodhaRouted = forced == null && csvHeadSignature &&
+            !folioHeaded && !exactOther
+        if (zerodhaRouted || forced is ZerodhaTradebookParser) {
+            // Parse-time section scan has no row limit
+            // (zerodha.py:240-292 _rows_from_csv); row widths
+            // are validated once the file is Zerodha's.
+            if (zerodhaData != null) {
+                validateZerodhaCsvWidths(document)
+                data = zerodhaData
+            }
+        }
+        val parser = forced ?: if (zerodhaRouted) {
+            ZerodhaTradebookParser
+        } else {
+            detect(data.headers)
+        }
         // No broker format fits: match the columns instead of
         // forcing the file through fixed aliases (column mapper).
-        if (forced == null && !zerodhaNamed && parser.headerConfidence(data.headers) < 0.4) {
+        if (forced == null && !zerodhaRouted && parser.headerConfidence(data.headers) < 0.4) {
             val mapping = ColumnMapper.defaultMapping(data)
                 .copy(sourceFileKind = "csv")
             val analysis = ColumnMapper.analyze(data, mapping)
@@ -350,10 +483,21 @@ internal fun finishRow(tx: ParsedTransaction): ParsedTransaction {
     if (tx.type == null) warnings += "Transaction type not recognised" +
         (tx.rawType?.let { ": ${maskPansInText(it)}" } ?: "")
     if (tx.tradeDate == null) warnings += "Trade date missing or unparseable"
+    // mapped.py:1295 and ledger/mutations.py:732: the trade date
+    // can't be after today (IST). Chavanni refuses the row; here it
+    // is kept unclassified for review, never silently imported.
+    val futureDated = tx.tradeDate != null && tx.tradeDate.isAfter(
+        java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")),
+    )
+    if (futureDated) {
+        warnings += "Trade date ${tx.tradeDate} is after today; " +
+            "left unclassified - verify the date in review"
+    }
     if (tx.quantity == null && tx.amount == null) warnings += "Neither quantity nor amount present"
     if (tx.instrument.identityKey() == null) warnings += "Instrument not identified (no ISIN/symbol/name)"
     if (tx.quantity?.signum() == 0 && tx.type in setOf(
             TxType.BUY, TxType.SELL, TxType.PURCHASE, TxType.REDEMPTION,
+            TxType.DIVIDEND_REINVEST,
             TxType.SWITCH_IN, TxType.SWITCH_OUT, TxType.TRANSFER_IN, TxType.TRANSFER_OUT,
         )
     ) {
@@ -371,13 +515,14 @@ internal fun finishRow(tx: ParsedTransaction): ParsedTransaction {
     }
     if (tx.price?.signum() == 0 && tx.type in setOf(
             TxType.BUY, TxType.SELL, TxType.PURCHASE, TxType.REDEMPTION,
+            TxType.DIVIDEND_REINVEST,
         )
     ) {
         warnings += "Price is zero on a ${tx.type} row; verify cost basis in review"
     }
     if (tx.amount?.signum() == 0 && tx.type in setOf(
             TxType.BUY, TxType.SELL, TxType.PURCHASE, TxType.REDEMPTION,
-            TxType.DIVIDEND, TxType.INTEREST,
+            TxType.DIVIDEND, TxType.DIVIDEND_REINVEST, TxType.INTEREST,
         )
     ) {
         warnings += "Amount is zero on a ${tx.type} row; verify this is not an administrative row"
@@ -406,6 +551,7 @@ internal fun finishRow(tx: ParsedTransaction): ParsedTransaction {
     // exchange/notes cell). Mask here, centrally, so no parser can leak
     // one into storage, review UI or logs via rawType/notes/instrument.
     return tx.copy(
+        type = if (futureDated) null else tx.type,
         instrument = tx.instrument.copy(
             symbol = tx.instrument.symbol?.let(::maskPansInText),
             name = tx.instrument.name?.let(::maskPansInText),
@@ -434,7 +580,7 @@ internal fun materialWarningCap(warnings: List<String>): Double {
         "check digit", "does not match", "balance check failed",
         "not recognised", "missing or unparseable", "neither quantity",
         "not identified", "classify manually", "no valid isin",
-        "without an isin", "negative",
+        "without an isin", "negative", "after today",
     ).any { it in text }
     if (severe) return 0.6
     val material = listOf(
@@ -453,6 +599,17 @@ internal fun materialWarningCap(warnings: List<String>): Double {
  *  warnings, and the same material-warning confidence cap. */
 internal fun finishHolding(holding: ParsedHolding): ParsedHolding {
     val warnings = holding.warnings.toMutableList()
+    // Snapshot counterpart of finishRow's future trade date: a
+    // holding as of a date after today (IST) is not a holding yet.
+    // The date is kept for review; quantity is nulled so the commit
+    // gate (quantity > 0) cannot import it as a current holding.
+    val futureDated = holding.asOfDate != null && holding.asOfDate.isAfter(
+        java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")),
+    )
+    if (futureDated) {
+        warnings += "Holdings as-of date ${holding.asOfDate} is after " +
+            "today; quantity treated as unknown - verify in review"
+    }
     if ((holding.quantity?.signum() ?: 0) < 0) {
         warnings += "Negative holdings quantity; treated as unknown - verify in review"
     }
@@ -474,7 +631,9 @@ internal fun finishHolding(holding: ParsedHolding): ParsedHolding {
             symbol = holding.instrument.symbol?.let(::maskPansInText),
             name = holding.instrument.name?.let(::maskPansInText),
         ),
-        quantity = holding.quantity?.takeIf { it.signum() >= 0 },
+        quantity = holding.quantity?.takeIf {
+            it.signum() >= 0 && !futureDated
+        },
         price = holding.price?.takeIf { it.signum() >= 0 },
         currentValue = holding.currentValue?.takeIf { it.signum() >= 0 },
         confidence = minOf(holding.confidence, materialWarningCap(warnings)),

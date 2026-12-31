@@ -97,7 +97,7 @@ class ParserSweepTest {
     fun `narration verb beats idcw option and tax words inside trades`() {
         assertEquals(TxType.REDEMPTION, mapTxType("Redemption - IDCW Option"))
         assertEquals(TxType.PURCHASE, mapTxType("Purchase - SIP - IDCW"))
-        assertEquals(TxType.PURCHASE, mapTxType("IDCW Reinvestment (Net of TDS)"))
+        assertEquals(TxType.DIVIDEND_REINVEST, mapTxType("IDCW Reinvestment (Net of TDS)"))
         assertEquals(TxType.DIVIDEND, mapTxType("IDCW Payout (Net of TDS)"))
         assertEquals(TxType.CHARGE, mapTxType("TDS on IDCW"))
         assertEquals(TxType.PURCHASE, mapTxType("Purchase (Incl. Stamp Duty)"))

@@ -1,5 +1,7 @@
 package com.homefolio.feeds
 
+import java.util.Locale
+
 /**
  * Equity sector / market-cap metadata from NSE index constituent lists,
  * plus deterministic ETF classification.
@@ -8,13 +10,11 @@ package com.homefolio.feeds
  * are bulk public files (same for every user): Nifty 100 → Large Cap,
  * Midcap 150 → Mid Cap, Smallcap 250 + Microcap 250 → Small Cap, and the
  * Nifty 500 list as a sector-only fallback. First non-null sector/cap
- * wins, in source order. Chavanni also falls back to niftyindices.com
- * when the NSE archive fails; that second host is not wired here (the
- * gateway pins one host per source — see the port matrix).
- *
- * Nothing persists this yet: Homefolio instruments have no sector/cap
- * columns, so the merged map feeds look-through inputs in memory once the
- * app layer fetches it. Unknown stays null, never "Unclassified" at rest.
+ * wins, in source order. When the NSE archive fails, the same file is
+ * asked from niftyindices.com (oracle NIFTY_INDICES_FALLBACK_BASE; see
+ * FeedGateway.equityMetadata). The app layer persists sector/cap on
+ * instruments + the ISIN registry (DB v7) and backfills disclosure rows.
+ * Unknown stays null, never "Unclassified" at rest.
  */
 data class EquityMetadata(val sector: String?, val marketCap: String?)
 
@@ -38,36 +38,42 @@ object EquityMetadataFeed {
 
     /** Parse an NSE/NiftyIndices constituent CSV into normalised rows. */
     fun parseIndexCsv(text: String): List<IndexConstituent> {
-        val cleaned = text.trimStart('\uFEFF').trim()
+        // Oracle: lstrip BOM, strip, csv.DictReader. Quoted fields
+        // may contain commas/newlines; duplicate normalised headers
+        // keep the LAST column (dict comprehension).
+        val cleaned = text.trimStart('\uFEFF').pyStrip()
         if (cleaned.isEmpty()) return emptyList()
-        val lines = cleaned.lineSequence().filter { it.isNotBlank() }.iterator()
-        if (!lines.hasNext()) return emptyList()
-        val header = NseBhavcopyParser.splitCsv(lines.next())
+        val records = csvRecords(cleaned)
+        if (records.isEmpty() || records.first().isEmpty()) return emptyList()
+        val header = records.first()
         val normFields = HashMap<String, Int>()
         for ((i, field) in header.withIndex()) {
-            val key = field.trim().lowercase()
+            if (field.isEmpty()) continue
+            val key = field.pyStrip().lowercase(Locale.ROOT)
                 .replace(Regex("[^a-z0-9]+"), "_").trim('_')
-            if (key.isNotEmpty()) normFields.putIfAbsent(key, i)
+            normFields[key] = i
         }
         fun get(fields: List<String>, vararg keys: String): String {
             for (k in keys) {
                 val idx = normFields[k] ?: continue
-                val v = fields.getOrNull(idx)?.trim().orEmpty()
-                if (v.isNotEmpty()) return v
+                val v = fields.getOrNull(idx)
+                // Oracle: a truthy raw cell wins even if it strips to
+                // empty; only missing/empty falls through to next key.
+                if (!v.isNullOrEmpty()) return v.pyStrip()
             }
             return ""
         }
         val out = ArrayList<IndexConstituent>()
-        for (line in lines) {
-            val f = NseBhavcopyParser.splitCsv(line)
-            val isin = get(f, "isin_code", "isin").uppercase()
-            val symbol = get(f, "symbol", "ticker", "tckrsymb").uppercase()
+        for (f in records.drop(1)) {
+            if (f.isEmpty()) continue // DictReader skips blank lines
+            val isin = get(f, "isin_code", "isin").uppercase(Locale.ROOT)
+            val symbol = get(f, "symbol", "ticker", "tckrsymb").uppercase(Locale.ROOT)
             if (isin.isEmpty() && symbol.isEmpty()) continue
             out += IndexConstituent(
                 companyName = get(f, "company_name", "name"),
                 industry = get(f, "industry", "sector"),
                 symbol = symbol,
-                series = get(f, "series").uppercase(),
+                series = get(f, "series").uppercase(Locale.ROOT),
                 isin = isin,
             )
         }
@@ -107,7 +113,7 @@ object EquityMetadataFeed {
      * (Chavanni gates on its fund classifier); this only labels.
      */
     fun classifyEtf(name: String, ticker: String? = null, category: String? = null): EquityMetadata {
-        val txt = "${ticker.orEmpty()} $name ${category.orEmpty()}".uppercase()
+        val txt = "${ticker.orEmpty()} $name ${category.orEmpty()}".uppercase(Locale.ROOT)
         val sector = when {
             listOf("BANK", "PVTBAN", "PSUBNK", "BFSI", "FINANC").any { it in txt } ->
                 "Financial Services"
