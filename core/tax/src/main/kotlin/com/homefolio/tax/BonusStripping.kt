@@ -37,10 +37,17 @@ data class BonusStrippingResult(
  * Units only up to FY 2021-22; securities (incl. shares) from
  * FY 2022-23. Windows are inclusive, counted from the record date
  * (ex-date fallback is the caller's, and must be said on the row).
- * A sale on/before the record date is not "after" it. The ignored
- * loss is spread over bonus lots in proportion to quantity, paise
- * remainder to the last lot. How to spread over several lots and
- * split/consolidation interaction are not verified in Chavanni.
+ * A sale on/before the record date is not "after" it. Gain/loss is
+ * decided to the paisa from its components (oracle
+ * `match_tax_outcome`: to_paisa(sale) - to_paisa(fees) -
+ * to_paisa(cost)), so a sub-paisa raw loss is break-even and never
+ * stripped; the ignored loss is that paisa loss. It is spread over
+ * bonus lots in proportion to quantity, paise floor on non-last
+ * lots and the remainder to the last lot, in the oracle target
+ * order as far as this model carries it (units, remaining cost,
+ * lot id; account order / acquisition date / event type are not in
+ * [BonusLotHeld]). Split/consolidation interaction is not verified
+ * in Chavanni.
  * Dividend stripping (s.94(7)) is not modelled: it applies only where
  * the dividend/income is exempt, so it rarely applies today.
  */
@@ -59,14 +66,29 @@ object BonusStripping {
         exDate: LocalDate? = null,
     ): BonusStrippingResult {
         val warnings = mutableListOf<String>()
-        val gain = costTotal?.let { saleConsiderationTotal - it - transferExpenses }
+        fun paisa(v: BigDecimal): BigDecimal =
+            v.setScale(12, RoundingMode.HALF_UP).setScale(2, RoundingMode.HALF_UP)
+        val gain = costTotal?.let {
+            paisa(saleConsiderationTotal) - paisa(transferExpenses) - paisa(it)
+        }
         fun notApplied(bonusCostUnknown: Boolean = false) = BonusStrippingResult(
             applies = false, ignoredLoss = BigDecimal.ZERO,
             adjustedGain = gain, costAddedByBonusLot = emptyMap(),
             bonusCostUnknown = bonusCostUnknown, warnings = warnings,
         )
 
+        // Oracle target order (apply_bonus_stripping_day): account
+        // order, lot before pending, acquisition date, units,
+        // remaining cost, lot id. This model carries only the last
+        // three, so the residual paisa lands on the last lot in
+        // (quantity, existing cost, lot id) order, never on
+        // whichever lot the caller happened to list last.
         val heldLots = bonusLotsHeld.filter { it.quantity.signum() > 0 }
+            .sortedWith(
+                compareBy<BonusLotHeld> { it.quantity }
+                    .thenBy { it.existingCostTotal }
+                    .thenBy { it.lotId },
+            )
         val bonusHeldQty = heldLots.fold(BigDecimal.ZERO) { a, l -> a + l.quantity }
         // Buy window: [record-3m, record) and before the ex-date
         // (Chavanni _in_buy_window); buying on the record date itself
@@ -99,19 +121,24 @@ object BonusStripping {
 
         val ignored = gain.negate()
         val allocations = linkedMapOf<String, BigDecimal>()
-        // Cumulative rounding: each share is the rounded cumulative
-        // entitlement minus what is already allocated, so shares are
-        // never negative and always sum to the ignored loss exactly
-        // (per-lot rounding can overshoot with many small lots).
-        var allocated = BigDecimal.ZERO
-        var cumulativeQty = BigDecimal.ZERO
-        for (lot in heldLots) {
-            cumulativeQty += lot.quantity
-            val entitlement = (ignored * cumulativeQty)
-                .divide(bonusHeldQty, 2, RoundingMode.HALF_UP)
-            val share = entitlement - allocated
+        // Chavanni apply_bonus_stripping_day allocation: in proportion
+        // to units, paise FLOOR on non-last targets and the remainder
+        // on the last, so shares sum to the ignored loss exactly and
+        // the residual paisa lands where the oracle puts it (not
+        // cumulative HALF_UP, which can differ by a paisa per lot).
+        var remaining = ignored
+        heldLots.forEachIndexed { index, lot ->
+            val share = if (index == heldLots.lastIndex) {
+                remaining
+            } else {
+                minOf(
+                    remaining,
+                    (ignored * lot.quantity)
+                        .divide(bonusHeldQty, 2, RoundingMode.FLOOR),
+                )
+            }
             allocations[lot.lotId] = (allocations[lot.lotId] ?: BigDecimal.ZERO) + share
-            allocated = entitlement
+            remaining -= share
         }
         warnings += "Bonus stripping (s.94(8)): loss of $ignored ignored and " +
             "added to the cost of bonus units still held (not verified)."

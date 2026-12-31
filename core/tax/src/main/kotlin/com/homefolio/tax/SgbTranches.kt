@@ -1,6 +1,9 @@
 package com.homefolio.tax
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 /** One Sovereign Gold Bond tranche: 8-year tenor, issued by RBI for the government. */
 data class SgbTranche(
@@ -124,4 +127,64 @@ object SgbTranches {
             !saleDate.isAfter(tranche.maturityDate.plusDays(90)) -> true
             else -> null
         }
+    /**
+     * Chavanni `sgb_accrued_interest`, line by line: coupon accrued
+     * since the last half-yearly coupon date (every six months from
+     * issue), for cleaning a dirty exchange price. Face value and
+     * coupon rate are inputs: the tranche table above does not carry
+     * them, and wiring this into price feeds is outside core/tax
+     * (flagged). Zero on/before issue, after maturity, and on a
+     * coupon date. Day count is actual days since the last coupon
+     * date over 365 (oracle: face * coupon_pct/100 * days/365), NOT
+     * half the coupon over the actual period length — the two differ
+     * by ~10 paise mid-period in a leap-year half. Oracle
+     * quantize(Decimal("0.01")) is HALF_EVEN.
+     */
+    fun accruedInterest(
+        issueDate: LocalDate,
+        maturityDate: LocalDate,
+        faceValue: BigDecimal,
+        couponRate: BigDecimal,
+        on: LocalDate,
+    ): BigDecimal {
+        if (faceValue.signum() <= 0 || couponRate.signum() < 0) {
+            return BigDecimal.ZERO
+        }
+        if (!on.isAfter(issueDate)) return BigDecimal.ZERO
+        if (on.isAfter(maturityDate)) return BigDecimal.ZERO
+        // Oracle add_months(issue, half_years * 6): each coupon date
+        // is computed from issue, so month-end clamping never drifts.
+        var halfYears = 0L
+        while (!issueDate.plusMonths((halfYears + 1) * 6).isAfter(on)) {
+            halfYears++
+        }
+        val lastCoupon = issueDate.plusMonths(halfYears * 6)
+        val days = ChronoUnit.DAYS.between(lastCoupon, on)
+        if (days <= 0L) return BigDecimal.ZERO
+        return (faceValue * couponRate * BigDecimal(days))
+            .divide(BigDecimal(365), 2, RoundingMode.HALF_EVEN)
+    }
+
+    /**
+     * Chavanni `sgb_clean_price`: dirty price minus accrued coupon,
+     * but only when the accrued coupon is positive and below the
+     * price; otherwise the price stays as published.
+     */
+    fun cleanPrice(
+        dirtyPrice: BigDecimal,
+        issueDate: LocalDate,
+        maturityDate: LocalDate,
+        faceValue: BigDecimal,
+        couponRate: BigDecimal,
+        on: LocalDate,
+    ): BigDecimal {
+        val accrued = accruedInterest(
+            issueDate, maturityDate, faceValue, couponRate, on,
+        )
+        return if (accrued.signum() > 0 && dirtyPrice > accrued) {
+            dirtyPrice - accrued
+        } else {
+            dirtyPrice
+        }
+    }
 }

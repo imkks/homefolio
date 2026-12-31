@@ -145,12 +145,14 @@ object GainsClassifier {
             term: Term, rateKind: RateKind, section: SectionKind, rate: BigDecimal?,
             gain: BigDecimal?, effectiveCost: BigDecimal?,
             grandfathered: Boolean = false, eligible112A: Boolean = false,
+            lossNotSetOff: Boolean = false,
         ) = ClassifiedGain(
             lot = lot, term = term, rateKind = rateKind, sectionKind = section,
             sectionLabel = TaxRulesCatalog.sectionLabel(section, lot.saleDate),
             specialRate = rate, gain = gain, effectiveCost = effectiveCost,
             grandfatheringApplied = grandfathered, eligible112A = eligible112A,
             longTermThresholdMonths = threshold, warnings = warnings.toList(),
+            lossNotSetOff = lossNotSetOff,
         )
 
         // SGB redemption exemption (old s.47(viic) / 2025 Act s.70(1)(x),
@@ -204,19 +206,60 @@ object GainsClassifier {
         val rawGain = lot.costTotal?.let {
             lot.saleConsiderationTotal - it - lot.transferExpenses
         }
+        // Chavanni lot_is_gain/lot_is_loss: gain/loss is decided to the
+        // paisa from actual cost (each component paisa-rounded first),
+        // never from the 31-Jan-2018 value. A sub-paisa "gain" is
+        // break-even: split term runs from acquisition and a guessed
+        // class loss counts long-term, exactly as a loss does.
+        fun paisa(v: BigDecimal): BigDecimal =
+            v.setScale(12, java.math.RoundingMode.HALF_UP)
+                .setScale(2, java.math.RoundingMode.HALF_UP)
+        val isGain: Boolean? = lot.costTotal?.let {
+            paisa(lot.saleConsiderationTotal) - paisa(lot.transferExpenses) -
+                paisa(it) > BigDecimal.ZERO
+        }
+        val isLoss: Boolean = lot.costTotal?.let {
+            paisa(lot.saleConsiderationTotal) - paisa(lot.transferExpenses) -
+                paisa(it) < BigDecimal.ZERO
+        } ?: false
         // Split lots: a gain's holding period runs from the split date, a
         // loss's from original acquisition. Unknown gain uses the split
         // date (the shorter period) with a warning, never the longer.
+        // The same effective date feeds the s.50AA acquisition test and
+        // the guessed-class 12-month test (oracle mutates acq_date to
+        // the split date for a gain before both checks).
+        val effectiveAcqDate = if (isGain == true && lot.splitDate != null) {
+            maxOf(lot.acquisitionDate, lot.splitDate)
+        } else {
+            lot.acquisitionDate
+        }
         val termDate = when {
             lot.splitDate == null -> lot.acquisitionDate
-            rawGain != null && rawGain.signum() < 0 -> lot.acquisitionDate
-            else -> lot.splitDate
+            isGain == false -> lot.acquisitionDate
+            // Oracle classify_disposal: acq_date = max(acq, split)
+            // for a gain — a split dated before acquisition must not
+            // lengthen the holding period.
+            else -> maxOf(lot.acquisitionDate, lot.splitDate)
         }
         if (lot.splitDate != null) warnings += "Split lot (split ${lot.splitDate}): " +
-            if (rawGain != null && rawGain.signum() < 0)
+            if (isGain == false)
                 "loss term counted from original acquisition ${lot.acquisitionDate}."
             else "gain term counted from the split date."
         val longTerm = isLongTerm(termDate, lot.saleDate, threshold)
+        // Chavanni loss_not_set_off: a pre-1-Apr-2026 redemption loss on
+        // a later/unknown SGB series may be exempt, so it is not set
+        // off or carried forward (not verified). HF has no sale-type
+        // field: sgbRedeemedAtMaturity == false is the exchange-sale
+        // reading and keeps normal set-off.
+        val sgbLossNotSetOff = assetClass == AssetClass.SOVEREIGN_GOLD_BOND &&
+            lot.saleDate.isBefore(LocalDate.of(2026, 4, 1)) &&
+            lot.sgbRedeemedAtMaturity != false &&
+            lot.isin?.trim()?.uppercase() != SgbTranches.all.first().isin &&
+            isLoss
+        if (sgbLossNotSetOff) {
+            warnings += "SGB redemption loss before 1 Apr 2026 on a later/unknown " +
+                "series is not set off or carried forward (not verified)."
+        }
         if (lot.costTotal == null) warnings += "Cost unknown (null): gain unknown."
 
         // No checked rule: known gain reported, left out of totals.
@@ -242,7 +285,8 @@ object GainsClassifier {
                     "deemed short-term at slab (not verified)."
             }
             return result(Term.DEEMED_SHORT, RateKind.SLAB,
-                SectionKind.SPECIFIED_MF_DEEMED_ST, null, rawGain, lot.costTotal)
+                SectionKind.SPECIFIED_MF_DEEMED_ST, null, rawGain, lot.costTotal,
+                lossNotSetOff = sgbLossNotSetOff)
         }
 
         // Guessed MF class at a loss/break-even held over 12 months:
@@ -250,20 +294,28 @@ object GainsClassifier {
         // conservative guess never widens loss set-off. Decided from
         // actual cost, never the 31-Jan-2018 value.
         if (lot.mfClassGuessed && assetClass in MF_CLASSES && rawGain != null &&
-            rawGain.signum() <= 0 &&
-            isLongTerm(lot.acquisitionDate, lot.saleDate, 12) &&
-            !lot.saleDate.isBefore(LocalDate.of(2018, 4, 1))
+            isGain == false &&
+            isLongTerm(effectiveAcqDate, lot.saleDate, 12)
         ) {
             warnings += "Fund tax class is a guess (not verified); this loss is " +
                 "counted as long-term so the guess does not widen set-off."
+            // FY 2017-18: such a loss cannot be set off or carried
+            // forward at all (s.10(38) loss bar, guessed class).
+            val fy2017LossBar = !lot.saleDate.isBefore(LocalDate.of(2017, 4, 1)) &&
+                lot.saleDate.isBefore(LocalDate.of(2018, 4, 1))
+            if (fy2017LossBar) {
+                warnings += "FY 2017-18 long-term loss of this kind is not set " +
+                    "off or carried forward."
+            }
             return result(Term.LONG, RateKind.SPECIAL, SectionKind.OTHER_LTCG,
-                rules.otherLtcgRate, rawGain, lot.costTotal)
+                rules.otherLtcgRate, rawGain, lot.costTotal,
+                lossNotSetOff = fy2017LossBar)
         }
 
         // Specified MF acquired on/after 1 Apr 2023: deemed short-term, slab,
         // no indexation, whatever the holding period.
         if (assetClass == AssetClass.DEBT_MF_SPECIFIED &&
-            !lot.acquisitionDate.isBefore(TaxRulesCatalog.SPECIFIED_MF_DEEMED_ST_ACQUIRED_FROM)
+            !effectiveAcqDate.isBefore(TaxRulesCatalog.SPECIFIED_MF_DEEMED_ST_ACQUIRED_FROM)
         ) {
             val gain = lot.costTotal?.let { lot.saleConsiderationTotal - it - lot.transferExpenses }
             if (lot.costTotal == null) warnings += "Cost unknown (null): gain unknown."
@@ -313,7 +365,11 @@ object GainsClassifier {
                 effectiveCost = Grandfathering.effectiveCost(
                     lot.costTotal, fmvPerUnit * qty, lot.saleConsiderationTotal,
                 )
-                grandfathered = effectiveCost != lot.costTotal
+                // Scale-12 (without_noise) compare, not paisa: a
+                // deemed cost above actual by a sub-paisa amount
+                // still counts as grandfathering applied.
+                grandfathered = effectiveCost!!.setScale(12, java.math.RoundingMode.HALF_UP) >
+                    lot.costTotal.setScale(12, java.math.RoundingMode.HALF_UP)
             }
         }
 
@@ -329,7 +385,7 @@ object GainsClassifier {
                 warnings += "FY 2017-18 long-term equity gain exempt under " +
                     "s.10(38); a loss is not set off or carried forward."
                 result(term, RateKind.EXEMPT, SectionKind.EXEMPT, null,
-                    gain, effectiveCost)
+                    gain, effectiveCost, lossNotSetOff = isLoss)
             }
             equityClass && sttEligible == true && longTerm ->
                 result(term, RateKind.SPECIAL, SectionKind.EQUITY_LTCG, rules.equityLtcgRate,
@@ -353,7 +409,8 @@ object GainsClassifier {
                         "10%-without-indexation cap (upper limit); 20% with " +
                         "indexation is not computed."
                     return result(term, RateKind.SPECIAL, SectionKind.OTHER_LTCG,
-                        BigDecimal("0.10"), gain, effectiveCost, grandfathered)
+                        BigDecimal("0.10"), gain, effectiveCost, grandfathered,
+                        lossNotSetOff = sgbLossNotSetOff)
                 }
                 if (rules.otherLtcgIndexationAvailable) {
                     warnings += "Pre-23-Jul-2024 other-asset LTCG: 20% with indexation may apply; " +
@@ -366,10 +423,12 @@ object GainsClassifier {
                         "option (resident individual/HUF); not computed here."
                 }
                 result(term, RateKind.SPECIAL, SectionKind.OTHER_LTCG, rules.otherLtcgRate,
-                    gain, effectiveCost, grandfathered)
+                    gain, effectiveCost, grandfathered,
+                    lossNotSetOff = sgbLossNotSetOff)
             }
             else ->
-                result(term, RateKind.SLAB, SectionKind.SLAB, null, gain, effectiveCost, grandfathered)
+                result(term, RateKind.SLAB, SectionKind.SLAB, null, gain, effectiveCost,
+                    grandfathered, lossNotSetOff = sgbLossNotSetOff)
         }
     }
 

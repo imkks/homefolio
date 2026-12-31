@@ -198,6 +198,88 @@ class EstimatorTest {
         assertMoney("100000", TaxEstimator.exemptionHeadroom(diverted, FiscalYear(2025)))
     }
 
+    @Test fun `same rate 112A and 112 results net before loss order`() {
+        // Oracle fixture setoff_slab_gain_left_larger_order: slab
+        // +1,00,000, 112A +2,00,000, 111A -1,50,000, 112 -1,00,000
+        // (12.5% both). Netting 112A/112 first leaves 112A +1,00,000;
+        // the ST loss shelters it and 50,000 of slab: slab_left 50000.
+        fun mf(id: String, acquired: String, cost: String, sale: String) = RealisedLot(
+            id = id, assetClass = AssetClass.MF_OTHER, name = "Other fund",
+            acquisitionDate = d(acquired), costTotal = bd(cost),
+            saleDate = d("2024-08-01"), saleConsiderationTotal = bd(sale),
+        )
+        val lots = listOf(
+            mf("slab", "2024-01-10", "500000", "600000"),
+            equityLot(id = "112a", acquired = "2022-01-10", sold = "2024-08-01",
+                cost = "500000", sale = "700000"),
+            equityLot(id = "111a-loss", acquired = "2024-01-10", sold = "2024-08-01",
+                cost = "500000", sale = "350000"),
+            mf("112-loss", "2022-01-10", "500000", "400000"),
+        )
+        val e = TaxEstimator.estimate(lots, FiscalYear(2024))
+        assertMoney("0", e.net112AGainAfterSetOff)
+        assertMoney("50000", e.slabTaxableGain)
+        assertMoney("0", e.baseTaxKnown)
+        assertMoney("0", e.carryForwardShortTermLoss)
+        assertMoney("0", e.carryForwardLongTermLoss)
+
+        // Reverse signs net the same way: 112A -1,00,000 against
+        // 112 +2,00,000 leaves 112 +1,00,000 for the ST loss.
+        val reverse = listOf(
+            equityLot(id = "112a-loss", acquired = "2022-01-10", sold = "2025-09-10",
+                cost = "500000", sale = "400000"),
+            RealisedLot(
+                id = "112", assetClass = AssetClass.MF_OTHER, name = "Other fund",
+                acquisitionDate = d("2022-01-10"), costTotal = bd("500000"),
+                saleDate = d("2025-09-10"), saleConsiderationTotal = bd("700000"),
+            ),
+            RealisedLot(
+                id = "slab2", assetClass = AssetClass.MF_OTHER, name = "Other fund",
+                acquisitionDate = d("2025-01-10"), costTotal = bd("500000"),
+                saleDate = d("2025-09-10"), saleConsiderationTotal = bd("600000"),
+            ),
+            equityLot(id = "st-loss", acquired = "2025-01-10", sold = "2025-09-10",
+                cost = "500000", sale = "350000"),
+        )
+        val r = TaxEstimator.estimate(reverse, FiscalYear(2025))
+        assertMoney("50000", r.slabTaxableGain)
+        assertMoney("0", r.baseTaxKnown)
+    }
+
+    @Test fun `tax rounds per section not per rate and headroom uses unrounded tax`() {
+        // FY 2024-25 112A: taxable 0.05 at 10% (tax 0.005) and 0.04
+        // at 12.5% (tax 0.005). One section: unrounded 0.010 rounds
+        // to 0.01; rounding per rate would report 0.02.
+        val lots = listOf(
+            equityLot(id = "pre", acquired = "2022-01-10", sold = "2024-07-22",
+                cost = "400000", sale = "525000.05"),
+            equityLot(id = "post", acquired = "2022-01-10", sold = "2024-08-01",
+                cost = "400000", sale = "400000.04"),
+        )
+        val e = TaxEstimator.estimate(lots, FiscalYear(2024))
+        assertMoney("0.01", e.baseTaxKnown)
+
+        // Exemption exhausted: one more paisa of 112A gain raises
+        // unrounded tax by 0.00125, so headroom is zero even though
+        // the paisa-rounded tax would not move for 3 paise.
+        val full = listOf(equityLot(cost = "400000", sale = "600000"))
+        assertMoney("0", TaxEstimator.exemptionHeadroom(full, FiscalYear(2025)))
+    }
+
+    @Test fun `exempt gain excludes loss not set off`() {
+        // FY 2017-18 s.10(38): gain counts exempt, the loss (not set
+        // off or carried forward) must not net against it.
+        val lots = listOf(
+            equityLot(id = "g", acquired = "2016-01-10", sold = "2018-02-10",
+                cost = "100000", sale = "300000"),
+            equityLot(id = "l", acquired = "2016-01-10", sold = "2018-02-10",
+                cost = "300000", sale = "100000"),
+        )
+        val e = TaxEstimator.estimate(lots, FiscalYear(2017))
+        assertMoney("200000", e.exemptGain)
+        assertMoney("0", e.carryForwardLongTermLoss)
+    }
+
     @Test fun `negative surcharge rate is rejected`() {
         assertThrows(IllegalArgumentException::class.java) {
             TaxEstimator.estimate(

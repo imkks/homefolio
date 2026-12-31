@@ -1,0 +1,1183 @@
+{
+ "cases": [
+  {
+   "hf_lot": {
+    "acquisitionDate": "2022-01-10",
+    "assetClass": "LISTED_EQUITY",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "200000",
+    "saleDate": "2024-07-22"
+   },
+   "id": "equity_long_pre_budget",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2022-01-10",
+    "loss_not_set_off": false,
+    "rate_pct": "10",
+    "section": "112A",
+    "term": "LTCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2022-01-10",
+    "assetClass": "LISTED_EQUITY",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "200000",
+    "saleDate": "2024-07-23"
+   },
+   "id": "equity_long_post_budget",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2022-01-10",
+    "loss_not_set_off": false,
+    "rate_pct": "12.5",
+    "section": "112A",
+    "term": "LTCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2023-06-15",
+    "assetClass": "LISTED_EQUITY",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "110000",
+    "saleDate": "2024-06-15"
+   },
+   "id": "equity_short_exact_12m",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2023-06-15",
+    "loss_not_set_off": false,
+    "rate_pct": "15",
+    "section": "111A",
+    "term": "STCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2023-06-15",
+    "assetClass": "LISTED_EQUITY",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "110000",
+    "saleDate": "2024-06-16"
+   },
+   "id": "equity_long_12m_plus_1d",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2023-06-15",
+    "loss_not_set_off": false,
+    "rate_pct": "10",
+    "section": "112A",
+    "term": "LTCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2023-04-01",
+    "assetClass": "DEBT_MF_SPECIFIED",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "130000",
+    "saleDate": "2026-06-01"
+   },
+   "id": "specified_mf_acq_2023_deemed_short",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2023-04-01",
+    "loss_not_set_off": false,
+    "rate_pct": null,
+    "section": "50AA",
+    "term": "STCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2023-03-31",
+    "assetClass": "DEBT_MF_SPECIFIED",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "110000",
+    "saleDate": "2024-06-01"
+   },
+   "id": "specified_mf_acq_2023_03_31_long_36m",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2023-03-31",
+    "loss_not_set_off": false,
+    "rate_pct": null,
+    "section": "SLAB",
+    "term": "STCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2022-01-10",
+    "assetClass": "MF_OTHER",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "120000",
+    "saleDate": "2024-08-01"
+   },
+   "id": "residual_mf_long_post_budget_24m",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2022-01-10",
+    "loss_not_set_off": false,
+    "rate_pct": "12.5",
+    "section": "112",
+    "term": "LTCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2021-01-10",
+    "assetClass": "MF_OTHER",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "120000",
+    "saleDate": "2023-07-10"
+   },
+   "id": "residual_mf_30m_pre_budget_short_36m",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2021-01-10",
+    "loss_not_set_off": false,
+    "rate_pct": null,
+    "section": "SLAB",
+    "term": "STCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2016-01-10",
+    "assetClass": "LISTED_EQUITY",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "90000",
+    "saleDate": "2017-06-01"
+   },
+   "id": "fy2017_18_equity_long_exempt_loss",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2016-01-10",
+    "loss_not_set_off": true,
+    "rate_pct": "0",
+    "section": "10(38)",
+    "term": "EXEMPT"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2015-06-01",
+    "assetClass": "DEBT_MF_SPECIFIED",
+    "costTotal": "100000",
+    "mfClassGuessed": true,
+    "saleConsiderationTotal": "90000",
+    "saleDate": "2017-08-01"
+   },
+   "id": "guessed_loss_long_fy2017_18",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2015-06-01",
+    "loss_not_set_off": true,
+    "rate_pct": "20",
+    "section": "112",
+    "term": "LTCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2023-06-01",
+    "assetClass": "DEBT_MF_SPECIFIED",
+    "costTotal": "100000",
+    "mfClassGuessed": true,
+    "saleConsiderationTotal": "90000",
+    "saleDate": "2025-06-01"
+   },
+   "id": "guessed_loss_long_post_budget",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2023-06-01",
+    "loss_not_set_off": false,
+    "rate_pct": "12.5",
+    "section": "112",
+    "term": "LTCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2020-01-10",
+    "assetClass": "LISTED_EQUITY",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "110000",
+    "saleDate": "2024-06-01",
+    "splitDate": "2024-01-10"
+   },
+   "id": "split_gain_term_from_split",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2024-01-10",
+    "loss_not_set_off": false,
+    "rate_pct": "15",
+    "section": "111A",
+    "term": "STCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2020-01-10",
+    "assetClass": "LISTED_EQUITY",
+    "costTotal": "100000",
+    "saleConsiderationTotal": "90000",
+    "saleDate": "2024-06-01",
+    "splitDate": "2024-01-10"
+   },
+   "id": "split_loss_term_from_acquisition",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2020-01-10",
+    "loss_not_set_off": false,
+    "rate_pct": "10",
+    "section": "112A",
+    "term": "LTCG"
+   }
+  },
+  {
+   "hf_lot": {
+    "acquisitionDate": "2020-01-10",
+    "assetClass": "SOVEREIGN_GOLD_BOND",
+    "costTotal": "100000",
+    "isin": "IN0020200062",
+    "saleConsiderationTotal": "90000",
+    "saleDate": "2025-06-01",
+    "sgbHeldInDemat": true,
+    "sgbRedeemedAtMaturity": true
+   },
+   "id": "sgb_later_series_redemption_loss_pre2026",
+   "kind": "classify",
+   "oracle": {
+    "holding_from": "2020-01-10",
+    "loss_not_set_off": true,
+    "rate_pct": "12.5",
+    "section": "112",
+    "term": "LTCG"
+   }
+  },
+  {
+   "cost": "100",
+   "id": "sub_paisa_gain_is_not_a_gain",
+   "kind": "lot_is_gain",
+   "oracle_gain": false,
+   "sale": "100.004",
+   "sell_costs": "0"
+  },
+  {
+   "cost": "100",
+   "id": "paisa_gain_is_a_gain",
+   "kind": "lot_is_gain",
+   "oracle_gain": true,
+   "sale": "100.01",
+   "sell_costs": "0"
+  },
+  {
+   "cost": "100",
+   "id": "break_even_is_not_a_gain",
+   "kind": "lot_is_gain",
+   "oracle_gain": false,
+   "sale": "100",
+   "sell_costs": "0"
+  },
+  {
+   "acq_date": "2018-01-31",
+   "id": "gf_acq_2018_01_31",
+   "kind": "grandfathering_applies",
+   "oracle_applies": true,
+   "split_date": null
+  },
+  {
+   "acq_date": "2018-02-01",
+   "id": "gf_acq_2018_02_01",
+   "kind": "grandfathering_applies",
+   "oracle_applies": false,
+   "split_date": null
+  },
+  {
+   "acq_date": "2016-01-10",
+   "id": "gf_split_after_2018",
+   "kind": "grandfathering_applies",
+   "oracle_applies": false,
+   "split_date": "2020-01-10"
+  },
+  {
+   "acq_date": "2016-01-10",
+   "id": "gf_split_on_2018_01_31",
+   "kind": "grandfathering_applies",
+   "oracle_applies": true,
+   "split_date": "2018-01-31"
+  },
+  {
+   "id": "setoff_112a_gain_112_loss_same_rate",
+   "kind": "set_off",
+   "limit": "125000",
+   "oracle": {
+    "long_loss_left": "0",
+    "ltcg_112a_after_losses": "150000",
+    "short_loss_left": "0",
+    "slab_left": "0",
+    "tax_111a": "0",
+    "tax_112": "0",
+    "tax_112a": "3125.0"
+   },
+   "rows": [
+    {
+     "gain": "200000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112A"
+    },
+    {
+     "gain": "-50000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112"
+    }
+   ]
+  },
+  {
+   "id": "setoff_st_loss_lowest_taxed_first",
+   "kind": "set_off",
+   "limit": "125000",
+   "oracle": {
+    "long_loss_left": "0",
+    "ltcg_112a_after_losses": "120000",
+    "short_loss_left": "0",
+    "slab_left": "0",
+    "tax_111a": "20000",
+    "tax_112": "0",
+    "tax_112a": "0.0"
+   },
+   "rows": [
+    {
+     "gain": "200000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112A"
+    },
+    {
+     "gain": "100000",
+     "loss_not_set_off": false,
+     "rate_pct": "20",
+     "section": "111A"
+    },
+    {
+     "gain": "-80000",
+     "loss_not_set_off": false,
+     "rate_pct": null,
+     "section": "SLAB"
+    }
+   ]
+  },
+  {
+   "id": "setoff_lt_loss_cannot_touch_st",
+   "kind": "set_off",
+   "limit": "125000",
+   "oracle": {
+    "long_loss_left": "80000",
+    "ltcg_112a_after_losses": "0",
+    "short_loss_left": "0",
+    "slab_left": "0",
+    "tax_111a": "20000",
+    "tax_112": "0",
+    "tax_112a": "0"
+   },
+   "rows": [
+    {
+     "gain": "100000",
+     "loss_not_set_off": false,
+     "rate_pct": "20",
+     "section": "111A"
+    },
+    {
+     "gain": "-80000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112"
+    }
+   ]
+  },
+  {
+   "id": "setoff_fy2425_two_112a_rates_exemption_low_first",
+   "kind": "set_off",
+   "limit": "125000",
+   "oracle": {
+    "long_loss_left": "0",
+    "ltcg_112a_after_losses": "200000",
+    "short_loss_left": "0",
+    "slab_left": "0",
+    "tax_111a": "0",
+    "tax_112": "0",
+    "tax_112a": "9375.0"
+   },
+   "rows": [
+    {
+     "gain": "100000",
+     "loss_not_set_off": false,
+     "rate_pct": "10",
+     "section": "112A"
+    },
+    {
+     "gain": "100000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112A"
+    }
+   ]
+  },
+  {
+   "id": "setoff_loss_not_set_off_row_ignored",
+   "kind": "set_off",
+   "limit": "125000",
+   "oracle": {
+    "long_loss_left": "0",
+    "ltcg_112a_after_losses": "200000",
+    "short_loss_left": "0",
+    "slab_left": "0",
+    "tax_111a": "0",
+    "tax_112": "0",
+    "tax_112a": "9375.0"
+   },
+   "rows": [
+    {
+     "gain": "200000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112A"
+    },
+    {
+     "gain": "-50000",
+     "loss_not_set_off": true,
+     "rate_pct": "12.5",
+     "section": "112"
+    }
+   ]
+  },
+  {
+   "id": "setoff_slab_gain_left_larger_order",
+   "kind": "set_off",
+   "limit": "125000",
+   "oracle": {
+    "long_loss_left": "0",
+    "ltcg_112a_after_losses": "0",
+    "short_loss_left": "0",
+    "slab_left": "50000",
+    "tax_111a": "0",
+    "tax_112": "0",
+    "tax_112a": "0.0"
+   },
+   "rows": [
+    {
+     "gain": "100000",
+     "loss_not_set_off": false,
+     "rate_pct": null,
+     "section": "SLAB"
+    },
+    {
+     "gain": "200000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112A"
+    },
+    {
+     "gain": "-150000",
+     "loss_not_set_off": false,
+     "rate_pct": "20",
+     "section": "111A"
+    },
+    {
+     "gain": "-100000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112"
+    }
+   ]
+  },
+  {
+   "id": "headroom_unused_exemption",
+   "kind": "headroom",
+   "limit": "125000",
+   "oracle_headroom": "100000",
+   "rate_pct": "12.5",
+   "rows": [
+    {
+     "gain": "25000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112A"
+    }
+   ]
+  },
+  {
+   "id": "headroom_losses_shelter_more",
+   "kind": "headroom",
+   "limit": "125000",
+   "oracle_headroom": "25000",
+   "rate_pct": "12.5",
+   "rows": [
+    {
+     "gain": "200000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112A"
+    },
+    {
+     "gain": "-100000",
+     "loss_not_set_off": false,
+     "rate_pct": "12.5",
+     "section": "112"
+    }
+   ]
+  },
+  {
+   "id": "headroom_new_gain_pulls_loss_from_slab",
+   "kind": "headroom",
+   "limit": "125000",
+   "oracle_headroom": "0",
+   "rate_pct": "12.5",
+   "rows": [
+    {
+     "gain": "100000",
+     "loss_not_set_off": false,
+     "rate_pct": null,
+     "section": "SLAB"
+    },
+    {
+     "gain": "-100000",
+     "loss_not_set_off": false,
+     "rate_pct": "20",
+     "section": "111A"
+    }
+   ]
+  },
+  {
+   "hf_category": "Equity Scheme - Flexi Cap Fund",
+   "id": "fund_flexi_cap_category",
+   "kind": "fund_class",
+   "name": "Sample Flexi Cap Fund",
+   "oracle": {
+    "before": "equity_oriented",
+    "before_source": "amfi",
+    "from_fy2025": "equity_oriented",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "hf_category": "Debt Scheme - Liquid Fund",
+   "id": "fund_liquid_category",
+   "kind": "fund_class",
+   "name": "Sample Liquid Fund",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "amfi",
+    "from_fy2025": "specified_mf",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "hf_category": "Exchange Traded Funds (ETFs) - Gold ETF",
+   "id": "fund_gold_etf_category",
+   "kind": "fund_class",
+   "name": "Sample Gold ETF",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "amfi",
+    "from_fy2025": "other",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "hf_category": "Made Up Scheme - Whatever Fund",
+   "id": "fund_unknown_heading",
+   "kind": "fund_class",
+   "name": "Sample Flexi Cap Fund",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "guess",
+    "from_fy2025": "specified_mf",
+    "from_fy2025_source": "guess"
+   }
+  },
+  {
+   "hf_category": null,
+   "id": "fund_no_category",
+   "kind": "fund_class",
+   "name": "Sample Flexi Cap Fund",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "guess",
+    "from_fy2025": "specified_mf",
+    "from_fy2025_source": "guess"
+   }
+  },
+  {
+   "hf_category": "Equity Scheme - Sectoral/ Thematic",
+   "id": "fund_thematic_overseas_name",
+   "kind": "fund_class",
+   "name": "Sample US Technology Equity Fund of Funds",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "amfi",
+    "from_fy2025": "other",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "hf_category": "Other Scheme - FoF Domestic",
+   "id": "fund_domestic_fof_bharat22",
+   "kind": "fund_class",
+   "name": "Sample Bharat 22 Fund of Funds",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "guess",
+    "from_fy2025": "equity_oriented",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "hf_category": "Other Scheme - FoF Domestic",
+   "id": "fund_domestic_fof_conservative_hybrid",
+   "kind": "fund_class",
+   "name": "Sample Conservative Hybrid Fund of Funds",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "guess",
+    "from_fy2025": "specified_mf",
+    "from_fy2025_source": "guess"
+   }
+  },
+  {
+   "hf_category": "Solution Oriented Scheme - Retirement Fund",
+   "id": "fund_solution_pure_debt",
+   "kind": "fund_class",
+   "name": "Sample Retirement Pure Debt Fund",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "amfi",
+    "from_fy2025": "specified_mf",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "hf_category": "Income",
+   "id": "fund_old_income_cash_name",
+   "kind": "fund_class",
+   "name": "Sample Cash Fund",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "amfi",
+    "from_fy2025": "specified_mf",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "hf_category": "Exchange Traded Funds (ETFs) - Other ETF",
+   "id": "fund_index_reit_name",
+   "kind": "fund_class",
+   "name": "Sample REIT Index ETF",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "guess",
+    "from_fy2025": "other",
+    "from_fy2025_source": "guess"
+   }
+  },
+  {
+   "hf_category": "Index Funds - Equity Funds",
+   "id": "fund_ratio_gsec_hybrid",
+   "kind": "fund_class",
+   "name": "Sample Nifty 100 Plus 8-13 Yr G-Sec 70:30 Index Fund",
+   "oracle": {
+    "before": "equity_oriented",
+    "before_source": "amfi",
+    "from_fy2025": "equity_oriented",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "hf_category": "Index Funds - Equity Funds",
+   "id": "fund_ratio_gsec_hybrid_no_ratio",
+   "kind": "fund_class",
+   "name": "Sample Nifty 100 Plus 8-13 Yr G-Sec Index Fund",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "guess",
+    "from_fy2025": "specified_mf",
+    "from_fy2025_source": "guess"
+   }
+  },
+  {
+   "hf_category": "Other Scheme - FoF Overseas",
+   "id": "fund_overseas_ai_name",
+   "kind": "fund_class",
+   "name": "Sample Global AI Fund of Funds",
+   "oracle": {
+    "before": "specified_mf",
+    "before_source": "amfi",
+    "from_fy2025": "other",
+    "from_fy2025_source": "amfi"
+   }
+  },
+  {
+   "id": "bonus_units_2021",
+   "instrument_kind": "mutual_fund",
+   "kind": "bonus_applies",
+   "oracle_applies": true,
+   "sale_date": "2021-06-01"
+  },
+  {
+   "id": "bonus_shares_2021",
+   "instrument_kind": "equity",
+   "kind": "bonus_applies",
+   "oracle_applies": false,
+   "sale_date": "2021-06-01"
+  },
+  {
+   "id": "bonus_shares_2022_23",
+   "instrument_kind": "equity",
+   "kind": "bonus_applies",
+   "oracle_applies": true,
+   "sale_date": "2022-04-01"
+  },
+  {
+   "id": "bonus_nps_never",
+   "instrument_kind": "nps",
+   "kind": "bonus_applies",
+   "oracle_applies": false,
+   "sale_date": "2025-06-01"
+  },
+  {
+   "acq_date": "2024-03-15",
+   "ex_date": "2024-06-14",
+   "id": "bonus_buy_3m_before_record",
+   "kind": "bonus_buy_window",
+   "oracle_in": true,
+   "record_date": "2024-06-15"
+  },
+  {
+   "acq_date": "2024-03-14",
+   "ex_date": "2024-06-14",
+   "id": "bonus_buy_day_before_window",
+   "kind": "bonus_buy_window",
+   "oracle_in": false,
+   "record_date": "2024-06-15"
+  },
+  {
+   "acq_date": "2024-06-14",
+   "ex_date": "2024-06-14",
+   "id": "bonus_buy_on_ex_date",
+   "kind": "bonus_buy_window",
+   "oracle_in": false,
+   "record_date": "2024-06-15"
+  },
+  {
+   "acq_date": "2024-06-15",
+   "ex_date": "2024-06-14",
+   "id": "bonus_buy_on_record_date",
+   "kind": "bonus_buy_window",
+   "oracle_in": false,
+   "record_date": "2024-06-15"
+  },
+  {
+   "id": "bonus_sale_on_record_date",
+   "kind": "bonus_sale_window",
+   "oracle_in": false,
+   "record_date": "2024-06-15",
+   "sale_date": "2024-06-15"
+  },
+  {
+   "id": "bonus_sale_9m_after_record",
+   "kind": "bonus_sale_window",
+   "oracle_in": true,
+   "record_date": "2024-06-15",
+   "sale_date": "2025-03-15"
+  },
+  {
+   "id": "bonus_sale_day_after_window",
+   "kind": "bonus_sale_window",
+   "oracle_in": false,
+   "record_date": "2024-06-15",
+   "sale_date": "2025-03-16"
+  },
+  {
+   "id": "dividend_periods_and_115bbda",
+   "kind": "income_constants",
+   "oracle": {
+    "bbda_from": "2016-04-01",
+    "bbda_threshold": "1000000",
+    "exemption_2023_24": "100000",
+    "exemption_2024_25": "125000",
+    "ltcg_rate_2017_18": "10",
+    "ltcg_rate_2024_25": "12.5",
+    "periods": [
+     [
+      "P1",
+      "Up to 15 June",
+      4,
+      1,
+      0,
+      6,
+      15,
+      0
+     ],
+     [
+      "P2",
+      "16 June to 15 September",
+      6,
+      16,
+      0,
+      9,
+      15,
+      0
+     ],
+     [
+      "P3",
+      "16 September to 15 December",
+      9,
+      16,
+      0,
+      12,
+      15,
+      0
+     ],
+     [
+      "P4",
+      "16 December to 15 March",
+      12,
+      16,
+      0,
+      3,
+      15,
+      1
+     ],
+     [
+      "P5",
+      "16 March to 31 March",
+      3,
+      16,
+      1,
+      3,
+      31,
+      1
+     ]
+    ],
+    "taxable_from": "2020-04-01"
+   }
+  },
+  {
+   "amount": "300000",
+   "detail": {
+    "employee_amount": "300000",
+    "employer_amount": "0"
+   },
+   "id": "epf_both_recorded",
+   "kind": "epf_parts",
+   "oracle": {
+    "employee": "300000",
+    "employee_recorded": true,
+    "employer": "0"
+   }
+  },
+  {
+   "amount": "360000",
+   "detail": {
+    "employee_amount": "300000"
+   },
+   "id": "epf_only_employee",
+   "kind": "epf_parts",
+   "oracle": {
+    "employee": "300000",
+    "employee_recorded": true,
+    "employer": "60000"
+   }
+  },
+  {
+   "amount": "360000",
+   "detail": {
+    "employer_amount": "60000"
+   },
+   "id": "epf_only_employer",
+   "kind": "epf_parts",
+   "oracle": {
+    "employee": "300000",
+    "employee_recorded": false,
+    "employer": "60000"
+   }
+  },
+  {
+   "amount": "360000",
+   "detail": {},
+   "id": "epf_neither",
+   "kind": "epf_parts",
+   "oracle": {
+    "employee": "360000",
+    "employee_recorded": false,
+    "employer": "0"
+   }
+  },
+  {
+   "amount": "360000",
+   "detail": {
+    "employee_amount": "-5",
+    "employer_amount": "60000"
+   },
+   "id": "epf_negative_employee_ignored",
+   "kind": "epf_parts",
+   "oracle": {
+    "employee": "300000",
+    "employee_recorded": false,
+    "employer": "60000"
+   }
+  },
+  {
+   "close": "7000",
+   "coupon_pct": "2.50",
+   "face_value": "6263",
+   "id": "sgb_accrued_mid_period",
+   "isin": "IN0020230184",
+   "issue_date": "2024-02-21",
+   "kind": "sgb_price",
+   "maturity_date": "2032-02-21",
+   "on_date": "2024-05-21",
+   "oracle": {
+    "accrued": "38.61",
+    "basis_known": true,
+    "clean": "6961.39"
+   }
+  },
+  {
+   "close": "7000",
+   "coupon_pct": "2.50",
+   "face_value": "6263",
+   "id": "sgb_accrued_on_coupon_date",
+   "isin": "IN0020230184",
+   "issue_date": "2024-02-21",
+   "kind": "sgb_price",
+   "maturity_date": "2032-02-21",
+   "on_date": "2024-08-21",
+   "oracle": {
+    "accrued": "0",
+    "basis_known": true,
+    "clean": "7000"
+   }
+  },
+  {
+   "close": "7000",
+   "coupon_pct": "2.50",
+   "face_value": "6263",
+   "id": "sgb_accrued_before_issue",
+   "isin": "IN0020230184",
+   "issue_date": "2024-02-21",
+   "kind": "sgb_price",
+   "maturity_date": "2032-02-21",
+   "on_date": "2024-02-20",
+   "oracle": {
+    "accrued": "0",
+    "basis_known": true,
+    "clean": "7000"
+   }
+  },
+  {
+   "close": "7000",
+   "coupon_pct": "2.50",
+   "face_value": "6263",
+   "id": "sgb_accrued_after_maturity",
+   "isin": "IN0020230184",
+   "issue_date": "2024-02-21",
+   "kind": "sgb_price",
+   "maturity_date": "2032-02-21",
+   "on_date": "2032-02-22",
+   "oracle": {
+    "accrued": "0",
+    "basis_known": true,
+    "clean": "7000"
+   }
+  },
+  {
+   "flows": [
+    [
+     "2025-01-01",
+     "-100000"
+    ],
+    [
+     "2025-07-01",
+     "110000"
+    ]
+   ],
+   "id": "xirr_simple_under_year",
+   "kind": "xirr",
+   "oracle": {
+    "annualised": false,
+    "multi_root_warning": false,
+    "rate_pct": "10.0"
+   }
+  },
+  {
+   "flows": [
+    [
+     "2023-01-01",
+     "-100000"
+    ],
+    [
+     "2025-01-01",
+     "121000"
+    ]
+   ],
+   "id": "xirr_annualised_two_year",
+   "kind": "xirr",
+   "oracle": {
+    "annualised": true,
+    "multi_root_warning": false,
+    "rate_pct": "10.0"
+   }
+  },
+  {
+   "flows": [
+    [
+     "2020-01-01",
+     "-100"
+    ],
+    [
+     "2021-01-01",
+     "230"
+    ],
+    [
+     "2022-01-01",
+     "-132"
+    ]
+   ],
+   "id": "xirr_multi_root",
+   "kind": "xirr",
+   "oracle": {
+    "annualised": true,
+    "multi_root_warning": true,
+    "rate_pct": "10.3"
+   }
+  },
+  {
+   "flows": [
+    [
+     "2023-01-01",
+     "-100"
+    ],
+    [
+     "2025-01-01",
+     "-50"
+    ]
+   ],
+   "id": "xirr_no_sign_change",
+   "kind": "xirr",
+   "oracle": {
+    "annualised": false,
+    "multi_root_warning": false,
+    "rate_pct": null
+   }
+  },
+  {
+   "flows": [
+    [
+     "2023-01-01",
+     "-100"
+    ],
+    [
+     "2025-01-01",
+     "2000000"
+    ]
+   ],
+   "id": "xirr_root_beyond_10000pct",
+   "kind": "xirr",
+   "oracle": {
+    "annualised": true,
+    "multi_root_warning": false,
+    "rate_pct": null
+   }
+  },
+  {
+   "id": "period_start_1M",
+   "kind": "period_start",
+   "oracle_start": "2026-11-30",
+   "period": "1M",
+   "today": "2026-12-30"
+  },
+  {
+   "id": "period_start_6M",
+   "kind": "period_start",
+   "oracle_start": "2026-07-01",
+   "period": "6M",
+   "today": "2026-12-30"
+  },
+  {
+   "id": "period_start_1Y",
+   "kind": "period_start",
+   "oracle_start": "2025-12-30",
+   "period": "1Y",
+   "today": "2026-12-30"
+  },
+  {
+   "id": "period_start_5Y",
+   "kind": "period_start",
+   "oracle_start": "2021-12-31",
+   "period": "5Y",
+   "today": "2026-12-30"
+  },
+  {
+   "id": "period_start_FY",
+   "kind": "period_start",
+   "oracle_start": "2026-04-01",
+   "period": "FY",
+   "today": "2026-12-30"
+  },
+  {
+   "id": "period_start_CY",
+   "kind": "period_start",
+   "oracle_start": "2026-01-01",
+   "period": "CY",
+   "today": "2026-12-30"
+  },
+  {
+   "id": "period_start_ALL",
+   "kind": "period_start",
+   "oracle_start": "2000-01-01",
+   "period": "ALL",
+   "today": "2026-12-30"
+  },
+  {
+   "id": "period_start_1m",
+   "kind": "period_start",
+   "oracle_start": "2000-01-01",
+   "period": "1m",
+   "today": "2026-12-30"
+  },
+  {
+   "amount": "123456.78",
+   "decimals": 2,
+   "id": "format_inr_lakh",
+   "kind": "format_inr",
+   "oracle_text": "\u20b91,23,456.78"
+  },
+  {
+   "amount": "-1234",
+   "decimals": 2,
+   "id": "format_inr_negative",
+   "kind": "format_inr",
+   "oracle_text": "\u2212\u20b91,234.00"
+  },
+  {
+   "amount": "49398115.4",
+   "decimals": 0,
+   "id": "format_inr_zero_decimals",
+   "kind": "format_inr",
+   "oracle_text": "\u20b94,93,98,115"
+  }
+ ],
+ "oracle_commit": "82c60bf",
+ "provenance": "oracle",
+ "tolerances": {
+  "money": "0.01",
+  "rate_pct": "exact oracle quantised"
+ }
+}

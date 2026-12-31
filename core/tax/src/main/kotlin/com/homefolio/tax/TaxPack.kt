@@ -57,8 +57,11 @@ object TaxPack {
         }
     }
 
+    // Oracle pack _money: to_paisa — noise-strip to scale 12
+    // before paisa rounding, so 100.0049999999999 prints 100.01.
     private fun num(v: BigDecimal?): String =
-        v?.setScale(2, RoundingMode.HALF_UP)?.toPlainString() ?: ""
+        v?.setScale(12, RoundingMode.HALF_UP)
+            ?.setScale(2, RoundingMode.HALF_UP)?.toPlainString() ?: ""
 
     private fun row(cells: List<String>): String =
         cells.joinToString(",") { csvCell(it) } + "\n"

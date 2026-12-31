@@ -18,6 +18,15 @@ biometric = "1.1.0"
 # rejects ActivityResultRegistry request codes (>0xFFFF) and crashes every
 # file-picker launch. Pin a current fragment; see docs/crash-investigation.md.
 fragment = "1.8.5"
+# Bulk captn3m0 archives are .db.zst. zstd-jni (BSD-2) ships no Android/
+# bionic .so (checked 1.6.0-3 jar + classifiers: linux glibc only), so it
+# cannot load on Android. aircompressor is the maintained pure-Java zstd
+# (Apache-2.0, class-file v52, streaming ZstdInputStream, 255 KB jar,
+# no native lib, no runtime deps) — slower than native, but proper.
+aircompressor = "2.0.3"
+# Test-only: builds synthetic SQLite fixtures for bulk-extraction tests.
+# Never in the APK.
+sqliteJdbc = "3.55.0.0"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
@@ -39,6 +48,8 @@ androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "b
 androidx-fragment-ktx = { module = "androidx.fragment:fragment-ktx", version.ref = "fragment" }
 pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfbox" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+aircompressor = { module = "io.airlift:aircompressor", version.ref = "aircompressor" }
+sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqliteJdbc" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

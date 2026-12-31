@@ -1,0 +1,98 @@
+<!-- Guide section: Copy from Chavanni. Coordinator: merge into the
+     in-app guide HTML (Leg A owns the guide file this round).
+     Anchor id: copy-from-chavanni -->
+<section id="copy-from-chavanni">
+  <h2>Copy from Chavanni</h2>
+  <p>
+    If you already keep your portfolio in Chavanni, you do not have
+    to start again. Copy brings the whole ledger into Homefolio —
+    every person and PAN kept separate, every account, entry and
+    price — from the <code>chavanni.db</code> file or from an
+    encrypted Chavanni backup (<code>.chavanni-backup</code>).
+    The file is read on this phone only. Chavanni itself is not
+    changed, and nothing is sent anywhere.
+  </p>
+
+  <h3>Which file do I pick?</h3>
+  <p>
+    Either works. The encrypted backup asks for the passphrase you
+    set in Chavanni; it opens the file on this phone and is never
+    stored. The plain database needs no passphrase — treat it like
+    a statement, because anyone holding it can read it. If you
+    copy the database file yourself, copy it while Chavanni is
+    closed, or use Chavanni's own backup, so the copy is complete.
+    A bare <code>chavanni.db</code> copied while Chavanni was
+    running can be stale: recent rows may sit in its
+    <code>-wal</code> file and never reach the copy. The encrypted
+    backup does not have this problem and is the recommended
+    file.
+  </p>
+
+  <h3>What comes over</h3>
+  <ul>
+    <li>People, one per PAN, with accounts under the right person.
+      PANs and folio numbers are stored masked, as everywhere in
+      Homefolio.</li>
+    <li>Every ledger entry: buys, sells, switches, dividends,
+      interest, transfers, opening lots and reversals, with costs
+      and dates exactly as Chavanni recorded them. A cost Chavanni
+      marks unknown stays unknown here — it is never filled in
+      with a guess or a zero.</li>
+    <li>EPF, PPF and fixed-deposit balances with the amount you
+      put in, plus their interest history.</li>
+    <li>Prices, statement closing balances for reconcile, and
+      your import history.</li>
+    <li>Splits and bonuses, applied to the accounts that held the
+      instrument.</li>
+    <li>Foreign-currency entries in their own currency, with the
+      exchange rates Chavanni recorded.</li>
+  </ul>
+
+  <h3>What is kept safely but not shown yet</h3>
+  <p>
+    Some Chavanni records have no screen in Homefolio yet: fund
+    look-through holdings, expense ratios, announced dividends,
+    alert history and rules, saved column mappings, tax-residency
+    answers, scheme classifications and the 31 January 2018
+    grandfathering values. These are copied exactly and kept
+    inside the app's encrypted store, named in the copy summary,
+    so a later version can show them without asking you to copy
+    again. Nothing is quietly thrown away.
+  </p>
+
+  <h3>What stays in Chavanni</h3>
+  <p>
+    Passwords and saved secrets, passkeys, sign-in codes, web
+    sessions, connected-app and AI tokens, webhook settings and
+    plugins never move to the phone. Homefolio has its own app
+    lock; set it up in Settings after copying.
+  </p>
+
+  <h3>Copying again, and copying into a phone that has data</h3>
+  <p>
+    Copying the same database again adds only what is new —
+    everything already here is recognised and counted, not
+    duplicated. If Chavanni gains entries, copy again and just
+    the new ones arrive; an EPF or deposit balance that moved is
+    updated with its history intact.
+  </p>
+  <p>
+    One caution: entries you already imported into Homefolio from
+    statements are not recognised as the same entries Chavanni
+    holds, so copying on top of them can count a holding twice.
+    Copy into a fresh Homefolio where you can. Either way, the
+    preview shows the counts before anything is written, and
+    cancelling — before or during the copy — leaves Homefolio
+    exactly as it was.
+  </p>
+
+  <h3>When the copy refuses</h3>
+  <p>
+    A database from a newer Chavanni than this version understands,
+    a damaged file, or a wrong passphrase each stop the copy with
+    the reason on screen and nothing changed. Rows Homefolio
+    cannot hold yet — a merger, an entry type it does not know —
+    do not stop the copy; they are kept safely and named in the
+    summary so you can see exactly what needs a look.
+  </p>
+</section>

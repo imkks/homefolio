@@ -3,6 +3,7 @@ package com.homefolio.tax
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
@@ -47,6 +48,30 @@ class PortedTaxRulesTest {
         assertMoney("0", s.specialRateTaxableTotal)
     }
 
+    @Test fun `pre 2020 MF IDCW exempt only from identified domestic fund, amounts quantised and non-positive skipped`() {
+        val events = listOf(
+            IncomeEvent("dom", d("2019-08-01"), IncomeKind.MF_IDCW,
+                bd("50000"), payerDomestic = true),
+            IncomeEvent("for", d("2019-09-01"), IncomeKind.MF_IDCW,
+                bd("30000"), payerDomestic = false),
+            IncomeEvent("unk", d("2019-10-01"), IncomeKind.MF_IDCW, bd("20000")),
+            // Quantise to paisa first: 0.004 -> 0.00 skipped,
+            // 100.005 -> 100.01 counted; zero/negative skipped,
+            // none of them unknown.
+            IncomeEvent("sub", d("2019-11-01"), IncomeKind.MF_IDCW,
+                bd("0.004"), payerDomestic = true),
+            IncomeEvent("half", d("2019-12-01"), IncomeKind.FD_INTEREST, bd("100.005")),
+            IncomeEvent("zero", d("2020-01-01"), IncomeKind.FD_INTEREST, bd("0")),
+            IncomeEvent("neg", d("2020-02-01"), IncomeKind.FD_INTEREST, bd("-500")),
+        )
+        val s = IncomeSummariser.summarise(events, FiscalYear(2019))
+        assertMoney("50000", s.exemptTotal)
+        assertMoney("50100.01", s.slabTaxableTotal) // 30,000 + 20,000 + 100.01
+        assertMoney("100000", s.totalsByKind[IncomeKind.MF_IDCW])
+        assertMoney("100.01", s.totalsByKind[IncomeKind.FD_INTEREST])
+        assertEquals(0, s.unknownAmountCount)
+    }
+
     @Test fun `epf two account split over two years mirrors chavanni case`() {
         val results = EpfTax.compute(listOf(
             EpfYearInput(FiscalYear(2021), bd("300000"), bd("100000"),
@@ -72,9 +97,45 @@ class PortedTaxRulesTest {
         assertMoney("100000", noEmployer.excessOwnContribution)
         val unrecorded = EpfTax.compute(listOf(
             EpfYearInput(FiscalYear(2023), bd("600000"), null,
-                interestCredited = bd("60000")),
+                totalContribution = bd("600000"), interestCredited = bd("60000")),
         )).single()
         assertMoney("250000", unrecorded.threshold)
+    }
+
+    @Test fun `epf total is required when a part is missing`() {
+        // Own missing, employer recorded, no total: the own part
+        // must not silently read as zero.
+        assertThrows(IllegalArgumentException::class.java) {
+            EpfTax.compute(listOf(
+                EpfYearInput(FiscalYear(2023), null, bd("100000"),
+                    interestCredited = bd("60000")),
+            ))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EpfTax.compute(listOf(
+                EpfYearInput(FiscalYear(2023), bd("600000"), null,
+                    interestCredited = bd("60000")),
+            ))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EpfTax.compute(listOf(
+                EpfYearInput(FiscalYear(2023), null, null,
+                    interestCredited = bd("60000")),
+            ))
+        }
+        // Both parts recorded: no total needed.
+        val both = EpfTax.compute(listOf(
+            EpfYearInput(FiscalYear(2023), bd("600000"), bd("100000"),
+                interestCredited = bd("60000")),
+        )).single()
+        assertMoney("350000", both.excessOwnContribution)
+        // With the total, the missing own part is the remainder.
+        val derived = EpfTax.compute(listOf(
+            EpfYearInput(FiscalYear(2023), null, bd("100000"),
+                totalContribution = bd("700000"), interestCredited = bd("60000")),
+        )).single()
+        assertMoney("350000", derived.excessOwnContribution)
+        assertTrue(derived.estimated)
     }
 
     @Test fun `epf unknown opening split stays unknown never zero`() {
@@ -370,6 +431,43 @@ class PortedTaxRulesTest {
             .fold(BigDecimal.ZERO, BigDecimal::add)
         assertMoney("0.05", total)
         assertTrue(many.costAddedByBonusLot.values.all { it.signum() >= 0 })
+    }
+
+    @Test fun `bonus stripping gain is decided to the paisa and lots sort as oracle`() {
+        fun eval(cost: String, sale: String, lots: List<BonusLotHeld>) =
+            BonusStripping.evaluate(
+                acquisitionDate = d("2024-03-01"), saleDate = d("2024-12-01"),
+                costTotal = bd(cost), saleConsiderationTotal = bd(sale),
+                isUnit = true, recordDate = d("2024-05-15"),
+                bonusLotsHeld = lots,
+            )
+        // Raw loss 0.008, but both sides paisa-round to 100.00:
+        // break-even, never stripped.
+        val breakEven = eval("100.004", "99.996", listOf(BonusLotHeld("b", bd("10"))))
+        assertFalse(breakEven.applies)
+        assertMoney("0", breakEven.adjustedGain)
+        // Raw loss 0.001, paisa loss 0.01 (100.01 vs 100.00): stripped.
+        val paisaLoss = eval("100.005", "100.004", listOf(BonusLotHeld("b", bd("10"))))
+        assertTrue(paisaLoss.applies)
+        assertMoney("0.01", paisaLoss.ignoredLoss)
+        assertMoney("0.01", paisaLoss.costAddedByBonusLot["b"])
+
+        // Residual paisa goes to the last lot in oracle order
+        // (quantity, existing cost, lot id), not input order:
+        // sorted z(cost 0), m(cost 5), a(cost 10), so a takes the
+        // 0.03 remainder of the 0.05 ignored loss.
+        val sorted = eval(
+            "100", "99.95",
+            listOf(
+                BonusLotHeld("z", bd("1"), bd("0")),
+                BonusLotHeld("a", bd("1"), bd("10")),
+                BonusLotHeld("m", bd("1"), bd("5")),
+            ),
+        )
+        assertTrue(sorted.applies)
+        assertMoney("0.01", sorted.costAddedByBonusLot["z"])
+        assertMoney("0.01", sorted.costAddedByBonusLot["m"])
+        assertMoney("0.03", sorted.costAddedByBonusLot["a"])
     }
 
     @Test fun `critique intraday many small fills never overshoot amount`() {
