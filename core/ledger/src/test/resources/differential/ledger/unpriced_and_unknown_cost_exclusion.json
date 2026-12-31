@@ -1,0 +1,227 @@
+{
+ "case": "unpriced_and_unknown_cost_exclusion",
+ "covers": [
+  "unpriced_exclusion",
+  "unknown_cost",
+  "multi_folio",
+  "day_change_denominator",
+  "xirr_left_out"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2024-06-03",
+    "-606"
+   ],
+   [
+    "2026-01-01",
+    "2257.5"
+   ]
+  ],
+  "day_change": {
+   "amount": "95.25",
+   "holdings_count": 2,
+   "pct": "3.717435847399746316713825739"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "100",
+    "cost_basis": "1000",
+    "day_change": null,
+    "day_change_pct": null,
+    "instrument": "eq2",
+    "market_value": null,
+    "units": "10",
+    "unrealised_gain": null
+   },
+   {
+    "account_keys": [
+     "folio1",
+     "folio2"
+    ],
+    "avg_cost": "10.67109634551495016611295681",
+    "cost_basis": "1606",
+    "day_change": "75.25",
+    "day_change_pct": "3.44827586206896551724137931",
+    "instrument": "fund",
+    "market_value": "2257.5",
+    "units": "150.5",
+    "unrealised_gain": "651.5"
+   },
+   {
+    "account_keys": [
+     "folio1"
+    ],
+    "avg_cost": null,
+    "cost_basis": null,
+    "day_change": "20",
+    "day_change_pct": "5.263157894736842105263157895",
+    "instrument": "fund_b",
+    "market_value": "400",
+    "units": "20",
+    "unrealised_gain": null
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 1,
+   "cost_unknown_value": "400",
+   "gain": "651.5",
+   "gain_pct": "40.56662515566625155666251557",
+   "holdings_count": 3,
+   "invested": "1606",
+   "net_worth": "2657.5",
+   "unpriced_count": 1
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 2,
+   "oracle_rate_pct": "20.3",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.20261424362055575"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "folio1",
+    "kind": "mf_folio"
+   },
+   {
+    "key": "folio2",
+    "kind": "mf_folio"
+   },
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "folio1",
+    "date": "2024-01-02",
+    "instrument": "fund",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "cas_mf"
+   },
+   {
+    "account": "folio2",
+    "amount": "606",
+    "date": "2024-06-03",
+    "instrument": "fund",
+    "kind": "buy",
+    "price": "12",
+    "quantity": "50.5",
+    "source": "cas_mf"
+   },
+   {
+    "account": "folio1",
+    "date": "2025-01-02",
+    "instrument": "fund_b",
+    "kind": "opening",
+    "quantity": "20",
+    "source": "cas_mf",
+    "statement_units": "20"
+   },
+   {
+    "account": "broker",
+    "date": "2024-03-01",
+    "instrument": "eq2",
+    "kind": "buy",
+    "price": "100",
+    "quantity": "10",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "amfi": "100001",
+    "isin": "INF000A01001",
+    "key": "fund",
+    "kind": "mutual_fund",
+    "name": "Synthetic Fund Growth",
+    "option": "growth"
+   },
+   {
+    "amfi": "100002",
+    "isin": "INF000A01002",
+    "key": "fund_b",
+    "kind": "mutual_fund",
+    "name": "Synthetic Fund B IDCW",
+    "option": "idcw"
+   },
+   {
+    "isin": "INE000A01002",
+    "key": "eq2",
+    "kind": "equity",
+    "name": "Synthetic Equity Two",
+    "ticker": "SYNEQ2"
+   }
+  ],
+  "prices": [
+   {
+    "current": "15",
+    "current_date": "2025-12-31",
+    "instrument": "fund",
+    "prev": "14.5",
+    "prev_date": "2025-12-30"
+   },
+   {
+    "current": "20",
+    "current_date": "2025-12-31",
+    "instrument": "fund_b",
+    "prev": "19",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "notes": [
+  "eq2 has no price: excluded from net worth/invested/gain/day-change and left out of XIRR entirely."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Unpriced + priced-unknown-cost holdings excluded correctly",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

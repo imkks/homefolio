@@ -1,0 +1,139 @@
+{
+ "case": "cas_demat_unpriced_debit_pools",
+ "covers": [
+  "cas_tradebook_pooling",
+  "linked_pooling",
+  "unknown_proceeds",
+  "xirr_left_out"
+ ],
+ "expected": {
+  "cashflows": [],
+  "day_change": {
+   "amount": "40",
+   "holdings_count": 1,
+   "pct": "7.142857142857142857142857143"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "10",
+    "cost_basis": "400",
+    "day_change": "40",
+    "day_change_pct": "7.142857142857142857142857143",
+    "instrument": "eq",
+    "market_value": "600",
+    "units": "40",
+    "unrealised_gain": "200"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "600",
+   "gain": null,
+   "proceeds": null,
+   "units": "60",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "200",
+   "gain_pct": "50",
+   "holdings_count": 1,
+   "invested": "400",
+   "net_worth": "600",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": false,
+   "excluded_count": 1,
+   "oracle_rate_pct": null,
+   "precise_annualised": false,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": null
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   },
+   {
+    "key": "demat",
+    "kind": "demat"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "demat",
+    "date": "2025-01-02",
+    "instrument": "eq",
+    "kind": "transfer_out_depository",
+    "quantity": "60",
+    "source": "cas_cdsl"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "15",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "14",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "mapping_notes": [
+  "Oracle TRANSFER_OUT depository row (market-sale narration, no price): closed match with sale_price_known=false. Homefolio: Sell with unknown price, CAS_IMPORT source, pooling consumes the broker lot; realised gain null."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Unpriced depository debit pools lots; gain/XIRR unknown",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

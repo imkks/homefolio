@@ -1,0 +1,161 @@
+{
+ "case": "intraday_netting_fees",
+ "covers": [
+  "intraday_netting",
+  "speculative",
+  "fees",
+  "xirr"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2025-06-02",
+    "-1111"
+   ],
+   [
+    "2025-06-02",
+    "1188"
+   ],
+   [
+    "2026-01-01",
+    "1300"
+   ]
+  ],
+  "day_change": {
+   "amount": "50",
+   "holdings_count": 1,
+   "pct": "4"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "100",
+    "cost_basis": "1000",
+    "day_change": "50",
+    "day_change_pct": "4",
+    "instrument": "eq",
+    "market_value": "1300",
+    "units": "10",
+    "unrealised_gain": "300"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "1111",
+   "gain": "77",
+   "sell_amount": "1188",
+   "units": "10"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "300",
+   "gain_pct": "30",
+   "holdings_count": 1,
+   "invested": "1000",
+   "net_worth": "1300",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "17.7",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.176720296018268"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "100",
+    "quantity": "10",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-06-02",
+    "fees": "11",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "110",
+    "quantity": "10",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-06-02",
+    "fees": "12",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "120",
+    "quantity": "10",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "130",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "125",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Same-day buy/sell nets intraday; older lot untouched",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

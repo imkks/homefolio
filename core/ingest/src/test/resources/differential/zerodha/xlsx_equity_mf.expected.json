@@ -1,0 +1,90 @@
+{
+  "account_external_id": "ZERODHA-AB1234",
+  "allowed_extra_homefolio_warnings": [
+    {
+      "count": 1,
+      "reason": "Homefolio XLSX layer names each imported sheet; oracle concatenates sections silently.",
+      "substring": "used for import"
+    },
+    {
+      "count": 1,
+      "reason": "Homefolio states charges unknown (null); oracle silently records fees=0. Money is gross in both.",
+      "substring": "Zerodha tradebook carries no charges/taxes"
+    }
+  ],
+  "case": "xlsx_equity_mf",
+  "covers": "XLSX numeric cells, Excel date cells, MF segment in XLSX, F&O row dropped in XLSX, charges ignored",
+  "dropped_rows": 1,
+  "events": [
+    {
+      "amount": "25005.00",
+      "date": "2024-04-01",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE002A01018",
+      "isin": "INE002A01018",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "2500.5",
+      "quantity": "10",
+      "segment": "EQ",
+      "side": "BUY",
+      "symbol": "RELIANCE",
+      "trade_id": "T3001"
+    },
+    {
+      "amount": "1001.56",
+      "date": "2024-04-02",
+      "exchange": "AMFI",
+      "fees": "0",
+      "instrument_key": "INF000A01003",
+      "isin": "INF000A01003",
+      "kind": "mutual_fund",
+      "occurrence_index": 0,
+      "price": "80.125",
+      "quantity": "12.5",
+      "segment": "MF",
+      "side": "BUY",
+      "symbol": "SAMPLEFLEXI",
+      "trade_id": null
+    },
+    {
+      "amount": "20500.00",
+      "date": "2024-04-03",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE467B01029",
+      "isin": "INE467B01029",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "4100",
+      "quantity": "5",
+      "segment": "EQ",
+      "side": "SELL",
+      "symbol": "TCS",
+      "trade_id": "T3003"
+    }
+  ],
+  "expected_account_masked": "XX1234",
+  "file": "xlsx_equity_mf.xlsx",
+  "format": "xlsx",
+  "input_rows": 4,
+  "parser_version": "zerodha-v2",
+  "period_end": "2024-04-03",
+  "period_start": "2024-04-01",
+  "provenance": {
+    "account_external_id": "oracle",
+    "allowed_extra_homefolio_warnings": "pinned classified divergences, exact counts",
+    "dropped_rows": "reference: input_rows - oracle events",
+    "events": "oracle",
+    "expected_account_masked": "reference: mask of oracle external id",
+    "input_rows": "reference: counted at construction",
+    "parser_version": "oracle",
+    "period_end": "oracle",
+    "period_start": "oracle",
+    "warnings": "oracle"
+  },
+  "warnings": [
+    "Skipped 1 non-delivery segment row(s) (FO:1 row 5); only EQ/MF/delivery rows are imported."
+  ]
+}

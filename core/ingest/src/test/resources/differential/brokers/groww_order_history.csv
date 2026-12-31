@@ -1,0 +1,4 @@
+Stock name,Symbol,ISIN,Type,Quantity,Value,Exchange,Exchange Order Id,Execution date and time,Order status
+Acme Ltd,ACME,INE123A01012,BUY,10,1234.56,NSE,ORD1,05/04/2024 10:15:00,Executed
+Acme Ltd,ACME,INE123A01012,SELL,4,560.00,NSE,ORD2,06/04/2024 11:00:00,Executed
+Acme Ltd,ACME,INE123A01012,SELL,5,700.00,NSE,ORD3,06/04/2024 11:05:00,Pending

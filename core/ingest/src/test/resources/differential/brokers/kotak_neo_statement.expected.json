@@ -1,0 +1,35 @@
+{
+  "case": "kotak_neo_statement",
+  "events": [
+    {
+      "amount": "1234.50",
+      "detail": {
+        "stt": "1.00"
+      },
+      "event_type": "BUY",
+      "fees": "12.00",
+      "isin": "INE123A01012",
+      "kind": "equity",
+      "price": "123.45",
+      "quantity": "10",
+      "trade_date": "2024-04-05"
+    },
+    {
+      "amount": "560.00",
+      "detail": {
+        "stt": "0.56"
+      },
+      "event_type": "SELL",
+      "fees": "11.00",
+      "isin": "INE123A01012",
+      "kind": "equity",
+      "price": "140.00",
+      "quantity": "4",
+      "trade_date": "2024-04-06"
+    }
+  ],
+  "file": "kotak_neo_statement.csv",
+  "provenance": "oracle: mapped.py parse_with_recipe, bundled recipe, pinned commit",
+  "recipe": "kotak_neo_transaction_statement",
+  "warnings": []
+}

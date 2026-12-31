@@ -1,0 +1,37 @@
+{
+  "case": "groww_order_history",
+  "events": [
+    {
+      "amount": "1234.56",
+      "detail": {
+        "transaction_id": "ORD1"
+      },
+      "event_type": "BUY",
+      "fees": "0",
+      "isin": "INE123A01012",
+      "kind": "equity",
+      "price": "123.45600000",
+      "quantity": "10",
+      "trade_date": "2024-04-05"
+    },
+    {
+      "amount": "560.00",
+      "detail": {
+        "transaction_id": "ORD2"
+      },
+      "event_type": "SELL",
+      "fees": "0",
+      "isin": "INE123A01012",
+      "kind": "equity",
+      "price": "140.00000000",
+      "quantity": "4",
+      "trade_date": "2024-04-06"
+    }
+  ],
+  "file": "groww_order_history.csv",
+  "provenance": "oracle: mapped.py parse_with_recipe, bundled recipe, pinned commit",
+  "recipe": "groww_stocks_order_history",
+  "warnings": [
+    "Left out 1 row: Order status: Pending (1 row)."
+  ]
+}

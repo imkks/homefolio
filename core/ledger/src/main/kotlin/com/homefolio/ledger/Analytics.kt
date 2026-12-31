@@ -4,7 +4,6 @@ import com.homefolio.model.AssetClass
 import com.homefolio.model.DataQuality
 import com.homefolio.model.Instrument
 import com.homefolio.model.QualityReason
-import com.homefolio.model.roundToPaisa
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -16,6 +15,8 @@ data class PriceQuote(
     val pricePerUnit: BigDecimal,
     val previousPricePerUnit: BigDecimal? = null,
     val asOfDate: LocalDate? = null,
+    /** Date of [previousPricePerUnit] (distinct earlier NAV / prev close). */
+    val previousAsOfDate: LocalDate? = null,
     /** Latest price older than the stale window: label it, don't
      * present it as today's. */
     val isStale: Boolean = false,
@@ -28,13 +29,12 @@ data class DayChange(
 )
 
 fun dayChange(currentValue: BigDecimal, previousValue: BigDecimal): DayChange {
+    // Chavanni day_chg = (price - prev_price) * units, unrounded;
+    // rounding is presentation-only, so sums stay exact here.
     val exact = currentValue - previousValue
-    val amount = exact.roundToPaisa()
-    // Percent from the exact difference, not the paisa-rounded amount,
-    // so a sub-paisa move does not report a flat 0%.
     val percent = if (previousValue.signum() <= 0) null
     else exact.divide(previousValue, 8, RoundingMode.HALF_UP)
-    return DayChange(amount, percent)
+    return DayChange(exact, percent)
 }
 
 data class ValuedHolding(
@@ -88,27 +88,32 @@ object Analytics {
                 ?.takeIf { it.pricePerUnit.signum() > 0 }
             var quality = holding.quality
             if (quote == null) quality = quality.with(QualityReason.MISSING_PRICE)
-            val marketValue = quote?.let { (holding.quantity * it.pricePerUnit).roundToPaisa() }
+            val marketValue = quote?.let { holding.quantity * it.pricePerUnit }
             val unrealised = if (marketValue != null && holding.totalInvested != null)
-                (marketValue - holding.totalInvested).roundToPaisa() else null
+                marketValue - holding.totalInvested else null
             val previousPrice = quote?.previousPricePerUnit
                 ?.takeIf { it.signum() > 0 }
-            val change = if (previousPrice != null && marketValue != null) {
-                dayChange(marketValue, (holding.quantity * previousPrice).roundToPaisa())
+            // (price - prev) * units exactly; denominator is the
+            // contributors' previous value only (day_change_summary).
+            val change = if (previousPrice != null && quote != null) {
+                dayChange(
+                    holding.quantity * quote.pricePerUnit,
+                    holding.quantity * previousPrice,
+                )
             } else null
             ValuedHolding(holding, quote?.pricePerUnit, marketValue, unrealised, change, quality)
         }
 
         val totalKnown = valued.mapNotNull { it.marketValue }
-            .fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
+            .fold(BigDecimal.ZERO, BigDecimal::add)
         val missing = valued.count { it.marketValue == null }
         val totalUnrealised = if (valued.all { it.unrealisedGain != null })
-            valued.mapNotNull { it.unrealisedGain }.fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
+            valued.mapNotNull { it.unrealisedGain }.fold(BigDecimal.ZERO, BigDecimal::add)
         else null
         val contributors = valued.filter { it.dayChange != null && it.marketValue != null }
         val totalDayChange = if (contributors.isNotEmpty()) {
             val amount = contributors.mapNotNull { it.dayChange?.amount }
-                .fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
+                .fold(BigDecimal.ZERO, BigDecimal::add)
             val previous = contributors.fold(BigDecimal.ZERO) { acc, v ->
                 acc + (v.marketValue!! - v.dayChange!!.amount)
             }
@@ -143,7 +148,7 @@ object Analytics {
             .filter { it.marketValue != null && it.marketValue.signum() > 0 }
             .groupBy { instruments[it.holding.key.instrumentId]?.assetClass ?: AssetClass.OTHER }
             .mapValues { (_, list) ->
-                list.mapNotNull { it.marketValue }.fold(BigDecimal.ZERO, BigDecimal::add).roundToPaisa()
+                list.mapNotNull { it.marketValue }.fold(BigDecimal.ZERO, BigDecimal::add)
             }
         val total = byClass.values.fold(BigDecimal.ZERO, BigDecimal::add)
         if (total.signum() == 0) return emptyList()

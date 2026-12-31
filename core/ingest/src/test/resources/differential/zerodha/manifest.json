@@ -1,0 +1,100 @@
+{
+  "area": "zerodha_tradebook",
+  "cases": [
+    {
+      "covers": "equity buy/sell, BSE, auction, charges/tax columns ignored (gross amount), half-even paise rounding, chronological sort of out-of-order rows",
+      "dropped_rows": 0,
+      "events": 5,
+      "expected_file": "equity_charges.expected.json",
+      "file": "equity_charges.csv",
+      "fixture_sha256": "2c7abdc5700ba51ae8e36b03da72fdb687fd413050cc456b8cc9ded2c8dd6c6a",
+      "format": "csv",
+      "input_rows": 5,
+      "name": "equity_charges",
+      "oracle_warnings": 0
+    },
+    {
+      "covers": "MF segment buy/sell fractional units, ETF kind in MF segment, MF without ISIN (warning + NSE:SYMBOL key), mixed EQ row",
+      "dropped_rows": 0,
+      "events": 5,
+      "expected_file": "mf_segment.expected.json",
+      "file": "mf_segment.csv",
+      "fixture_sha256": "e8f202a1614d77f7a18d45839d08155b67f80e7303e650f04857350e680a567a",
+      "format": "csv",
+      "input_rows": 5,
+      "name": "mf_segment",
+      "oracle_warnings": 1
+    },
+    {
+      "covers": "identical twin trades both commit (occurrence 0/1), intraday buy+sell same day, exec-time sort, buy-before-sell at equal timestamp",
+      "dropped_rows": 0,
+      "events": 6,
+      "expected_file": "twins_intraday.expected.json",
+      "file": "twins_intraday.csv",
+      "fixture_sha256": "990208b85e5f409256b5220d2c2dfdf89d10b7273241131d374abbfd4601684e",
+      "format": "csv",
+      "input_rows": 6,
+      "name": "twins_intraday",
+      "oracle_warnings": 0
+    },
+    {
+      "covers": "malformed bad date/qty/price, negative/zero qty, negative price, missing symbol, unsupported trade_type, F&O segment exclusion (FO and F&O), duplicate trade_id dropped, zero-price row kept with warning",
+      "dropped_rows": 11,
+      "events": 2,
+      "expected_file": "malformed_fo.expected.json",
+      "file": "malformed_fo.csv",
+      "fixture_sha256": "d2582469830ff45bf824d5bd0e24150ec25cb162fc3bc4af94da8381a4ced557",
+      "format": "csv",
+      "input_rows": 13,
+      "name": "malformed_fo",
+      "oracle_warnings": 11
+    },
+    {
+      "covers": "XLSX numeric cells, Excel date cells, MF segment in XLSX, F&O row dropped in XLSX, charges ignored",
+      "dropped_rows": 1,
+      "events": 3,
+      "expected_file": "xlsx_equity_mf.expected.json",
+      "file": "xlsx_equity_mf.xlsx",
+      "fixture_sha256": "4b27ba40cd6628ca537297a7d5998beb5cfc93da1fdfc1865e9b17963089bd25",
+      "format": "xlsx",
+      "input_rows": 4,
+      "name": "xlsx_equity_mf",
+      "oracle_warnings": 1
+    },
+    {
+      "covers": "multi-sheet XLSX concatenation (EQ + MF sheets), headerless Notes sheet, string-typed XLSX cells",
+      "dropped_rows": 0,
+      "events": 4,
+      "expected_file": "xlsx_multisheet.expected.json",
+      "file": "xlsx_multisheet.xlsx",
+      "fixture_sha256": "dab67a26c3a7859009725d6b5930c5e098663affa7fa589faab92e7440b5db64",
+      "format": "xlsx",
+      "input_rows": 4,
+      "name": "xlsx_multisheet",
+      "oracle_warnings": 0
+    },
+    {
+      "covers": "spaced alias headers, missing ISIN warning, missing segment/exchange defaults, no client id (ZERODHA-PRIMARY fallback)",
+      "dropped_rows": 0,
+      "events": 2,
+      "expected_file": "spaced_headers_no_client.expected.json",
+      "file": "spaced_headers_no_client.csv",
+      "fixture_sha256": "95efc5140e340155efdf880c6afb26e4293400e71fbe341f995ab0ba5f410add",
+      "format": "csv",
+      "input_rows": 2,
+      "name": "spaced_headers_no_client",
+      "oracle_warnings": 1
+    }
+  ],
+  "generator": "tools/differential/gen_zerodha.py",
+  "oracle": {
+    "commit": "82c60bf17e3eb527fe77d8c1e4cc747a8d8f0bf1",
+    "parser": "src/chavanni/core/ingest/parsers/zerodha.py:parse_zerodha_tradebook",
+    "repo": "chavanni"
+  },
+  "provenance": {
+    "events_warnings_period_account": "oracle",
+    "input_rows_dropped_rows_masked_account": "reference arithmetic on oracle output, labelled per case; not oracle proof"
+  },
+  "schema": 1
+}

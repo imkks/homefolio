@@ -1,0 +1,157 @@
+{
+ "case": "split_then_partial_sell",
+ "covers": [
+  "split",
+  "fifo",
+  "realised_gain",
+  "avg_cost"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-10100"
+   ],
+   [
+    "2025-06-02",
+    "6120"
+   ],
+   [
+    "2026-01-01",
+    "6500"
+   ]
+  ],
+  "day_change": {
+   "amount": "200",
+   "holdings_count": 1,
+   "pct": "3.174603174603174603174603175"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "50",
+    "cost_basis": "5000",
+    "day_change": "200",
+    "day_change_pct": "3.174603174603174603174603175",
+    "instrument": "eq",
+    "market_value": "6500",
+    "units": "100",
+    "unrealised_gain": "1500"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "5100",
+   "gain": "1020",
+   "proceeds": "6120",
+   "units": "102",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "1500",
+   "gain_pct": "30",
+   "holdings_count": 1,
+   "invested": "5000",
+   "net_worth": "6500",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "13.9",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.13899923336734932"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "100",
+    "quantity": "101",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-02-03",
+    "instrument": "eq",
+    "kind": "split",
+    "ratio_den": "1",
+    "ratio_num": "2"
+   },
+   {
+    "account": "broker",
+    "date": "2025-06-02",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "60",
+    "quantity": "102",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "65",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "63",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "mapping_notes": [
+  "Oracle: instrument-level CorporateAction SPLIT. Homefolio: Split event in the holding account (its projection applies a corporate action per account)."
+ ],
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "2:1 split scales units, cost preserved; sell after split",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

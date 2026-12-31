@@ -1,0 +1,338 @@
+{
+ "case": "detailed_reversals_charges",
+ "covers": [
+  "detailed KFintech single folio/scheme",
+  "unmatched SIP-rejection reversal (original in earlier statement) staged as transfer out",
+  "SIP purchase + rejection cancelled pair",
+  "reprinted KFintech stamp duty counted once",
+  "IDCW payout + TDS row (oracle drops TDS)",
+  "gift in, switch-in merger",
+  "negative and zero IDCW payout (oracle emit-drops)",
+  "redemption + STT allocation",
+  "opening/closing balance reconciliation"
+ ],
+ "evidence": {
+  "homefolio_input": "positioned word-box atoms from the same text placements (parseCamsCasAtoms); PdfBox extraction on a real file is NOT covered by this harness",
+  "oracle_input": "synthetic PDF bytes (PDFium glyph extraction)",
+  "synthetic": "fake investor/PAN placeholder/folios/ISINs/AMCs; no real statement data"
+ },
+ "expected": {
+  "accounts": [
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "coverage_end": "2024-03-31",
+    "coverage_start": "2023-04-01",
+    "folio": "13572468",
+    "pan_masked": "XXXXX1234F"
+   }
+  ],
+  "cancelled": [
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "amount": "6000",
+    "date": "2023-05-02",
+    "description": "",
+    "detail": {},
+    "event_type": "BUY",
+    "fees": "0",
+    "folio": "13572468",
+    "isin": "MF:GAMMA_EQUITY_FUND_-_GROWTH",
+    "price": "0",
+    "quantity": "60",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "amount": "6000",
+    "date": "2023-05-05",
+    "description": "",
+    "detail": {},
+    "event_type": "TRANSFER_OUT",
+    "fees": "0",
+    "folio": "13572468",
+    "isin": "MF:GAMMA_EQUITY_FUND_-_GROWTH",
+    "price": "0",
+    "quantity": "60",
+    "stt": null
+   }
+  ],
+  "cas_type": "DETAILED",
+  "events": [
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "amount": "1000",
+    "date": "2023-04-03",
+    "description": "SIP Rejection - Insufficient Balance",
+    "detail": {
+     "cas_reversal": true
+    },
+    "event_type": "TRANSFER_OUT",
+    "fees": "0",
+    "folio": "13572468",
+    "isin": "MF:GAMMA_EQUITY_FUND_-_GROWTH",
+    "price": "100",
+    "quantity": "10",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "amount": "190",
+    "date": "2023-06-01",
+    "description": "IDCW - Payout @ Rs.1.00 per unit",
+    "detail": {},
+    "event_type": "DIVIDEND",
+    "fees": "0",
+    "folio": "13572468",
+    "isin": "MF:GAMMA_EQUITY_FUND_-_GROWTH",
+    "price": "0",
+    "quantity": "0",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "amount": "1200",
+    "date": "2023-06-15",
+    "description": "Gift In Folio No: 24681357",
+    "detail": {
+     "acquired_known": false,
+     "cost_known": false,
+     "transfer_reason": "gift"
+    },
+    "event_type": "TRANSFER_IN",
+    "fees": "0",
+    "folio": "13572468",
+    "isin": "MF:GAMMA_EQUITY_FUND_-_GROWTH",
+    "price": "120",
+    "quantity": "10",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "amount": "2600",
+    "date": "2023-07-01",
+    "description": "Switch In - Merger",
+    "detail": {
+     "acquired_known": false,
+     "cost_known": false
+    },
+    "event_type": "SWITCH_IN_MERGER",
+    "fees": "0",
+    "folio": "13572468",
+    "isin": "MF:GAMMA_EQUITY_FUND_-_GROWTH",
+    "price": "130",
+    "quantity": "20",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "amount": "4400",
+    "date": "2023-10-02",
+    "description": "Redemption",
+    "detail": {},
+    "event_type": "SELL",
+    "fees": "0",
+    "folio": "13572468",
+    "isin": "MF:GAMMA_EQUITY_FUND_-_GROWTH",
+    "price": "220",
+    "quantity": "20",
+    "stt": "0.44"
+   }
+  ],
+  "file_type": "KFINTECH",
+  "parser_version": "cas-v3",
+  "raw_schemes": [
+   {
+    "amc": "Gamma Mutual Fund",
+    "close": "200",
+    "close_calculated": "200",
+    "folio": "13572468",
+    "isin": null,
+    "open": "200",
+    "rta": "KFINTECH",
+    "rta_code": "GHI55",
+    "scheme": "Gamma Equity Fund - Growth",
+    "transactions": [
+     {
+      "amount": "-1000",
+      "balance": "190",
+      "date": "2023-04-03",
+      "description": "SIP Rejection - Insufficient Balance",
+      "nav": "100",
+      "type": "REVERSAL",
+      "units": "-10"
+     },
+     {
+      "amount": "6000",
+      "balance": "250",
+      "date": "2023-05-02",
+      "description": "Purchase - SIP",
+      "nav": "100",
+      "type": "PURCHASE_SIP",
+      "units": "60"
+     },
+     {
+      "amount": "0.3",
+      "balance": "250",
+      "date": "2023-05-02",
+      "description": "Stamp Duty",
+      "nav": null,
+      "type": "STAMP_DUTY_TAX",
+      "units": null
+     },
+     {
+      "amount": "0.3",
+      "balance": "250",
+      "date": "2023-05-02",
+      "description": "Stamp Duty",
+      "nav": null,
+      "type": "STAMP_DUTY_TAX",
+      "units": null
+     },
+     {
+      "amount": "-6000",
+      "balance": "190",
+      "date": "2023-05-05",
+      "description": "SIP Rejection - Payment Not Received",
+      "nav": "100",
+      "type": "REVERSAL",
+      "units": "-60"
+     },
+     {
+      "amount": "190",
+      "balance": "190",
+      "date": "2023-06-01",
+      "description": "IDCW - Payout @ Rs.1.00 per unit",
+      "nav": null,
+      "type": "DIVIDEND_PAYOUT",
+      "units": null
+     },
+     {
+      "amount": "19",
+      "balance": "190",
+      "date": "2023-06-01",
+      "description": "TDS on IDCW",
+      "nav": null,
+      "type": "TDS_TAX",
+      "units": null
+     },
+     {
+      "amount": "1200",
+      "balance": "200",
+      "date": "2023-06-15",
+      "description": "Gift In Folio No: 24681357",
+      "nav": "120",
+      "type": "GIFT_IN",
+      "units": "10"
+     },
+     {
+      "amount": "2600",
+      "balance": "220",
+      "date": "2023-07-01",
+      "description": "Switch In - Merger",
+      "nav": "130",
+      "type": "SWITCH_IN_MERGER",
+      "units": "20"
+     },
+     {
+      "amount": "-110",
+      "balance": "220",
+      "date": "2023-08-01",
+      "description": "IDCW - Payout @ Rs.0.50 per unit",
+      "nav": null,
+      "type": "DIVIDEND_PAYOUT",
+      "units": null
+     },
+     {
+      "amount": "0",
+      "balance": "220",
+      "date": "2023-09-01",
+      "description": "IDCW - Payout @ Rs.0.00 per unit",
+      "nav": null,
+      "type": "DIVIDEND_PAYOUT",
+      "units": "0"
+     },
+     {
+      "amount": "-4400",
+      "balance": "200",
+      "date": "2023-10-02",
+      "description": "Redemption",
+      "nav": "220",
+      "type": "REDEMPTION",
+      "units": "-20"
+     },
+     {
+      "amount": "0.44",
+      "balance": "200",
+      "date": "2023-10-02",
+      "description": "STT Paid",
+      "nav": null,
+      "type": "STT_TAX",
+      "units": null
+     }
+    ],
+    "valuation": {
+     "cost": "21000",
+     "date": "2024-03-31",
+     "nav": "230",
+     "value": "46000"
+    }
+   }
+  ],
+  "snapshots": [
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "13572468",
+    "isin": "MF:GAMMA_EQUITY_FUND_-_GROWTH",
+    "reported_units": "200",
+    "reported_value": "46000"
+   }
+  ],
+  "source_kind": "cas_kfintech",
+  "statement_period": {
+   "from": "01-Apr-2023",
+   "to": "31-Mar-2024"
+  },
+  "warnings": [
+   "Unmatched REVERSAL (-10.000 units) on 2023-04-03 in folio 13572468 recorded as non-taxable TRANSFER_OUT.",
+   "Matched and cancelled REVERSAL on 2023-05-05 in folio 13572468 (Gamma Equity Fund - Growth).",
+   "Scheme merger allotment (SWITCH_IN_MERGER) on 2023-07-01 in folio 13572468: verify original acquisition date/cost if merging from a pre-existing scheme.",
+   "GIFT_IN on 2023-06-15 in folio 13572468: the cost and purchase date belong to the previous owner; enter them until then they are unknown.",
+   "Skipped negative dividend payout (\u2212\u20b9110.00) on 2023-08-01 in folio 13572468."
+  ]
+ },
+ "known_divergences": {
+  "items": [
+   "detailed printed ISIN: Homefolio keeps the inline printed ISIN; casparser detailed returns ISIN only from its MFISIN database, so a fake/unlisted ISIN yields oracle identity MF:<scheme name>. Scheme name/AMC/folio/amounts are still oracle-compared exactly.",
+   "summary folio identity: casparser summary keys folios by folio number alone (same folio under two AMCs merges into the first AMC's folio/account); Homefolio keys (amc, folio).",
+   "MISC and figure-less UNKNOWN rows: oracle drops them (cas_pdf.py:1083-1084); Homefolio auto-excludes them counted-skipped, never NeedsReview. TDS, figured UNKNOWN and emit-dropped (negative/zero) dividend rows stay visible as type=null non-committable review copies (TDS is a tax credit, not an expense/CHARGE; flagged decision for Keshav/Shantanu to reverse explicitly). None enter the reversal pool or emit as cancelled legs. Counts/amounts are derived from the oracle raw layer in the test.",
+   "dividend payout with no NAV printed: oracle price 0, Homefolio null (unknown is null in its model; quantity is 0 in both).",
+   "summary opening lot: oracle OPENING_LOT event vs Homefolio summary-opening holding; detailed opening balance: oracle snapshot only vs Homefolio snapshot-reconcile holding (committable=false).",
+   "summary opening lot with no cost printed: oracle OPENING_LOT amount falls back to valuation value with cost_known=false (cas_pdf.py:1316-1317); Homefolio summary-opening holding keeps costValue absent and costKnown=false with currentValue=value and price=NAV (or value/close), so the value is never mistaken for a known cost. Asserted exactly in the test, not hidden."
+  ],
+  "provenance": "classified-reference"
+ },
+ "oracle": "Chavanni v0.7.0 @82c60bf cas_pdf._parse_cas_pdf_local + pinned casparser read_cas_pdf, run on the synthetic PDF detailed_reversals_charges.pdf generated by gen_cas.py",
+ "printed_schemes": {
+  "provenance": "construction",
+  "schemes": [
+   {
+    "amc": "Gamma Mutual Fund",
+    "folio": "13572468",
+    "isin": "INF000C01025",
+    "scheme": "Gamma Equity Fund - Growth"
+   }
+  ]
+ },
+ "provenance": "oracle",
+ "source_hint": "KFINTECH_CAS"
+}

@@ -1,0 +1,170 @@
+{
+ "case": "demerger_known_gap",
+ "covers": [
+  "demerger",
+  "known_gap",
+  "cost_apportionment"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2026-01-01",
+    "1600"
+   ]
+  ],
+  "day_change": {
+   "amount": "150",
+   "holdings_count": 2,
+   "pct": "10.34482758620689655172413793"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "8",
+    "cost_basis": "800",
+    "day_change": "100",
+    "day_change_pct": "9.090909090909090909090909091",
+    "instrument": "eq",
+    "market_value": "1200",
+    "units": "100",
+    "unrealised_gain": "400"
+   },
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "2",
+    "cost_basis": "200",
+    "day_change": "50",
+    "day_change_pct": "14.28571428571428571428571429",
+    "instrument": "newco",
+    "market_value": "400",
+    "units": "100",
+    "unrealised_gain": "200"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "0",
+   "gain": "0",
+   "proceeds": "0",
+   "units": "0",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "600",
+   "gain_pct": "60",
+   "holdings_count": 2,
+   "invested": "1000",
+   "net_worth": "1600",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "26.5",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.26491106406735176"
+  }
+ },
+ "hf_status": "known_gap",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-02-03",
+    "instrument": "eq",
+    "kind": "demerger",
+    "new_instrument": "newco",
+    "ratio_den": "1",
+    "ratio_num": "1",
+    "retained_cost_pct": "80"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   },
+   {
+    "isin": "INE000A01005",
+    "key": "newco",
+    "kind": "equity",
+    "name": "Synthetic NewCo",
+    "ticker": "SYNNEW"
+   }
+  ],
+  "prices": [
+   {
+    "current": "12",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "11",
+    "prev_date": "2025-12-30"
+   },
+   {
+    "current": "4",
+    "current_date": "2025-12-31",
+    "instrument": "newco",
+    "prev": "3.5",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "known_gap_reason": "Same as merger_known_gap: no demerger event type / cost apportionment in Homefolio yet. Oracle expectation pinned, not asserted, not dropped.",
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Demerger 1:1, 80% cost retained (KNOWN GAP)",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

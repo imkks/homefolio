@@ -1,0 +1,31 @@
+{
+ "cases": [
+  {
+   "accounts": 3,
+   "cancelled": 2,
+   "case": "detailed_multi_folio",
+   "events": 10,
+   "provenance": "oracle",
+   "snapshots": 3,
+   "source_hint": "CAMS_CAS"
+  },
+  {
+   "accounts": 1,
+   "cancelled": 2,
+   "case": "detailed_reversals_charges",
+   "events": 5,
+   "provenance": "oracle",
+   "snapshots": 1,
+   "source_hint": "KFINTECH_CAS"
+  },
+  {
+   "accounts": 4,
+   "cancelled": 0,
+   "case": "summary_multi_amc",
+   "events": 4,
+   "provenance": "oracle",
+   "snapshots": 5,
+   "source_hint": "CAMS_CAS"
+  }
+ ]
+}

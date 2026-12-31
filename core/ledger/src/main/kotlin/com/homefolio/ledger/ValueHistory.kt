@@ -3,6 +3,7 @@ package com.homefolio.ledger
 import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.Fee
 import com.homefolio.model.Interest
 import com.homefolio.model.LedgerEvent
@@ -148,8 +149,9 @@ object PortfolioAnalytics {
     fun tradePrices(
         events: Collection<LedgerEvent>,
         scope: PanScope = PanScope.Family,
+        context: ProjectionContext = ProjectionContext(),
     ): List<DatedPrice> {
-        val scoped = events.filter { scope.includes(it.meta.personId) }
+        val scoped = events.filter { scope.includes(context.effectivePersonId(it)) }
         // Aggregate same instrument/date trades quantity-weighted: with
         // several buys/sells that day, whichever happened to sort first
         // is not the day's price.
@@ -158,6 +160,12 @@ object PortfolioAnalytics {
             val date = event.meta.businessDate ?: continue
             val (quantity, amount) = when (event) {
                 is Buy -> event.quantity to (
+                    if (event.totalCost.isNonInr() || event.fees.isNonInr()) continue
+                    else event.resolvedTotalCost.inrAmountOrNull() ?: continue
+                    )
+                // Reinvest NAV is a market price that day (oracle
+                // MARKET_PRICE_EVENTS includes DIVIDEND_REINVEST).
+                is DividendReinvest -> event.quantity to (
                     if (event.totalCost.isNonInr() || event.fees.isNonInr()) continue
                     else event.resolvedTotalCost.inrAmountOrNull() ?: continue
                     )
@@ -195,31 +203,38 @@ object PortfolioAnalytics {
         from: LocalDate,
         to: LocalDate,
         maxPoints: Int = MAX_VALUE_POINTS,
+        context: ProjectionContext = ProjectionContext(),
     ): List<ValuePoint> {
         if (to.isBefore(from) || maxPoints < 2) return emptyList()
-        val book = PriceBook(prices + tradePrices(events, scope), corporateActions(events, scope))
+        val book = PriceBook(
+            prices + tradePrices(events, scope, context),
+            corporateActions(events, scope),
+        )
         val candidates = sortedSetOf(from, to)
         book.dates.forEach { if (!it.isBefore(from) && !it.isAfter(to)) candidates += it }
         events.forEach { event ->
             val date = event.meta.businessDate
             if (date != null && !date.isBefore(from) && !date.isAfter(to) &&
-                scope.includes(event.meta.personId)
+                scope.includes(context.effectivePersonId(event))
             ) {
                 candidates += date
             }
         }
         val dates = thin(candidates.toList(), maxPoints)
         return dates.map { date ->
-            val valuation = valueAt(events, book, scope, date, inclusive = true, excluded = emptySet())
+            val valuation = valueAt(
+                events, book, scope, date, inclusive = true,
+                excluded = emptySet(), context = context,
+            )
             // Instruments held only through undated events cannot be
             // placed at this date; count them instead of valuing them
             // as if they had always been there.
             val heldIncludingUndated = HoldingsProjector.project(
-                events, asOf = date, scope = scope,
+                events, asOf = date, scope = scope, context = context,
             ).holdings.map { it.key.instrumentId }.toSet()
             val heldDated = HoldingsProjector.project(
                 events, asOf = date, scope = scope,
-                undated = UndatedEventPolicy.EXCLUDE,
+                undated = UndatedEventPolicy.EXCLUDE, context = context,
             ).holdings.map { it.key.instrumentId }.toSet()
             ValuePoint(
                 date = date,
@@ -239,7 +254,11 @@ object PortfolioAnalytics {
      * Dividend/Interest −amount (cash leaves the tracked holdings, so it is
      * added back through the split), Fee +amount (drag, as if paid from the
      * portfolio), OpeningLot/TransferIn +market value on arrival,
-     * TransferOut −market value on departure. Split/Bonus are not flows.
+     * TransferOut −market value on departure. Split/Bonus are not flows,
+     * and neither is a dividend reinvestment: the new units raise the
+     * holding's value with no external flow, so the reinvested dividend
+     * counts as return exactly as a paid-out dividend added back does
+     * (oracle: DIVIDEND_REINVEST in neither INFLOW nor OUTFLOW types).
      * The base is the value at [from] including that day's events; flows in
      * (from, to] split the period. A sub-period return is
      * `(valueAfter(flow day) − flow) / valueAfter(previous flow) − 1`
@@ -255,6 +274,7 @@ object PortfolioAnalytics {
         scope: PanScope = PanScope.Family,
         from: LocalDate,
         to: LocalDate,
+        context: ProjectionContext = ProjectionContext(),
     ): TwrResult {
         fun unavailable(
             reason: String,
@@ -271,14 +291,17 @@ object PortfolioAnalytics {
         if (!to.isAfter(from)) {
             return unavailable("period is too short to measure")
         }
-        val book = PriceBook(prices + tradePrices(events, scope), corporateActions(events, scope))
-        val scoped = events.filter { scope.includes(it.meta.personId) }
+        val book = PriceBook(
+            prices + tradePrices(events, scope, context),
+            corporateActions(events, scope),
+        )
+        val scoped = events.filter { scope.includes(context.effectivePersonId(it)) }
         val effective = effectiveEventsOf(scoped, asOf = to)
 
         // Never-priced instruments that are held or flow inside the window
         // are excluded from value and flows alike (disclosed, not zeroed).
-        val heldIds = heldInstrumentIds(events, scope, from) +
-            heldInstrumentIds(events, scope, to)
+        val heldIds = heldInstrumentIds(events, scope, from, context) +
+            heldInstrumentIds(events, scope, to, context)
         val flowEvents = effective.filter { event ->
             val date = event.meta.businessDate
             date != null && date.isAfter(from) && !date.isAfter(to)
@@ -291,7 +314,7 @@ object PortfolioAnalytics {
             .filter { it.meta.businessDate == null && it !is OpeningLot }
             .map { it.meta.instrumentId }
             .toSet()
-            .intersect(relevantIds + heldInstrumentIdsIncludingUndated(events, scope, to))
+            .intersect(relevantIds + heldInstrumentIdsIncludingUndated(events, scope, to, context))
         val excluded = relevantIds.filter { !book.hasPriceOnOrBefore(it, to) }.toSet() +
             undatedIds
 
@@ -313,7 +336,8 @@ object PortfolioAnalytics {
                 is TransferIn -> marketValueOf(event.quantity, event.meta.instrumentId, date, book)
                 is TransferOut -> marketValueOf(event.quantity, event.meta.instrumentId, date, book)
                     ?.negate()
-                is Split, is Bonus, is com.homefolio.model.Reversal -> BigDecimal.ZERO
+                is Split, is Bonus, is com.homefolio.model.Reversal,
+                is DividendReinvest -> BigDecimal.ZERO
             }
             if (flow == null) {
                 unknownFlows++
@@ -340,7 +364,7 @@ object PortfolioAnalytics {
         // Base value at `from`; if the portfolio was empty/unpriced then,
         // the period honestly starts at the first contribution instead.
         var start = from
-        var base = valueAt(events, book, scope, from, inclusive = true, excluded = excluded)
+        var base = valueAt(events, book, scope, from, inclusive = true, excluded = excluded, context = context)
         noteBoundary(base)
         if (base.knownValue == null || base.knownValue.signum() == 0) {
             val firstFlowDate = flowsByDate.keys.firstOrNull()
@@ -349,7 +373,7 @@ object PortfolioAnalytics {
                     excluded = excluded.size, undatedExcluded = undatedIds.size,
                 )
             start = firstFlowDate
-            base = valueAt(events, book, scope, start, inclusive = true, excluded = excluded)
+            base = valueAt(events, book, scope, start, inclusive = true, excluded = excluded, context = context)
             noteBoundary(base)
             if (base.knownValue == null || base.knownValue.signum() == 0) {
                 return unavailable(
@@ -371,7 +395,7 @@ object PortfolioAnalytics {
         var previousAfter = base.knownValue!!
         for ((date, flow) in flowsByDate) {
             if (!date.isAfter(start)) continue
-            val after = valueAt(events, book, scope, date, inclusive = true, excluded = excluded)
+            val after = valueAt(events, book, scope, date, inclusive = true, excluded = excluded, context = context)
             noteBoundary(after)
             if (after.unpricedInstrumentIds.isNotEmpty()) {
                 return unavailable(
@@ -404,7 +428,7 @@ object PortfolioAnalytics {
             previousAfter = afterValue
         }
 
-        val end = valueAt(events, book, scope, to, inclusive = true, excluded = excluded)
+        val end = valueAt(events, book, scope, to, inclusive = true, excluded = excluded, context = context)
         noteBoundary(end)
         if (end.unpricedInstrumentIds.isNotEmpty()) {
             return unavailable(
@@ -518,18 +542,20 @@ object PortfolioAnalytics {
         events: Collection<LedgerEvent>,
         scope: PanScope,
         date: LocalDate,
+        context: ProjectionContext = ProjectionContext(),
     ): Set<UUID> =
         HoldingsProjector.project(
             events, asOf = date, scope = scope,
-            undated = UndatedEventPolicy.EXCLUDE,
+            undated = UndatedEventPolicy.EXCLUDE, context = context,
         ).holdings.map { it.key.instrumentId }.toSet()
 
     private fun heldInstrumentIdsIncludingUndated(
         events: Collection<LedgerEvent>,
         scope: PanScope,
         date: LocalDate,
+        context: ProjectionContext = ProjectionContext(),
     ): Set<UUID> =
-        HoldingsProjector.project(events, asOf = date, scope = scope)
+        HoldingsProjector.project(events, asOf = date, scope = scope, context = context)
             .holdings.map { it.key.instrumentId }.toSet()
 
     /**
@@ -545,11 +571,12 @@ object PortfolioAnalytics {
         date: LocalDate,
         inclusive: Boolean,
         excluded: Set<UUID>,
+        context: ProjectionContext = ProjectionContext(),
     ): Valuation {
         val asOf = if (inclusive) date else date.minusDays(1)
         val holdings = HoldingsProjector.project(
             events, asOf = asOf, scope = scope,
-            undated = UndatedEventPolicy.EXCLUDE,
+            undated = UndatedEventPolicy.EXCLUDE, context = context,
         ).holdings
         val quantityByInstrument = holdings
             .filter { it.key.instrumentId !in excluded }
@@ -603,27 +630,21 @@ object PortfolioAnalytics {
         return picked.map { dates[it] }
     }
 
-    /** Dated split/bonus factors per instrument, for price adjustment. */
+    /**
+     * Dated split/bonus factors per instrument, for price
+     * adjustment. Canonical dedup shared with latest-price
+     * adjustment ([canonicalPriceCorporateActions]): the same
+     * action recorded per account, on ex-date in one and credit
+     * date in another, adjusts a price once, not twice. A
+     * split/bonus is an instrument fact: it adjusts prices in
+     * every scope, even when recorded under one person/account.
+     */
     private fun corporateActions(
         events: Collection<LedgerEvent>,
         scope: PanScope,
-    ): Map<UUID, List<Pair<LocalDate, BigDecimal>>> {
-        // A split/bonus is an instrument fact: it adjusts prices in
-        // every scope, even when recorded under one person/account,
-        // and the same action recorded per account applies once.
-        return effectiveEventsOf(events, asOf = null)
-            .mapNotNull { event ->
-                val date = event.meta.businessDate ?: return@mapNotNull null
-                val factor = when (event) {
-                    is Split -> event.factor
-                    is Bonus -> event.factor
-                    else -> return@mapNotNull null
-                }
-                event.meta.instrumentId to (date to factor)
-            }
-            .distinct()
-            .groupBy({ it.first }, { it.second })
-    }
+    ): Map<UUID, List<Pair<LocalDate, BigDecimal>>> =
+        canonicalPriceCorporateActions(events)
+            .mapValues { (_, actions) -> actions.map { it.date to it.factor } }
 
     /**
      * Last-observation-carried-forward price lookup. Later entries in the

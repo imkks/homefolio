@@ -36,6 +36,37 @@ are `BigDecimal`; the only `Double` in the module is the solved XIRR *rate*.
 - **As-of.** `project(events, asOf)` includes undated events, excludes later
   dated events, and applies a reversal only from its business date.
 
+## Known divergences from the Chavanni oracle (@82c60bf)
+
+Deliberate and pinned exactly by `KnownDivergencesTest` (current
+Homefolio values asserted, oracle values recorded in the test).
+Both need representation fields Homefolio does not have yet; they
+are not half-fixed in the projection.
+
+- **Proceeds: one net pool vs gross/fees/STT pools.** The oracle
+  allocates gross sale amount, sell fees and STT as three separate
+  remaining-balance paisa pools per disposal slice
+  (`engine.py:7984-7994`, `ClosedLotMatch.sale_amount` /
+  `allocated_sell_fees` / `stt`). Homefolio's `Sell` carries net
+  `totalProceeds` + `fees` (no gross, no STT) and `LotConsumption`
+  one `proceedsAllocated`, so the net pool is allocated instead.
+  Totals agree; the residual paisa can land on a different slice
+  (gross 100.00 / fees 0.51 / STT 0.11 over three 1-unit lots:
+  oracle net slices 33.12/33.13/33.13, Homefolio 33.13/33.13/33.12).
+  Fix needs gross + STT on the sell, per-slice gross/fees/STT on
+  `LotConsumption`, and the ingest mapping to fill them.
+- **Sub-paisa final slice.** The oracle's closing slice takes the
+  exact remaining amount, sub-paisa included: gross proceeds
+  99.995 over three 1-unit lots slice 33.33/33.33/33.335, and a
+  3-unit lot costing 10.004 sold singly records cost
+  3.33/3.34/3.334. Homefolio is paisa-denominated here — proceeds
+  are rounded to the paisa before allocation (99.995 → 100.00,
+  slices 33.33/33.34/33.33) and the exhausting cost slice takes the
+  residual against the lot's paisa-rounded total
+  (3.33/3.34/3.33, summing to 10.00). Carrying sub-paisa amounts
+  needs a representation/policy decision across
+  `RealizedGain`/`ClosedPosition`/tax, not a local allocation tweak.
+
 ## API surface (for tax / ingest / feeds workers)
 
 | API | Use |

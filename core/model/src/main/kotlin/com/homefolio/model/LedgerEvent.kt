@@ -63,7 +63,7 @@ private fun requireNonNegative(value: BigDecimal?, name: String) =
 private fun requireNonNegativeMoney(value: Money?, name: String) =
     requireNonNegative(value?.amount, name)
 
-/** Purchase / SIP instalment / reinvestment. Cost unknown iff both price and total are null. */
+/** Purchase / SIP instalment. Cost unknown iff both price and total are null. */
 data class Buy(
     override val meta: EventMeta,
     val quantity: BigDecimal,
@@ -87,6 +87,59 @@ data class Buy(
     /** Unit cost incl. fees, or null when unknown. Scale 8 for MF NAV precision. */
     val unitCost: BigDecimal?
         get() = resolvedTotalCost?.amount?.divide(quantity, 8, RoundingMode.HALF_UP)
+}
+
+/**
+ * IDCW/dividend reinvestment (Chavanni `DIVIDEND_REINVEST`): the dividend
+ * never left the holding, it bought more units. Lot semantics are exactly
+ * [Buy]'s (quantity at reinvest cost, FIFO from the reinvest date), but it
+ * is NOT an external cash flow — Chavanni keeps it in neither
+ * `INFLOW_TYPES` nor `OUTFLOW_TYPES` (analytics/returns.py:78-104), so
+ * XIRR/TWR/monthly cashflows emit no flow for it and the instrument is
+ * never left out of a return because of it. The reinvested amount IS
+ * dividend income (analytics/income.py:52 `INCOME_EVENT_TYPES`).
+ *
+ * [totalCost] is the lot cost incl. charges when known (oracle
+ * amount + fees); [dividendAmount] recovers the gross dividend
+ * (oracle amount) by removing separately-stated [fees].
+ * Cost unknown iff both price and total are null.
+ */
+data class DividendReinvest(
+    override val meta: EventMeta,
+    val quantity: BigDecimal,
+    val pricePerUnit: BigDecimal? = null,
+    /** Total lot cost incl. charges when known; takes precedence over qty×price. */
+    val totalCost: Money? = null,
+    val fees: Money? = null,
+) : LedgerEvent {
+    init {
+        requirePositiveQuantity(quantity)
+        requireNonNegative(pricePerUnit, "pricePerUnit")
+        requireNonNegativeMoney(totalCost, "totalCost")
+        requireNonNegativeMoney(fees, "fees")
+    }
+
+    /** Total lot cost incl. fees, or null when unknown (never zero-filled). */
+    val resolvedTotalCost: Money?
+        get() = totalCost
+            ?: pricePerUnit?.let { Money(it * quantity + (fees?.amount ?: BigDecimal.ZERO)) }
+
+    /** Unit cost incl. fees, or null when unknown. Scale 8 for MF NAV precision. */
+    val unitCost: BigDecimal?
+        get() = resolvedTotalCost?.amount?.divide(quantity, 8, RoundingMode.HALF_UP)
+
+    /**
+     * Gross dividend reinvested (income), or null when the cost is
+     * unknown. Separately-stated charges are not income; when charges
+     * were never separated they stay inside, as the source printed one
+     * combined amount.
+     */
+    val dividendAmount: Money?
+        get() = resolvedTotalCost?.let { cost ->
+            val feeAmount = fees?.takeIf { it.currency == cost.currency }?.amount
+                ?: BigDecimal.ZERO
+            Money(cost.amount - feeAmount, cost.currency)
+        }
 }
 
 /** Sale / redemption. Proceeds unknown iff both price and total are null. */

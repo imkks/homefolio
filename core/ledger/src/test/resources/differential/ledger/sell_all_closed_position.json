@@ -1,0 +1,128 @@
+{
+ "case": "sell_all_closed_position",
+ "covers": [
+  "closed_position",
+  "realised_gain",
+  "xirr",
+  "totals_zero"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2025-01-02",
+    "1500"
+   ]
+  ],
+  "day_change": {
+   "amount": null,
+   "holdings_count": 0,
+   "pct": null
+  },
+  "holdings": [],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "1000",
+   "gain": "500",
+   "proceeds": "1500",
+   "units": "100",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": null,
+   "gain_pct": null,
+   "holdings_count": 0,
+   "invested": "0",
+   "net_worth": "0",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "49.8",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.4983391778762756"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-01-02",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "15",
+    "quantity": "100",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "16",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "15.5",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Sold to zero: no holding, realised gain, XIRR from flows",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

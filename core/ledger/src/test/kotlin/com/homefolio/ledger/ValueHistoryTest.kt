@@ -2,6 +2,7 @@ package com.homefolio.ledger
 
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.EventMeta
 import com.homefolio.model.Money
 import com.homefolio.model.OpeningLot
@@ -155,6 +156,35 @@ class ValueHistoryTest {
             LocalDate.parse("2024-01-01"), LocalDate.parse("2024-03-01"),
         )
         assertRate("0.26", result.rate, tolerance = "0.00001")
+    }
+
+    @Test
+    fun `twr counts reinvested dividend as return not contribution`() {
+        // 10@100 base. On Feb 1 a 50 dividend reinvests into 0.5
+        // units at NAV 100 (no external flow); Mar 1 NAV 110 values
+        // 10.5 units at 1155. TWR = 1155/1000 - 1 = 15.5%: the
+        // reinvested dividend is return, exactly as a paid-out
+        // dividend added back. Treating it as a +50 contribution
+        // would report 10% instead.
+        val events = listOf(
+            buy("10", "100", "2024-01-01"),
+            DividendReinvest(
+                meta("2024-02-01"), BigDecimal("0.5"),
+                pricePerUnit = BigDecimal("100"),
+                totalCost = Money.of("50"),
+            ),
+        )
+        val prices = listOf(
+            price("2024-01-01", "100"),
+            price("2024-02-01", "100"),
+            price("2024-03-01", "110"),
+        )
+        val result = PortfolioAnalytics.twr(
+            events, prices, PanScope.Family,
+            LocalDate.parse("2024-01-01"), LocalDate.parse("2024-03-01"),
+        )
+        assertRate("0.155", result.rate, tolerance = "0.00001")
+        assertEquals(0, result.unknownFlowCount)
     }
 
     @Test

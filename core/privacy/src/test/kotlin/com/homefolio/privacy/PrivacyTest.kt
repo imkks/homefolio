@@ -100,6 +100,11 @@ class PrivacyTest {
         assertTrue(text.contains("off unless you turn it on"))
         assertTrue(text.contains("Never sent"))
         assertTrue(text.contains("PAN"))
+        // Accurate, not absolute: a per-holding lookup does send
+        // the instrument code, so the text must say so instead of
+        // claiming what you own is never sent.
+        assertTrue(text.contains("only the fund or share code"))
+        assertFalse(text.contains("what you own"))
         assertTrue(text.contains("What left this phone"))
         assertTrue(text.contains("No analytics"))
     }

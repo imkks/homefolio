@@ -48,7 +48,13 @@ object DisclosureBuilder {
                 "• ${s.displayName} (${s.host}) — ${s.purpose}. Sent: ${s.whatIsSent}. Default: $default."
             },
             neverSentLines = listOf(
-                "Never sent, to anyone: your PAN, your name, what you own, how much you own, or any amount.",
+                // Accurate, not absolute: a per-holding lookup
+                // sends that holding's scheme code or symbol (the
+                // per-source lines above say so), which names the
+                // instrument. Quantity, amount, PAN and name never go.
+                "Never sent, to anyone: your PAN, your name, how much " +
+                    "you own, or any amount. Per-holding lookups send " +
+                    "only the fund or share code named above.",
                 "No analytics, no ads, no tracking SDKs.",
             ),
             controlLines = listOf(

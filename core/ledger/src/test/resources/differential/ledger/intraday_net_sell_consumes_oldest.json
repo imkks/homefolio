@@ -1,0 +1,159 @@
+{
+ "case": "intraday_net_sell_consumes_oldest",
+ "covers": [
+  "intraday_netting",
+  "speculative",
+  "fifo",
+  "realised_gain"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1000"
+   ],
+   [
+    "2025-06-02",
+    "-440"
+   ],
+   [
+    "2025-06-02",
+    "1200"
+   ],
+   [
+    "2026-01-01",
+    "520"
+   ]
+  ],
+  "day_change": {
+   "amount": "20",
+   "holdings_count": 1,
+   "pct": "4"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "100",
+    "cost_basis": "400",
+    "day_change": "20",
+    "day_change_pct": "4",
+    "instrument": "eq",
+    "market_value": "520",
+    "units": "4",
+    "unrealised_gain": "120"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "600",
+   "gain": "120",
+   "proceeds": "720",
+   "units": "6",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "440",
+   "gain": "40",
+   "sell_amount": "480",
+   "units": "4"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "120",
+   "gain_pct": "30",
+   "holdings_count": 1,
+   "invested": "400",
+   "net_worth": "520",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "16.2",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.16165893671489479"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "100",
+    "quantity": "10",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-06-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "110",
+    "quantity": "4",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-06-02",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "120",
+    "quantity": "10",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "130",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "125",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Net sell after intraday match consumes oldest lots FIFO",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

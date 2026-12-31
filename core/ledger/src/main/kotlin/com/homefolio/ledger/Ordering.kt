@@ -3,6 +3,7 @@ package com.homefolio.ledger
 import com.homefolio.model.Bonus
 import com.homefolio.model.Buy
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.Fee
 import com.homefolio.model.Interest
 import com.homefolio.model.LedgerEvent
@@ -35,12 +36,15 @@ object LedgerOrdering {
         is Bonus -> 2
         is TransferIn -> 3
         is Buy -> 4
-        is Dividend -> 5
-        is Interest -> 6
-        is Fee -> 7
-        is TransferOut -> 8
-        is Sell -> 9
-        is Reversal -> 10
+        // Acquisition like Buy (oracle settlement rank: BUY 2,
+        // DIVIDEND_REINVEST 3), before same-day disposals.
+        is DividendReinvest -> 5
+        is Dividend -> 6
+        is Interest -> 7
+        is Fee -> 8
+        is TransferOut -> 9
+        is Sell -> 10
+        is Reversal -> 11
     }
 
     private fun sortDate(event: LedgerEvent): LocalDate = when {

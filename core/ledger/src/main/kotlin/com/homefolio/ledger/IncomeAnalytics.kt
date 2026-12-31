@@ -3,6 +3,7 @@ package com.homefolio.ledger
 import com.homefolio.model.AssetClass
 import com.homefolio.model.BusinessDates
 import com.homefolio.model.Dividend
+import com.homefolio.model.DividendReinvest
 import com.homefolio.model.Instrument
 import com.homefolio.model.Interest
 import com.homefolio.model.LedgerEvent
@@ -23,8 +24,12 @@ import java.util.UUID
  * Schedule OS item-10 periods. Tax treatment (exempt/taxable splits,
  * EPF contribution split, 115BBDA) stays in core:tax; this report
  * only aggregates what was received, so the two cannot drift on
- * amounts. Undated and non-INR income cannot be placed in an FY and
- * is counted separately, never dropped silently or read as rupees.
+ * amounts. A reinvested dividend counts as dividend income at its
+ * gross reinvested amount (income.py:52 `INCOME_EVENT_TYPES`
+ * includes DIVIDEND_REINVEST), even though no cash was paid out.
+ * Undated, non-INR and unknown-amount income cannot be placed in
+ * an FY and is counted separately, never dropped silently or read
+ * as rupees.
  */
 data class IncomeEventRow(
     val eventId: UUID,
@@ -84,6 +89,8 @@ data class IncomeReport(
     val undatedCount: Int,
     /** Income events in a non-INR currency: excluded above, counted here. */
     val nonInrCount: Int,
+    /** Reinvestments whose dividend amount is unknown: excluded, counted. */
+    val unknownAmountCount: Int = 0,
 )
 
 object IncomeAnalytics {
@@ -104,10 +111,34 @@ object IncomeAnalytics {
         val rows = mutableListOf<IncomeEventRow>()
         var undated = 0
         var nonInr = 0
+        var unknownAmount = 0
         val scoped = events.filter { scope.includes(it.meta.personId) }
         for (event in effectiveEventsOf(scoped, asOf = null)) {
+            // FY-scoped report: a dated event outside the FY counts
+            // nowhere in it, including the non-INR/unknown tallies
+            // (undated events still count, they cannot be placed).
+            val eventDate = event.meta.businessDate
+            if (eventDate != null &&
+                (eventDate.isBefore(fyStart) || eventDate.isAfter(fyEnd))
+            ) {
+                continue
+            }
             val (isDividend, money) = when (event) {
                 is Dividend -> true to event.amount
+                is DividendReinvest -> {
+                    if (event.totalCost.isNonInr() ||
+                        event.fees.isNonInr()
+                    ) {
+                        nonInr++
+                        continue
+                    }
+                    val amount = event.dividendAmount
+                    if (amount == null) {
+                        unknownAmount++
+                        continue
+                    }
+                    true to amount
+                }
                 is Interest -> false to event.amount
                 else -> continue
             }
@@ -227,6 +258,7 @@ object IncomeAnalytics {
             dividendPeriods = dividendPeriods,
             undatedCount = undated,
             nonInrCount = nonInr,
+            unknownAmountCount = unknownAmount,
         )
     }
 }

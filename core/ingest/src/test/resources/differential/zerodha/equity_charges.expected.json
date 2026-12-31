@@ -1,0 +1,120 @@
+{
+  "account_external_id": "ZERODHA-AB1234",
+  "allowed_extra_homefolio_warnings": [
+    {
+      "count": 1,
+      "reason": "Homefolio CSV layer reports the client-id preamble line it skipped; oracle consumes it silently.",
+      "substring": "Skipped preamble line"
+    },
+    {
+      "count": 1,
+      "reason": "Homefolio states charges unknown (null); oracle silently records fees=0. Money is gross in both.",
+      "substring": "Zerodha tradebook carries no charges/taxes"
+    }
+  ],
+  "case": "equity_charges",
+  "covers": "equity buy/sell, BSE, auction, charges/tax columns ignored (gross amount), half-even paise rounding, chronological sort of out-of-order rows",
+  "dropped_rows": 0,
+  "events": [
+    {
+      "amount": "25005.00",
+      "date": "2024-04-01",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE002A01018",
+      "isin": "INE002A01018",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "2500.5",
+      "quantity": "10",
+      "segment": "EQ",
+      "side": "BUY",
+      "symbol": "RELIANCE",
+      "trade_id": "T1001"
+    },
+    {
+      "amount": "20500.00",
+      "date": "2024-04-02",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE467B01029",
+      "isin": "INE467B01029",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "4100",
+      "quantity": "5",
+      "segment": "EQ",
+      "side": "SELL",
+      "symbol": "TCS",
+      "trade_id": "T1002"
+    },
+    {
+      "amount": "30005.00",
+      "date": "2024-04-03",
+      "exchange": "BSE",
+      "fees": "0",
+      "instrument_key": "INE009A01021",
+      "isin": "INE009A01021",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "1500.25",
+      "quantity": "20",
+      "segment": "EQ",
+      "side": "BUY",
+      "symbol": "INFY",
+      "trade_id": "T1003"
+    },
+    {
+      "amount": "300.02",
+      "date": "2024-04-04",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE111A01009",
+      "isin": "INE111A01009",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "100.005",
+      "quantity": "3",
+      "segment": "EQ",
+      "side": "BUY",
+      "symbol": "TESTEQ",
+      "trade_id": "T1004"
+    },
+    {
+      "amount": "233.34",
+      "date": "2024-04-05",
+      "exchange": "NSE",
+      "fees": "0",
+      "instrument_key": "INE222B01002",
+      "isin": "INE222B01002",
+      "kind": "equity",
+      "occurrence_index": 0,
+      "price": "33.335",
+      "quantity": "7",
+      "segment": "EQ",
+      "side": "SELL",
+      "symbol": "ROUNDCO",
+      "trade_id": "T1005"
+    }
+  ],
+  "expected_account_masked": "XX1234",
+  "file": "equity_charges.csv",
+  "format": "csv",
+  "input_rows": 5,
+  "parser_version": "zerodha-v2",
+  "period_end": "2024-04-05",
+  "period_start": "2024-04-01",
+  "provenance": {
+    "account_external_id": "oracle",
+    "allowed_extra_homefolio_warnings": "pinned classified divergences, exact counts",
+    "dropped_rows": "reference: input_rows - oracle events",
+    "events": "oracle",
+    "expected_account_masked": "reference: mask of oracle external id",
+    "input_rows": "reference: counted at construction",
+    "parser_version": "oracle",
+    "period_end": "oracle",
+    "period_start": "oracle",
+    "warnings": "oracle"
+  },
+  "warnings": []
+}

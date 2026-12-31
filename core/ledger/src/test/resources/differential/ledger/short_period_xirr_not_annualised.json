@@ -1,0 +1,145 @@
+{
+ "case": "short_period_xirr_not_annualised",
+ "covers": [
+  "xirr",
+  "short_period",
+  "partial_sell"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2025-01-02",
+    "-1000"
+   ],
+   [
+    "2025-04-01",
+    "480"
+   ],
+   [
+    "2025-07-01",
+    "780"
+   ]
+  ],
+  "day_change": {
+   "amount": "30",
+   "holdings_count": 1,
+   "pct": "4"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "10",
+    "cost_basis": "600",
+    "day_change": "30",
+    "day_change_pct": "4",
+    "instrument": "eq",
+    "market_value": "780",
+    "units": "60",
+    "unrealised_gain": "180"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "400",
+   "gain": "80",
+   "proceeds": "480",
+   "units": "40",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "180",
+   "gain_pct": "30",
+   "holdings_count": 1,
+   "invested": "600",
+   "net_worth": "780",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": false,
+   "excluded_count": 0,
+   "oracle_rate_pct": "26",
+   "precise_annualised": false,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.26"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2025-07-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2025-01-02",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-04-01",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "12",
+    "quantity": "40",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "13",
+    "current_date": "2025-06-30",
+    "instrument": "eq",
+    "prev": "12.5",
+    "prev_date": "2025-06-27"
+   }
+  ]
+ },
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "Under-one-year span: simple return, not annualised",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

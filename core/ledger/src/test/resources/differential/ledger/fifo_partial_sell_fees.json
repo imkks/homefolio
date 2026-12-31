@@ -1,0 +1,166 @@
+{
+ "case": "fifo_partial_sell_fees",
+ "covers": [
+  "buy",
+  "sell",
+  "fifo",
+  "partial_sell",
+  "realised_gain",
+  "fees",
+  "day_change",
+  "xirr"
+ ],
+ "expected": {
+  "cashflows": [
+   [
+    "2024-01-02",
+    "-1010"
+   ],
+   [
+    "2024-06-03",
+    "-606"
+   ],
+   [
+    "2025-01-02",
+    "1782"
+   ],
+   [
+    "2026-01-01",
+    "600"
+   ]
+  ],
+  "day_change": {
+   "amount": "30",
+   "holdings_count": 1,
+   "pct": "5.263157894736842105263157895"
+  },
+  "holdings": [
+   {
+    "account_keys": [
+     "broker"
+    ],
+    "avg_cost": "12.12",
+    "cost_basis": "363.6",
+    "day_change": "30",
+    "day_change_pct": "5.263157894736842105263157895",
+    "instrument": "eq",
+    "market_value": "600",
+    "units": "30",
+    "unrealised_gain": "236.4"
+   }
+  ],
+  "income_dividends": "0",
+  "realised": {
+   "cost_basis_known": "1252.4",
+   "gain": "529.6",
+   "proceeds": "1782",
+   "units": "120",
+   "unknown_cost_units": "0"
+  },
+  "speculative": {
+   "buy_amount": "0",
+   "gain": "0",
+   "sell_amount": "0",
+   "units": "0"
+  },
+  "totals": {
+   "cost_unknown_count": 0,
+   "cost_unknown_value": "0",
+   "gain": "236.4",
+   "gain_pct": "65.01650165016501650165016502",
+   "holdings_count": 1,
+   "invested": "363.6",
+   "net_worth": "600",
+   "unpriced_count": 0
+  },
+  "xirr": {
+   "annualised": true,
+   "excluded_count": 0,
+   "oracle_rate_pct": "43.6",
+   "precise_annualised": true,
+   "precise_provenance": "reference_solver_on_oracle_cashflows",
+   "precise_rate": "0.43597522962763124"
+  }
+ },
+ "hf_status": "assert",
+ "input": {
+  "accounts": [
+   {
+    "key": "broker",
+    "kind": "broker"
+   }
+  ],
+  "as_of": "2026-01-01",
+  "events": [
+   {
+    "account": "broker",
+    "date": "2024-01-02",
+    "fees": "10",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "10",
+    "quantity": "100",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2024-06-03",
+    "fees": "6",
+    "instrument": "eq",
+    "kind": "buy",
+    "price": "12",
+    "quantity": "50",
+    "source": "broker_tradebook"
+   },
+   {
+    "account": "broker",
+    "date": "2025-01-02",
+    "fees": "18",
+    "instrument": "eq",
+    "kind": "sell",
+    "price": "15",
+    "quantity": "120",
+    "source": "broker_tradebook"
+   }
+  ],
+  "instruments": [
+   {
+    "isin": "INE000A01001",
+    "key": "eq",
+    "kind": "equity",
+    "name": "Synthetic Equity One",
+    "ticker": "SYNEQ1"
+   }
+  ],
+  "prices": [
+   {
+    "current": "20",
+    "current_date": "2025-12-31",
+    "instrument": "eq",
+    "prev": "19",
+    "prev_date": "2025-12-30"
+   }
+  ]
+ },
+ "oracle": {
+  "apis": [
+   "ledger.engine.replay_lots",
+   "ledger.engine.compute_holdings",
+   "analytics.returns.portfolio_totals",
+   "analytics.returns.day_change_summary",
+   "analytics.returns.portfolio_cashflows",
+   "analytics.returns.returns_left_out"
+  ],
+  "ledger_construction": "in-memory models.Ledger, synthetic events only",
+  "repo": "chavanni @82c60bf (v0.7.0), read-only"
+ },
+ "provenance": "oracle",
+ "title": "FIFO partial sell across two lots, with buy/sell fees",
+ "tolerances": {
+  "money_inr": "0.01",
+  "percent_points": "0.01",
+  "units": "exact",
+  "xirr_oracle_rate_pct_abs_pp": "0.051",
+  "xirr_precise_rate_abs": "0.0001"
+ }
+}

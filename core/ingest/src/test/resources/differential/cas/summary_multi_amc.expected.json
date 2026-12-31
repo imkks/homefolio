@@ -1,0 +1,334 @@
+{
+ "case": "summary_multi_amc",
+ "covers": [
+  "summary CAMS, 4 AMCs, 5 folios/schemes",
+  "same folio number under two AMCs",
+  "zero closing units scheme",
+  "closing units / cost / NAV / market value per scheme",
+  "summary opening-lot representation",
+  "no-cost summary scheme (cost 0.00, units/value positive): oracle amount=value fallback, cost_known=false"
+ ],
+ "evidence": {
+  "homefolio_input": "positioned word-box atoms from the same text placements (parseCamsCasAtoms); PdfBox extraction on a real file is NOT covered by this harness",
+  "oracle_input": "synthetic PDF bytes (PDFium glyph extraction)",
+  "synthetic": "fake investor/PAN placeholder/folios/ISINs/AMCs; no real statement data"
+ },
+ "expected": {
+  "accounts": [
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678",
+    "amc": "Alpha Mutual Fund",
+    "coverage_end": "2024-03-31",
+    "coverage_start": "2024-03-31",
+    "folio": "012345678",
+    "pan_masked": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:87654321",
+    "amc": "Alpha Mutual Fund",
+    "coverage_end": "2024-03-31",
+    "coverage_start": "2024-03-31",
+    "folio": "87654321",
+    "pan_masked": null
+   },
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "coverage_end": "2024-03-31",
+    "coverage_start": "2024-03-31",
+    "folio": "13572468",
+    "pan_masked": null
+   },
+   {
+    "account_key": "mf_folio:Delta Mutual Fund:24681357",
+    "amc": "Delta Mutual Fund",
+    "coverage_end": "2024-03-31",
+    "coverage_start": "2024-03-31",
+    "folio": "24681357",
+    "pan_masked": null
+   }
+  ],
+  "cancelled": [],
+  "cas_type": "SUMMARY",
+  "events": [
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678",
+    "amc": "Alpha Mutual Fund",
+    "amount": "20000",
+    "date": "2024-03-31",
+    "description": "Summary CAS opening balance Alpha Flexi Cap Fund Growth",
+    "detail": {
+     "acquired_known": false,
+     "cost_known": true,
+     "opening_balance_only": true,
+     "summary_cas": true
+    },
+    "event_type": "OPENING_LOT",
+    "fees": "0",
+    "folio": "012345678",
+    "isin": "INF000A01011",
+    "price": "210",
+    "quantity": "142.65",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:87654321",
+    "amc": "Alpha Mutual Fund",
+    "amount": "6000",
+    "date": "2024-03-31",
+    "description": "Summary CAS opening balance Alpha Index Fund Growth",
+    "detail": {
+     "acquired_known": false,
+     "cost_known": true,
+     "opening_balance_only": true,
+     "summary_cas": true
+    },
+    "event_type": "OPENING_LOT",
+    "fees": "0",
+    "folio": "87654321",
+    "isin": "INF000A01029",
+    "price": "170",
+    "quantity": "37.5",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "amount": "50000",
+    "date": "2024-03-31",
+    "description": "Summary CAS opening balance Gamma Liquid Fund Growth",
+    "detail": {
+     "acquired_known": false,
+     "cost_known": true,
+     "opening_balance_only": true,
+     "summary_cas": true
+    },
+    "event_type": "OPENING_LOT",
+    "fees": "0",
+    "folio": "13572468",
+    "isin": "INF000C01017",
+    "price": "10.5",
+    "quantity": "4950.495",
+    "stt": null
+   },
+   {
+    "account_key": "mf_folio:Delta Mutual Fund:24681357",
+    "amc": "Delta Mutual Fund",
+    "amount": "5000",
+    "date": "2024-03-31",
+    "description": "Summary CAS opening balance Delta Flexi Cap Fund Growth",
+    "detail": {
+     "acquired_known": false,
+     "cost_known": false,
+     "opening_balance_only": true,
+     "summary_cas": true
+    },
+    "event_type": "OPENING_LOT",
+    "fees": "0",
+    "folio": "24681357",
+    "isin": "INF000D01015",
+    "price": "50",
+    "quantity": "100",
+    "stt": null
+   }
+  ],
+  "file_type": "CAMS",
+  "parser_version": "cas-v3",
+  "raw_schemes": [
+   {
+    "amc": "Alpha Mutual Fund",
+    "close": "142.65",
+    "close_calculated": "142.65",
+    "folio": "012345678",
+    "isin": "INF000A01011",
+    "open": "142.65",
+    "rta": "CAMS",
+    "rta_code": "ABC123",
+    "scheme": "Alpha Flexi Cap Fund Growth",
+    "transactions": [],
+    "valuation": {
+     "cost": "20000",
+     "date": "2024-03-31",
+     "nav": "210",
+     "value": "29956.5"
+    }
+   },
+   {
+    "amc": "Alpha Mutual Fund",
+    "close": "37.5",
+    "close_calculated": "37.5",
+    "folio": "87654321",
+    "isin": "INF000A01029",
+    "open": "37.5",
+    "rta": "CAMS",
+    "rta_code": "ABC124",
+    "scheme": "Alpha Index Fund Growth",
+    "transactions": [],
+    "valuation": {
+     "cost": "6000",
+     "date": "2024-03-31",
+     "nav": "170",
+     "value": "6375"
+    }
+   },
+   {
+    "amc": "Alpha Mutual Fund",
+    "close": "0",
+    "close_calculated": "0",
+    "folio": "87654321",
+    "isin": "INF000B01019",
+    "open": "0",
+    "rta": "CAMS",
+    "rta_code": "XYZ9",
+    "scheme": "Beta Flexi Cap Fund Growth",
+    "transactions": [],
+    "valuation": {
+     "cost": "0",
+     "date": "2024-03-31",
+     "nav": "115",
+     "value": "0"
+    }
+   },
+   {
+    "amc": "Gamma Mutual Fund",
+    "close": "4950.495",
+    "close_calculated": "4950.495",
+    "folio": "13572468",
+    "isin": "INF000C01017",
+    "open": "4950.495",
+    "rta": "KFINTECH",
+    "rta_code": "GHI56",
+    "scheme": "Gamma Liquid Fund Growth",
+    "transactions": [],
+    "valuation": {
+     "cost": "50000",
+     "date": "2024-03-31",
+     "nav": "10.5",
+     "value": "51980.2"
+    }
+   },
+   {
+    "amc": "Delta Mutual Fund",
+    "close": "100",
+    "close_calculated": "100",
+    "folio": "24681357",
+    "isin": "INF000D01015",
+    "open": "100",
+    "rta": "CAMS",
+    "rta_code": "DLT7",
+    "scheme": "Delta Flexi Cap Fund Growth",
+    "transactions": [],
+    "valuation": {
+     "cost": "0",
+     "date": "2024-03-31",
+     "nav": "50",
+     "value": "5000"
+    }
+   }
+  ],
+  "snapshots": [
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:012345678",
+    "amc": "Alpha Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "012345678",
+    "isin": "INF000A01011",
+    "reported_units": "142.65",
+    "reported_value": "29956.5"
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:87654321",
+    "amc": "Alpha Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "87654321",
+    "isin": "INF000A01029",
+    "reported_units": "37.5",
+    "reported_value": "6375"
+   },
+   {
+    "account_key": "mf_folio:Alpha Mutual Fund:87654321",
+    "amc": "Alpha Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "87654321",
+    "isin": "INF000B01019",
+    "reported_units": "0",
+    "reported_value": "0"
+   },
+   {
+    "account_key": "mf_folio:Gamma Mutual Fund:13572468",
+    "amc": "Gamma Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "13572468",
+    "isin": "INF000C01017",
+    "reported_units": "4950.495",
+    "reported_value": "51980.2"
+   },
+   {
+    "account_key": "mf_folio:Delta Mutual Fund:24681357",
+    "amc": "Delta Mutual Fund",
+    "as_of": "2024-03-31",
+    "folio": "24681357",
+    "isin": "INF000D01015",
+    "reported_units": "100",
+    "reported_value": "5000"
+   }
+  ],
+  "source_kind": "cas_cams",
+  "statement_period": {
+   "from": "31-Mar-2024",
+   "to": "31-Mar-2024"
+  },
+  "warnings": [
+   "This is a SUMMARY CAS (closing balances only, no transaction history). A closing balance adds only the units not already explained by your other records and updates Reconcile; upload a DETAILED CAS for accurate FIFO lots and capital gains."
+  ]
+ },
+ "known_divergences": {
+  "items": [
+   "detailed printed ISIN: Homefolio keeps the inline printed ISIN; casparser detailed returns ISIN only from its MFISIN database, so a fake/unlisted ISIN yields oracle identity MF:<scheme name>. Scheme name/AMC/folio/amounts are still oracle-compared exactly.",
+   "summary folio identity: casparser summary keys folios by folio number alone (same folio under two AMCs merges into the first AMC's folio/account); Homefolio keys (amc, folio).",
+   "MISC and figure-less UNKNOWN rows: oracle drops them (cas_pdf.py:1083-1084); Homefolio auto-excludes them counted-skipped, never NeedsReview. TDS, figured UNKNOWN and emit-dropped (negative/zero) dividend rows stay visible as type=null non-committable review copies (TDS is a tax credit, not an expense/CHARGE; flagged decision for Keshav/Shantanu to reverse explicitly). None enter the reversal pool or emit as cancelled legs. Counts/amounts are derived from the oracle raw layer in the test.",
+   "dividend payout with no NAV printed: oracle price 0, Homefolio null (unknown is null in its model; quantity is 0 in both).",
+   "summary opening lot: oracle OPENING_LOT event vs Homefolio summary-opening holding; detailed opening balance: oracle snapshot only vs Homefolio snapshot-reconcile holding (committable=false).",
+   "summary opening lot with no cost printed: oracle OPENING_LOT amount falls back to valuation value with cost_known=false (cas_pdf.py:1316-1317); Homefolio summary-opening holding keeps costValue absent and costKnown=false with currentValue=value and price=NAV (or value/close), so the value is never mistaken for a known cost. Asserted exactly in the test, not hidden."
+  ],
+  "provenance": "classified-reference"
+ },
+ "oracle": "Chavanni v0.7.0 @82c60bf cas_pdf._parse_cas_pdf_local + pinned casparser read_cas_pdf, run on the synthetic PDF summary_multi_amc.pdf generated by gen_cas.py",
+ "printed_schemes": {
+  "provenance": "construction",
+  "schemes": [
+   {
+    "amc": "Alpha Mutual Fund",
+    "folio": "012345678",
+    "isin": "INF000A01011",
+    "scheme": "Alpha Flexi Cap Fund Growth"
+   },
+   {
+    "amc": "Alpha Mutual Fund",
+    "folio": "87654321",
+    "isin": "INF000A01029",
+    "scheme": "Alpha Index Fund Growth"
+   },
+   {
+    "amc": "Beta Mutual Fund",
+    "folio": "87654321",
+    "isin": "INF000B01019",
+    "scheme": "Beta Flexi Cap Fund Growth"
+   },
+   {
+    "amc": "Gamma Mutual Fund",
+    "folio": "13572468",
+    "isin": "INF000C01017",
+    "scheme": "Gamma Liquid Fund Growth"
+   },
+   {
+    "amc": "Delta Mutual Fund",
+    "folio": "24681357",
+    "isin": "INF000D01015",
+    "scheme": "Delta Flexi Cap Fund Growth"
+   }
+  ]
+ },
+ "provenance": "oracle",
+ "source_hint": "CAMS_CAS"
+}

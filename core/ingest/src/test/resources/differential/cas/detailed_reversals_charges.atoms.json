@@ -1,0 +1,789 @@
+{
+ "pages": [
+  [
+   {
+    "baselineY": 36,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Email Id: synthetic.investor@example.invalid",
+    "x0": 40,
+    "x1": 218.19
+   },
+   {
+    "baselineY": 50,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Synthetic Investor",
+    "x0": 40,
+    "x1": 111.53
+   },
+   {
+    "baselineY": 64,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "1 Example Street, Test Nagar",
+    "x0": 40,
+    "x1": 158.55
+   },
+   {
+    "baselineY": 78,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Mobile: 9000000000",
+    "x0": 40,
+    "x1": 121.55
+   },
+   {
+    "baselineY": 36,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Consolidated Account Statement",
+    "x0": 300,
+    "x1": 460.19
+   },
+   {
+    "baselineY": 52,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "01-Apr-2023 To 31-Mar-2024",
+    "x0": 300,
+    "x1": 417.05
+   },
+   {
+    "baselineY": 68,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "KFINCASWS",
+    "x0": 300,
+    "x1": 353.5
+   },
+   {
+    "baselineY": 104.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Gamma Mutual Fund",
+    "x0": 40,
+    "x1": 133.92
+   },
+   {
+    "baselineY": 120.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Folio No: 13572468 PAN: ABCDE1234F KYC: OK",
+    "x0": 40,
+    "x1": 240.09
+   },
+   {
+    "baselineY": 138.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "GHI55-Gamma Equity Fund - Growth - ISIN: INF000C01025 Registrar : KFINTECH",
+    "x0": 40,
+    "x1": 560
+   },
+   {
+    "baselineY": 154.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Opening Unit Balance: 200.000",
+    "x0": 40,
+    "x1": 165.07
+   },
+   {
+    "baselineY": 170.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Date",
+    "x0": 40,
+    "x1": 59.01
+   },
+   {
+    "baselineY": 170.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Transaction",
+    "x0": 110,
+    "x1": 157.02
+   },
+   {
+    "baselineY": 170.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Amount",
+    "x0": 328.99,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 170.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Units",
+    "x0": 409.5,
+    "x1": 430.0
+   },
+   {
+    "baselineY": 170.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Price",
+    "x0": 479.5,
+    "x1": 500.0
+   },
+   {
+    "baselineY": 170.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Unit",
+    "x0": 530,
+    "x1": 550
+   },
+   {
+    "baselineY": 180.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Balance",
+    "x0": 535,
+    "x1": 570
+   },
+   {
+    "baselineY": 196.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "03-Apr-2023",
+    "x0": 40,
+    "x1": 90.02
+   },
+   {
+    "baselineY": 196.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "SIP Rejection - Insufficient Balance",
+    "x0": 110,
+    "x1": 250.56
+   },
+   {
+    "baselineY": 196.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "(1,000.00)",
+    "x0": 318.98,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 196.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "(10.000)",
+    "x0": 396.48,
+    "x1": 430.0
+   },
+   {
+    "baselineY": 196.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "100.0000",
+    "x0": 462.47,
+    "x1": 500.0
+   },
+   {
+    "baselineY": 196.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "190.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 210.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "02-May-2023",
+    "x0": 40,
+    "x1": 93.02
+   },
+   {
+    "baselineY": 210.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Purchase - SIP",
+    "x0": 110,
+    "x1": 170.53
+   },
+   {
+    "baselineY": 210.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "6,000.00",
+    "x0": 324.97,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 210.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "60.000",
+    "x0": 402.48,
+    "x1": 430.0
+   },
+   {
+    "baselineY": 210.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "100.0000",
+    "x0": 462.47,
+    "x1": 500.0
+   },
+   {
+    "baselineY": 210.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "250.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 224.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "02-May-2023",
+    "x0": 40,
+    "x1": 93.02
+   },
+   {
+    "baselineY": 224.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Stamp Duty",
+    "x0": 110,
+    "x1": 157.02
+   },
+   {
+    "baselineY": 224.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "0.30",
+    "x0": 342.49,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 224.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "250.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 238.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "02-May-2023",
+    "x0": 40,
+    "x1": 93.02
+   },
+   {
+    "baselineY": 238.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Stamp Duty",
+    "x0": 110,
+    "x1": 157.02
+   },
+   {
+    "baselineY": 238.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "0.30",
+    "x0": 342.49,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 238.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "250.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 252.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "05-May-2023",
+    "x0": 40,
+    "x1": 93.02
+   },
+   {
+    "baselineY": 252.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "SIP Rejection - Payment Not Received",
+    "x0": 110,
+    "x1": 264.56
+   },
+   {
+    "baselineY": 252.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "(6,000.00)",
+    "x0": 318.98,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 252.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "(60.000)",
+    "x0": 396.48,
+    "x1": 430.0
+   },
+   {
+    "baselineY": 252.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "100.0000",
+    "x0": 462.47,
+    "x1": 500.0
+   },
+   {
+    "baselineY": 252.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "190.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 266.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "01-Jun-2023",
+    "x0": 40,
+    "x1": 90.53
+   },
+   {
+    "baselineY": 266.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "IDCW - Payout @ Rs.1.00 per unit",
+    "x0": 110,
+    "x1": 247.68
+   },
+   {
+    "baselineY": 266.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "190.00",
+    "x0": 332.48,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 266.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "190.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 280.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "01-Jun-2023",
+    "x0": 40,
+    "x1": 90.53
+   },
+   {
+    "baselineY": 280.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "TDS on IDCW",
+    "x0": 110,
+    "x1": 167.01
+   },
+   {
+    "baselineY": 280.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "19.00",
+    "x0": 337.48,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 280.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "190.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 294.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "15-Jun-2023",
+    "x0": 40,
+    "x1": 90.53
+   },
+   {
+    "baselineY": 294.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Gift In Folio No: 24681357",
+    "x0": 110,
+    "x1": 215.06
+   },
+   {
+    "baselineY": 294.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "1,200.00",
+    "x0": 324.97,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 294.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "10.000",
+    "x0": 402.48,
+    "x1": 430.0
+   },
+   {
+    "baselineY": 294.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "120.0000",
+    "x0": 462.47,
+    "x1": 500.0
+   },
+   {
+    "baselineY": 294.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "200.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 308.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "01-Jul-2023",
+    "x0": 40,
+    "x1": 87.52
+   },
+   {
+    "baselineY": 308.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Switch In - Merger",
+    "x0": 110,
+    "x1": 183.02
+   },
+   {
+    "baselineY": 308.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "2,600.00",
+    "x0": 324.97,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 308.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "20.000",
+    "x0": 402.48,
+    "x1": 430.0
+   },
+   {
+    "baselineY": 308.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "130.0000",
+    "x0": 462.47,
+    "x1": 500.0
+   },
+   {
+    "baselineY": 308.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "220.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 322.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "01-Aug-2023",
+    "x0": 40,
+    "x1": 92.03
+   },
+   {
+    "baselineY": 322.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "IDCW - Payout @ Rs.0.50 per unit",
+    "x0": 110,
+    "x1": 247.68
+   },
+   {
+    "baselineY": 322.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "(110.00)",
+    "x0": 326.48,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 322.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "220.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 336.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "01-Sep-2023",
+    "x0": 40,
+    "x1": 92.03
+   },
+   {
+    "baselineY": 336.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "IDCW - Payout @ Rs.0.00 per unit",
+    "x0": 110,
+    "x1": 247.68
+   },
+   {
+    "baselineY": 336.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "0.00",
+    "x0": 342.49,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 336.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "0.000",
+    "x0": 407.48,
+    "x1": 430.0
+   },
+   {
+    "baselineY": 336.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "220.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 350.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "02-Oct-2023",
+    "x0": 40,
+    "x1": 90.02
+   },
+   {
+    "baselineY": 350.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Redemption",
+    "x0": 110,
+    "x1": 158.52
+   },
+   {
+    "baselineY": 350.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "(4,400.00)",
+    "x0": 318.98,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 350.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "(20.000)",
+    "x0": 396.48,
+    "x1": 430.0
+   },
+   {
+    "baselineY": 350.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "220.0000",
+    "x0": 462.47,
+    "x1": 500.0
+   },
+   {
+    "baselineY": 350.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "200.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 364.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "02-Oct-2023",
+    "x0": 40,
+    "x1": 90.02
+   },
+   {
+    "baselineY": 364.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "STT Paid",
+    "x0": 110,
+    "x1": 147.51
+   },
+   {
+    "baselineY": 364.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "0.44",
+    "x0": 342.49,
+    "x1": 360.0
+   },
+   {
+    "baselineY": 364.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "200.000",
+    "x0": 537.47,
+    "x1": 570.0
+   },
+   {
+    "baselineY": 382.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Closing Unit Balance: 200.000",
+    "x0": 40,
+    "x1": 161.06
+   },
+   {
+    "baselineY": 396.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "NAV on 31-Mar-2024: INR 230.0000",
+    "x0": 40,
+    "x1": 185.57
+   },
+   {
+    "baselineY": 410.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Valuation on 31-Mar-2024: INR 46,000.00",
+    "x0": 40,
+    "x1": 207.09
+   },
+   {
+    "baselineY": 424.0,
+    "fontName": "Helvetica",
+    "height": 8.0,
+    "page": 1,
+    "text": "Total Cost Value: 21,000.00",
+    "x0": 40,
+    "x1": 151.56
+   }
+  ]
+ ]
+}
