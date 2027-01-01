@@ -7,7 +7,7 @@ android {
     namespace = "com.homefolio.app"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.homefolio.app"
+        applicationId = "com.evertrail.allcap"
         minSdk = 26
         targetSdk = 35
         versionCode = 30
